@@ -41,6 +41,9 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net"
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation"] }
+
 [dev-dependencies]
 reqwest.workspace = true
 pw-agent = { workspace = true, features = ["testing"] }

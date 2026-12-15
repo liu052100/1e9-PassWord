@@ -205,7 +205,7 @@ pub fn newer_vault(path: &Path) -> bool {
 
 /// 先检查再改库；迁移和版本号一起提交。
 fn init_schema(conn: &Connection) -> AgentResult<()> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     let version = schema_version(&tx)?;
     if version > SCHEMA_VERSION {
         return Err(AgentError::new(

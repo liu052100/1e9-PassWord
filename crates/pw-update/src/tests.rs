@@ -1,13 +1,45 @@
 use super::*;
 use serde_json::json;
 
-// Tauri CLI 2.13.1 signer generate 两次，分别 signer sign 同一份假文件。
-// 固定输入，不依赖测试机时间或随机数。两把测试私钥均已删除。
+// Tauri CLI 2.13.1 signer sign 同一份假文件，fixture1 带 --app-version 1.3.0。
+// unversioned 与 fixture1 同钥，fixture2 用另一把测试钥匙。测试私钥均已删除。
 const KEY: &str = include_str!("../tests/fixtures/test.pub");
 const SIG: &str = include_str!("../tests/fixtures/fixture1.bin.sig");
+const NO_VERSION: &str = include_str!("../tests/fixtures/unversioned.bin.sig");
 const WRONG_SIG: &str = include_str!("../tests/fixtures/fixture2.bin.sig");
 const BODY: &[u8] = b"fake installer";
 const NOW: &str = "2026-12-15T00:00:00Z";
+
+#[test]
+fn progress_thresholds() {
+    assert!(!report_due(256 * 1024 - 1, Duration::from_millis(99)));
+    assert!(report_due(256 * 1024, Duration::ZERO));
+    assert!(report_due(1, Duration::from_millis(100)));
+}
+
+#[test]
+fn cleanup_only_expired_update_dirs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    for name in ["pw-update-Abc123", "pw-update-not-ours", "other-Abc123"] {
+        let dir = base.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(INSTALLER), BODY).unwrap();
+    }
+    let old = base.join("pw-update-Abc123");
+    let changed = old.metadata().unwrap().modified().unwrap();
+    let unrelated = base.join("pw-update-Def456");
+    std::fs::write(&unrelated, BODY).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(base.join("other-Abc123"), base.join("pw-update-ABCxyz")).unwrap();
+    cleanup(base, changed + Duration::from_secs(86400));
+    assert!(old.join(INSTALLER).is_file());
+    cleanup(base, changed + Duration::from_secs(86401));
+    assert!(!old.exists());
+    assert!(unrelated.is_file());
+    assert!(base.join("pw-update-not-ours").join(INSTALLER).is_file());
+    assert!(base.join("other-Abc123").join(INSTALLER).is_file());
+}
 
 fn manifest(version: &str) -> serde_json::Value {
     json!({
@@ -63,7 +95,30 @@ async fn stable_versions_and_platforms() {
 }
 
 #[tokio::test]
+async fn only_the_confirmed_release_can_be_downloaded() {
+    let info = check_json(manifest("1.3.0"), "windows", "x86_64").await;
+    assert!(info.confirmed_asset("1.3.0").is_ok());
+    for version in ["1.2.4", "1.3.0+other", "1.4.0", "1.2.3", "2.0.0-rc.1"] {
+        let changed = check_json(manifest(version), "windows", "x86_64").await;
+        assert_eq!(
+            changed.confirmed_asset("1.3.0").err().as_deref(),
+            Some("发现的新版本已变化，请重新检查后再确认")
+        );
+    }
+    let failed = check_json(json!(null), "windows", "x86_64").await;
+    assert_eq!(failed.confirmed_asset("1.3.0").err(), failed.error);
+}
+
+#[tokio::test]
 async fn reject_bad_manifest() {
+    for path in ["../other", r"..\other", r"v1\..\other", "v1/../other"] {
+        let mut bad = manifest("1.3.0");
+        bad["platforms"]["windows-x86_64"]["url"] = json!(format!("{PREFIX}{path}"));
+        assert!(
+            check_json(bad, "windows", "x86_64").await.error.is_some(),
+            "{path}"
+        );
+    }
     let mut value = manifest("1.3.0");
     value["platforms"]["windows-x86_64"]["url"] = json!("https://github.com/other/setup.exe");
     let mut missing = manifest("1.3.0");
@@ -83,6 +138,32 @@ async fn reject_bad_manifest() {
     .await;
     assert!(!info.available);
     assert_eq!(info.error.as_deref(), Some("无法连接"));
+}
+
+#[tokio::test]
+async fn signed_version_must_match_manifest_exactly() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (version, sig, accepted) in [
+        ("1.3.0", SIG, true),
+        ("1.3.0", NO_VERSION, false),
+        ("1.4.0", SIG, false),
+        ("1.3.0+other", SIG, false),
+    ] {
+        let mut value = manifest(version);
+        value["platforms"]["linux-x86_64-deb"]["signature"] = json!(sig);
+        let info = check_json(value, "linux", "x86_64").await;
+        let result = download_with(
+            info.asset().unwrap(),
+            KEY,
+            tmp.path(),
+            |_| {},
+            async |_, _| Ok(response(BODY)),
+        )
+        .await;
+        assert_eq!(result.is_ok(), accepted, "清单版本 {version}");
+        drop(result);
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
 }
 
 #[tokio::test]
@@ -109,7 +190,14 @@ async fn only_verified_files_leave_download() {
     assert_eq!(events.last().unwrap().downloaded, 14);
     assert_eq!(events.last().unwrap().total, None);
     assert_eq!(verified.progress.stage, "install");
-    assert!(events.iter().any(|p| p.stage == "download"));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|p| p.stage == "download")
+            .map(|p| p.downloaded)
+            .collect::<Vec<_>>(),
+        [0, 14]
+    );
     drop(verified);
     for (sig, bytes) in [
         (SIG, b"fake installeR".as_slice()),
@@ -141,6 +229,17 @@ async fn only_verified_files_leave_download() {
     .err()
     .unwrap();
     assert_eq!(err, "这个版本没有内置更新公钥，不能自动更新");
+    for key in ["!", "YWJj"] {
+        assert!(download_with(
+            info.asset().unwrap(),
+            key,
+            tmp.path(),
+            |_| {},
+            async |_, _| panic!("公钥无效不得下载")
+        )
+        .await
+        .is_err());
+    }
     asset.signature = SIG.into();
     asset.url = "http://example.invalid/installer".into();
     assert!(download_with(
@@ -152,6 +251,20 @@ async fn only_verified_files_leave_download() {
     )
     .await
     .is_err());
+}
+
+#[tokio::test]
+async fn content_length_must_match_body() {
+    for len in [13, 15] {
+        let response = http::Response::builder()
+            .header("content-length", len)
+            .body(reqwest::Body::from(BODY))
+            .unwrap()
+            .into();
+        assert!(receive(response, 100, tokio::io::sink(), |_| {})
+            .await
+            .is_err());
+    }
 }
 
 #[tokio::test]

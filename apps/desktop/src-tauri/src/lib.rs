@@ -278,25 +278,65 @@ impl Default for DesktopState {
 #[cfg(feature = "tauri-app")]
 mod tauri_commands {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use tauri::{Emitter, Manager, State};
 
-    #[tauri::command]
-    pub async fn update_check() -> pw_update::UpdateInfo {
-        pw_update::check(env!("CARGO_PKG_VERSION")).await
+    static UPDATING: AtomicBool = AtomicBool::new(false);
+
+    struct UpdateGuard;
+
+    impl UpdateGuard {
+        fn acquire() -> Result<Self, String> {
+            if UPDATING.swap(true, Ordering::Acquire) {
+                return Err("正在更新".into());
+            }
+            Ok(Self)
+        }
+    }
+
+    impl Drop for UpdateGuard {
+        fn drop(&mut self) {
+            UPDATING.store(false, Ordering::Release);
+        }
+    }
+
+    #[cfg(test)]
+    #[tokio::test]
+    async fn update_guard_excludes_checks_and_installs_and_allows_retry() {
+        let guard = UpdateGuard::acquire().unwrap();
+        assert_eq!(update_check().await.err().as_deref(), Some("正在更新"));
+        assert_eq!(UpdateGuard::acquire().err().as_deref(), Some("正在更新"));
+        drop(guard);
+        assert!(UpdateGuard::acquire().is_ok());
     }
 
     #[tauri::command]
-    pub async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
+    pub async fn update_check() -> Result<pw_update::UpdateInfo, String> {
+        let _guard = UpdateGuard::acquire()?;
+        Ok(pw_update::check(env!("CARGO_PKG_VERSION")).await)
+    }
+
+    #[tauri::command]
+    pub async fn update_install(
+        app: tauri::AppHandle,
+        expected_version: String,
+    ) -> Result<(), String> {
+        let _guard = UpdateGuard::acquire()?;
         pw_update::require_public_key()?;
-        let info = update_check().await;
+        let info = pw_update::check(env!("CARGO_PKG_VERSION")).await;
+        let asset = info.confirmed_asset(&expected_version)?;
         let notify = app.clone();
         let progress = move |event| {
             let _ = notify.emit("update-progress", event);
         };
-        let package = pw_update::download(info.asset()?, &progress).await?;
-        tauri::async_runtime::spawn_blocking(move || pw_update::install(package, progress))
-            .await
-            .map_err(|_| "更新安装任务异常结束".to_string())??;
+        let package = pw_update::download(asset, &progress).await?;
+        let warning =
+            tauri::async_runtime::spawn_blocking(move || pw_update::install(package, progress))
+                .await
+                .map_err(|_| "更新安装任务异常结束".to_string())??;
+        if let Some(message) = warning {
+            let _ = app.emit("update-warning", message);
+        }
         #[cfg(windows)]
         app.exit(0);
         #[cfg(target_os = "linux")]

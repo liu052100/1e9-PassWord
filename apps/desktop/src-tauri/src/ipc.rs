@@ -16,7 +16,7 @@ use pw_proto::local::{
 use serde::Serialize;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Mutex, TryLockError};
 use std::time::Duration;
 
@@ -381,7 +381,14 @@ pub fn spawn_pw_agent_detached(custom_pw_bin: Option<&Path>) -> Result<(), Strin
     let candidate = resolve_pw_binary(custom_pw_bin);
     let mut cmd = Command::new(&candidate);
     cmd.args(["agent", "--detach"]);
+    run_launcher(cmd, &pw_agent::paths::Paths::from_env().vault_db())
+}
 
+fn run_launcher(mut cmd: Command, db: &Path) -> Result<(), String> {
+    let candidate = PathBuf::from(cmd.get_program());
+    if pw_agent::store::newer_vault(db) {
+        return Err(pw_agent::store::NEWER_VAULT.into());
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -389,14 +396,16 @@ pub fn spawn_pw_agent_detached(custom_pw_bin: Option<&Path>) -> Result<(), Strin
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    match cmd.output() {
-        Ok(output) if output.status.success() => Ok(()),
-        Ok(output) if String::from_utf8_lossy(&output.stderr).contains(pw_agent::store::NEWER_VAULT) =>
-            Err(pw_agent::store::NEWER_VAULT.into()),
-        Ok(output) => Err(format!(
+    // 常驻进程可能继承管道，只等启动器退出，不能等输出流关闭。
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    match cmd.status() {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!(
             "`{}` 启动退出码异常（{}），请在终端运行 `pw agent` 查看具体原因。",
             candidate.display(),
-            output.status
+            status
         )),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Err(format!(
             "未找到 `pw` 可执行文件（已尝试 `{}`）。请先构建/安装 `pw-cli`（`cargo build --release -p pw-cli`），将 `pw` 放入桌面程序同目录或加入系统 PATH，或设置环境变量 `PW_BIN` 指向 `pw` 路径。",
@@ -457,12 +466,63 @@ mod tests {
     #[test]
     fn missing_pw_binary_gives_helpful_explanation() {
         let missing_bin = Path::new("__nonexistent_1e9pw_cli_binary_for_test__");
-        let err = spawn_pw_agent_detached(Some(missing_bin)).unwrap_err();
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("home/vault.db");
+        let err = run_launcher(Command::new(missing_bin), &db).unwrap_err();
         assert!(
             err.contains("未找到 `pw` 可执行文件"),
             "提示信息不对: {err}"
         );
         assert!(err.contains("PATH"), "应提示 PATH 或 PW_BIN: {err}");
+        let store = pw_agent::store::Store::open(&db).unwrap();
+        store.meta_set("schema_version", "9999").unwrap();
+        assert_eq!(
+            run_launcher(Command::new(missing_bin), &db).unwrap_err(),
+            pw_agent::store::NEWER_VAULT
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn launcher_returns_while_background_pipe_is_open() {
+        use tokio::net::windows::named_pipe::ServerOptions;
+        const ROLE: &str = "PW_TEST_LAUNCH_ROLE";
+        let mut helper = Command::new(std::env::current_exe().unwrap());
+        helper.arg("launcher_returns_while_background_pipe_is_open");
+        // 用测试程序自身模拟启动器和继承其标准流的常驻进程，最长 6 秒自动结束。
+        if let Ok(role) = std::env::var(ROLE) {
+            let home = pw_agent::paths::Paths::from_env().home;
+            let ready = home.join("ready");
+            if role == "background" {
+                let _pipe = ServerOptions::new()
+                    .first_pipe_instance(true)
+                    .create(std::env::var("PW_PIPE_NAME").unwrap())
+                    .unwrap();
+                std::fs::write(&ready, []).unwrap();
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+                while ready.exists() && tokio::time::Instant::now() < deadline {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                return;
+            }
+            let mut child = helper.env(ROLE, "background").spawn().unwrap();
+            loop {
+                assert!(child.try_wait().unwrap().is_none());
+                if ready.exists() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        helper.env(ROLE, "launcher").env("PW_HOME", dir.path()).env(
+            "PW_PIPE_NAME",
+            format!(r"\\.\pipe\pw-launch-test-{}", std::process::id()),
+        );
+        let start = std::time::Instant::now();
+        run_launcher(helper, &dir.path().join("vault.db")).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(4));
+        std::fs::remove_file(dir.path().join("ready")).unwrap();
     }
 
     #[cfg(windows)]

@@ -127,7 +127,9 @@ async fn update(check: bool, yes: bool, json: bool) -> Result<i32> {
             let package = pw_update::download(info.asset().map_err(CliError::Other)?, |_| {})
                 .await
                 .map_err(CliError::Other)?;
-            pw_update::install(package, |_| {}).map_err(CliError::Other)?;
+            if let Some(warning) = pw_update::install(package, |_| {}).map_err(CliError::Other)? {
+                eprintln!("警告：{warning}");
+            }
             if !json {
                 #[cfg(windows)]
                 println!("已启动更新安装器。");
