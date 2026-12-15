@@ -1,6 +1,12 @@
 import type { UpdateInfo, UpdateProgress } from "./update";
 
-export type MockUpdateScene = "latest" | "available" | "check_fail" | "verify_fail" | "version_changed";
+export type MockUpdateScene =
+  | "latest"
+  | "available"
+  | "check_fail"
+  | "verify_fail"
+  | "version_changed"
+  | "install_warning";
 
 /** 仅用于开发 / 测试构建的假当前版本；正式桌面构建走 @tauri-apps/api/app 的 getVersion()。 */
 export const MOCK_APP_VERSION = "0.1.1";
@@ -16,6 +22,9 @@ export function parseMockUpdateScene(raw: string | null | undefined): MockUpdate
       return "verify_fail";
     case "version_changed":
       return "version_changed";
+    case "install_warning":
+    case "warning":
+      return "install_warning";
     default:
       return "latest";
   }
@@ -101,7 +110,12 @@ export function createMockUpdateDriver(options: MockUpdateDriverOptions = {}) {
           error: null
         };
       }
-      if (scene === "available" || scene === "verify_fail" || scene === "version_changed") {
+      if (
+        scene === "available" ||
+        scene === "verify_fail" ||
+        scene === "version_changed" ||
+        scene === "install_warning"
+      ) {
         return {
           current: currentVersion,
           latest: MOCK_RELEASE_VERSION,
@@ -124,9 +138,15 @@ export function createMockUpdateDriver(options: MockUpdateDriverOptions = {}) {
     },
     async updateInstall(
       expectedVersion: string,
-      onProgress?: (progress: UpdateProgress) => void
+      onProgress?: (progress: UpdateProgress) => void,
+      onWarning?: (message: string) => void
     ): Promise<void> {
-      if (scene !== "available" && scene !== "verify_fail" && scene !== "version_changed") {
+      if (
+        scene !== "available" &&
+        scene !== "verify_fail" &&
+        scene !== "version_changed" &&
+        scene !== "install_warning"
+      ) {
         throw new Error("当前没有可安装的新版本");
       }
       if (scene === "version_changed" && !versionChangedTriggered) {
@@ -158,6 +178,9 @@ export function createMockUpdateDriver(options: MockUpdateDriverOptions = {}) {
       }
       onProgress?.({ stage: "install", downloaded: total, total });
       await waitStep();
+      if (scene === "install_warning") {
+        onWarning?.("新版已安装，但未能自动重启后台代理（pw agent），请手动重启后台代理或重新打开程序");
+      }
     }
   };
 }

@@ -254,7 +254,7 @@
   - 顶行展示新版本号、发布时间（`.pw-tabular`）和橙色「更新」主按钮。
   - 更新说明按空行分段落以纯文本显示（`white-space: pre-line`，禁止作为 HTML 渲染）。
   - 点「更新」先弹程序内 `ConfirmModal`，说明会下载新版、验证签名、安装并重启后台代理（完成后需重新解锁）；有未保存的编辑内容时额外提醒继续更新会丢失。
-  - 安装中显示阶段文案（`下载中 x%` / `验证签名…` / `正在安装…`）与 6px 圆角进度条（`.pw-progress-track` `--pw-wash-strong` 槽 + `.pw-progress-fill` `--pw-signal` 橙色填充）；安装失败以 `.pw-banner--danger` 显示中文原因与「重试」按钮，验签失败明确提示「签名验证失败，已停止安装」，不提供跳过验签选项。
+  - 安装中显示阶段文案（`下载中 x%` / `验证签名…` / `正在安装…`）与 6px 圆角进度条（`.pw-progress-track` `--pw-wash-strong` 槽 + `.pw-progress-fill` `--pw-signal` 橙色填充，带 `aria-valuetext` 与阶段级 `aria-live="polite"`）；收到 `update-warning` 提示时以 `.pw-banner--amber` 展示警告（非错误）；安装失败以 `.pw-banner--danger` 显示中文原因与「重试」按钮，验签失败明确提示「签名验证失败，已停止安装」，不提供跳过验签选项。
 - **签名与校验说明卡片**：简要说明安装包来自 GitHub Releases 并用内置公钥校验 minisign 签名。
 
 ---

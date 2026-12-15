@@ -2,6 +2,7 @@ import type { DesktopBridge } from "./transport";
 import {
   AUTO_CHECK_INITIAL_DELAY_MS,
   AUTO_CHECK_INTERVAL_MS,
+  appendUpdateWarning,
   createUpdateScheduler,
   isVersionChangedError,
   normalizeInstallError,
@@ -51,6 +52,7 @@ export class UpdateState {
   installStage = $state<UpdateStage | "done" | null>(null);
   progress = $state<UpdateProgress | null>(null);
   installError = $state<string | null>(null);
+  installWarnings = $state<string[]>([]);
 
   private readonly storage: StorageLike | null;
   private readonly scheduler: UpdateScheduler;
@@ -102,8 +104,9 @@ export class UpdateState {
     if (this.checking || this.installing) return this.info;
     const mine = ++this.checkSeq;
     this.checking = true;
-    // 重新检查时清掉旧的安装错误，避免过期报错误导
+    // 重新检查时清掉旧的安装错误和警告，避免过期提示误导
     this.installError = null;
+    this.installWarnings = [];
     if (this.installStage !== "done") {
       this.installStage = null;
       this.progress = null;
@@ -141,13 +144,20 @@ export class UpdateState {
     }
     this.installing = true;
     this.installError = null;
+    this.installWarnings = [];
     this.installStage = "download";
     this.progress = { stage: "download", downloaded: 0, total: null };
     try {
-      await this.bridge.updateInstall(expectedVersion, (p) => {
-        this.progress = p;
-        this.installStage = p.stage;
-      });
+      await this.bridge.updateInstall(
+        expectedVersion,
+        (p) => {
+          this.progress = p;
+          this.installStage = p.stage;
+        },
+        (warn) => {
+          this.installWarnings = appendUpdateWarning(this.installWarnings, warn);
+        }
+      );
       this.installStage = "done";
       this.installing = false;
       return { ok: true, versionChanged: false };

@@ -4,6 +4,7 @@ import {
   AUTO_CHECK_INTERVAL_MS,
   AUTO_CHECK_STORAGE_KEY,
   LAST_CHECKED_STORAGE_KEY,
+  appendUpdateWarning,
   buildUpdateConfirmOptions,
   createUpdateScheduler,
   formatProgressValueText,
@@ -143,6 +144,19 @@ describe("自动更新偏好与文本辅助", () => {
     expect(isVersionChangedError("发现的新版本已变化")).toBe(true);
     expect(isVersionChangedError(new Error("签名验证失败，已停止安装"))).toBe(false);
   });
+
+  it("更新警告收集自动去空白与去重", () => {
+    expect(appendUpdateWarning([], "   ")).toEqual([]);
+    const list1 = appendUpdateWarning([], "  后台代理重启失败，请手动启动  ");
+    expect(list1).toEqual(["后台代理重启失败，请手动启动"]);
+    expect(appendUpdateWarning(list1, "后台代理重启失败，请手动启动")).toEqual([
+      "后台代理重启失败，请手动启动"
+    ]);
+    expect(appendUpdateWarning(list1, "浏览器插件需要手动刷新")).toEqual([
+      "后台代理重启失败，请手动启动",
+      "浏览器插件需要手动刷新"
+    ]);
+  });
 });
 
 describe("自动检查更新计时器", () => {
@@ -236,6 +250,8 @@ describe("假数据更新驱动 (createMockUpdateDriver)", () => {
     expect(parseMockUpdateScene("verify_fail")).toBe("verify_fail");
     expect(parseMockUpdateScene("install_fail")).toBe("verify_fail");
     expect(parseMockUpdateScene("version_changed")).toBe("version_changed");
+    expect(parseMockUpdateScene("install_warning")).toBe("install_warning");
+    expect(parseMockUpdateScene("warning")).toBe("install_warning");
   });
 
   it("默认场景返回已是最新", async () => {
@@ -330,5 +346,29 @@ describe("假数据更新驱动 (createMockUpdateDriver)", () => {
     expect(stages).toContain("download");
     expect(stages).toContain("verify");
     expect(stages).not.toContain("install");
+  });
+
+  it("安装警告场景正常完成安装，同时通过 onWarning 回调推送中文警告提示", async () => {
+    const driver = createMockUpdateDriver({
+      scene: "install_warning",
+      now: () => "2026-12-20T09:00:00Z",
+      stepDelayMs: 0
+    });
+    const info = await driver.updateCheck();
+    expect(info.available).toBe(true);
+    expect(info.latest).toBe("0.2.0");
+
+    const stages: string[] = [];
+    const warnings: string[] = [];
+    await driver.updateInstall(
+      "0.2.0",
+      (p) => stages.push(p.stage),
+      (w) => warnings.push(w)
+    );
+    expect(stages).toContain("download");
+    expect(stages).toContain("verify");
+    expect(stages).toContain("install");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("后台代理");
   });
 });

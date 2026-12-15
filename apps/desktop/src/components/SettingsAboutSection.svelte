@@ -244,6 +244,19 @@
       </div>
     {/if}
 
+    {#if update.installWarnings.length > 0}
+      <div class="pw-about-block">
+        <div class="pw-banner pw-banner--amber" role="status" data-testid="update-install-warning">
+          {#each update.installWarnings as warn}
+            <div class="pw-about-warn-line">
+              <Icon name="alert" size={14} tone="current" />
+              <span>{warn}</span>
+            </div>
+          {/each}
+        </div>
+      </div>
+    {/if}
+
     {#if update.installError}
       <div class="pw-about-block">
         <div class="pw-banner pw-banner--danger pw-about-error-row" role="alert" data-testid="update-install-error">
@@ -286,6 +299,14 @@
     justify-content: space-between;
     gap: 12px;
     flex-wrap: wrap;
+  }
+  .pw-about-warn-line {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .pw-about-warn-line + .pw-about-warn-line {
+    margin-top: 6px;
   }
   .pw-about-notes {
     display: flex;

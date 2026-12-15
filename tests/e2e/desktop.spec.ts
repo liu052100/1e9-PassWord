@@ -1772,4 +1772,20 @@ test.describe("自动更新界面与关于与更新页", () => {
     await page.getByTestId("confirm-modal-ok").click();
     await expect(page.getByTestId("settings-nav-about")).toHaveAttribute("aria-selected", "true");
   });
+
+  test("收到 update-warning 事件时以琥珀色警告条提示，不按错误展示", async ({ page }) => {
+    await page.goto("/?update=install_warning&update_delay=40&update_step_ms=20");
+    await expect(page.getByTestId("statusbar-update-btn")).toBeVisible();
+    await page.getByTestId("statusbar-update-btn").click();
+
+    await page.getByTestId("update-install-btn").click();
+    await page.getByTestId("confirm-modal-ok").click();
+
+    const warnBanner = page.getByTestId("update-install-warning");
+    await expect(warnBanner).toBeVisible();
+    await expect(warnBanner).toHaveClass(/pw-banner--amber/);
+    await expect(warnBanner).toContainText("未能自动重启后台代理");
+    await expect(page.getByTestId("update-install-error")).toHaveCount(0);
+    await expect(page.getByTestId("update-install-stage")).toContainText("安装程序已启动");
+  });
 });

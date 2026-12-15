@@ -96,7 +96,11 @@ export interface DesktopBridge {
   mcpClientInstall(id: McpClientId): Promise<McpClientInstallResult>;
   appVersion(): Promise<string | null>;
   updateCheck(): Promise<UpdateInfo>;
-  updateInstall(expectedVersion: string, onProgress?: (progress: UpdateProgress) => void): Promise<void>;
+  updateInstall(
+    expectedVersion: string,
+    onProgress?: (progress: UpdateProgress) => void,
+    onWarning?: (message: string) => void
+  ): Promise<void>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -151,19 +155,29 @@ export function createDesktopBridge(
       updateCheck: () => invokeTauri<UpdateInfo>("update_check"),
       async updateInstall(
         expectedVersion: string,
-        onProgress?: (progress: UpdateProgress) => void
+        onProgress?: (progress: UpdateProgress) => void,
+        onWarning?: (message: string) => void
       ): Promise<void> {
-        const unlisten = onProgress
-          ? await listen<UpdateProgress>("update-progress", (event) => {
-              onProgress(event.payload);
-            })
-          : null;
+        let unlistenProgress: (() => void) | null = null;
+        let unlistenWarning: (() => void) | null = null;
         try {
+          if (onProgress) {
+            unlistenProgress = await listen<UpdateProgress>("update-progress", (event) => {
+              onProgress(event.payload);
+            });
+          }
+          if (onWarning) {
+            unlistenWarning = await listen<string>("update-warning", (event) => {
+              const msg = typeof event.payload === "string" ? event.payload.trim() : "";
+              if (msg) onWarning(msg);
+            });
+          }
           await invokeTauri<void>("update_install", { expectedVersion });
         } catch (err: unknown) {
           throw err instanceof Error ? err : new Error(String(err));
         } finally {
-          unlisten?.();
+          unlistenProgress?.();
+          unlistenWarning?.();
         }
       }
     };
@@ -489,7 +503,8 @@ function createMockBridge(
     },
     async updateInstall(
       expectedVersion: string,
-      onProgress?: (progress: UpdateProgress) => void
+      onProgress?: (progress: UpdateProgress) => void,
+      onWarning?: (message: string) => void
     ): Promise<void> {
       requestLog.push({ key: "update_install", req: { expectedVersion } });
       const hold = holds.find((h) => h.key === "update_install" && !h.arrived);
@@ -499,7 +514,7 @@ function createMockBridge(
           hold.release = (fail) => (fail ? reject(lostReply()) : resolve());
         });
       }
-      await updateDriver.updateInstall(expectedVersion, onProgress);
+      await updateDriver.updateInstall(expectedVersion, onProgress, onWarning);
       if (hold?.phase === "after") {
         await new Promise<void>((resolve, reject) => {
           hold.arrived = true;

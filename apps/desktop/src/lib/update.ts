@@ -240,6 +240,13 @@ export function isVersionChangedError(err: unknown): boolean {
   return raw.startsWith(VERSION_CHANGED_PREFIX);
 }
 
+/** 收集 `update-warning` 警告提示：去首尾空白并去重。 */
+export function appendUpdateWarning(existing: readonly string[], raw: unknown): string[] {
+  const msg = typeof raw === "string" ? raw.trim() : "";
+  if (!msg || existing.includes(msg)) return [...existing];
+  return [...existing, msg];
+}
+
 /** 验签失败统一文案且不拼接重复描述；其他错误保留原中文原因。 */
 export function normalizeInstallError(err: unknown): string {
   const raw = (err instanceof Error ? err.message : typeof err === "string" ? err : "").trim();
