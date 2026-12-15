@@ -832,7 +832,7 @@
     <!-- 各客户端 HTTP 配置 -->
     <h3 class="pw-card-title">客户端 HTTP 配置</h3>
     <div class="pw-setting-description">
-      配置文件中一律通过环境变量 <code class="pw-mono">${"{PW_MCP_TOKEN}"}</code> 引用 Token，不写入明文凭据。
+      配置文件里不写 Token 明文：Claude Code、Codex、Cursor、Windsurf 从环境变量 <code class="pw-mono">PW_MCP_TOKEN</code> 读取，VS Code 首次连接时提示输入。
     </div>
 
     <div class="pw-client-tabs" role="tablist" aria-label="HTTP 客户端配置">
@@ -861,9 +861,10 @@
 
     <div class="pw-card pw-ai-client-card">
       <div class="pw-setting-description">{httpClientMeta.name}：{httpClientMeta.httpConfigHint}</div>
+      {#if httpClient !== "vscode"}
       <div class="pw-env-hint">
         <div class="pw-setting-description" style="margin-bottom:4px">
-          启动 AI 客户端前先设置环境变量 <code class="pw-mono">PW_MCP_TOKEN</code>：
+          先把 Token 设成用户环境变量 <code class="pw-mono">PW_MCP_TOKEN</code>，再重新打开 AI 客户端（轮换 Token 后要重设）：
         </div>
         <div class="pw-env-row">
           <span class="pw-badge pw-badge--neutral">PowerShell</span>
@@ -874,6 +875,7 @@
           <code class="pw-mono">{httpTokenEnvSnippets.posix}</code>
         </div>
       </div>
+      {/if}
       <div class="pw-code-block">
         <div class="pw-code-head">
           <span>{httpSnippet.label.trim()}</span>

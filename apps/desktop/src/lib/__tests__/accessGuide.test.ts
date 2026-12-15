@@ -71,16 +71,28 @@ describe("本机接入说明", () => {
     expect(generic.mcpServers.pw).toEqual({ type: "stdio", command: "pw", args: ["mcp"] });
   });
 
-  it("按客户端生成 HTTP 配置：Token 统一引用 ${PW_MCP_TOKEN}，不写明文", () => {
+  it("按客户端生成 HTTP 配置：Token 用各客户端自己的变量写法，不写明文", () => {
     const url = "http://127.0.0.1:7865/mcp";
-    for (const id of ["claude_code", "codex", "cursor", "vscode", "windsurf", "generic"] as const) {
-      const snippet = buildHttpConfig(id, url);
+    const expected = {
+      claude_code: "Bearer ${PW_MCP_TOKEN}",
+      codex: 'bearer_token_env_var = "PW_MCP_TOKEN"',
+      cursor: "Bearer ${env:PW_MCP_TOKEN}",
+      vscode: "Bearer ${input:pw-mcp-token}",
+      windsurf: "Bearer ${env:PW_MCP_TOKEN}",
+      generic: "Bearer ${PW_MCP_TOKEN}"
+    } as const;
+    for (const [id, token] of Object.entries(expected)) {
+      const snippet = buildHttpConfig(id as keyof typeof expected, url);
       expect(snippet.text).toContain(url);
-      expect(snippet.text).toContain("${PW_MCP_TOKEN}");
+      expect(snippet.text).toContain(token);
     }
+    // Codex 的 http_headers 不展开变量，不能用
+    expect(buildHttpConfig("codex", url).text).not.toContain("http_headers");
     const vscode = JSON.parse(buildHttpConfig("vscode", url).text);
     expect(vscode.servers.pw.url).toBe(url);
-    expect(vscode.servers.pw.headers.Authorization).toBe("Bearer ${PW_MCP_TOKEN}");
+    expect(vscode.inputs[0]).toMatchObject({ type: "promptString", id: "pw-mcp-token", password: true });
+    const windsurf = JSON.parse(buildHttpConfig("windsurf", url).text);
+    expect(windsurf.mcpServers.pw.serverUrl).toBe(url);
   });
 
   it("命令行说明覆盖找条目、看引用、带密钥运行和查状态，且不教人打印明文", () => {

@@ -111,10 +111,10 @@ export interface McpGuideClientMeta {
 }
 
 export const mcpGuideClients: McpGuideClientMeta[] = [
-  { id: "claude_code", name: "Claude Code", formatLabel: "命令 / JSON", httpConfigHint: "写入 ~/.claude.json（用户级）或项目目录 .mcp.json" },
+  { id: "claude_code", name: "Claude Code", formatLabel: "命令 / JSON", httpConfigHint: "写入项目目录的 .mcp.json；用户级可用 claude mcp add-json --scope user pw '<下面的 pw 部分>'" },
   { id: "codex", name: "Codex", formatLabel: "TOML", httpConfigHint: "写入 $CODEX_HOME/config.toml（默认 ~/.codex/config.toml）" },
   { id: "cursor", name: "Cursor", formatLabel: "JSON", httpConfigHint: "写入 ~/.cursor/mcp.json" },
-  { id: "vscode", name: "VS Code", formatLabel: "JSON", httpConfigHint: "写入 VS Code 用户目录 mcp.json（使用 servers 键）" },
+  { id: "vscode", name: "VS Code", formatLabel: "JSON", httpConfigHint: "写入 VS Code 用户目录 mcp.json（使用 servers 键），首次连接时 VS Code 会提示输入 Token 并自行保存" },
   { id: "windsurf", name: "Windsurf", formatLabel: "JSON", httpConfigHint: "写入 ~/.codeium/windsurf/mcp_config.json" },
   { id: "generic", name: "通用", formatLabel: "JSON", httpConfigHint: "合并进任意支持 Streamable HTTP 的 MCP 客户端配置" }
 ];
@@ -166,9 +166,14 @@ export function buildStdioConfig(clientId: McpGuideClientId, pwPath: string | nu
   }
 }
 
-/** 生成各客户端的本机 HTTP 配置（Token 一律写成环境变量引用 ${PW_MCP_TOKEN}） */
+/**
+ * 生成各客户端的本机 HTTP 配置。Token 不写明文，按各客户端自己的写法从环境变量 PW_MCP_TOKEN 取：
+ * Claude Code `${PW_MCP_TOKEN}`；Codex `bearer_token_env_var`（它的 http_headers 不展开变量）；
+ * Cursor、Windsurf `${env:PW_MCP_TOKEN}`；VS Code 用 `${input:...}` 首次连接时提示输入并由它保存。
+ */
 export function buildHttpConfig(clientId: McpGuideClientId, url: string): Snippet {
   const auth = "Bearer ${PW_MCP_TOKEN}";
+  const envAuth = "Bearer ${env:PW_MCP_TOKEN}";
   switch (clientId) {
     case "claude_code":
       return {
@@ -184,14 +189,14 @@ export function buildHttpConfig(clientId: McpGuideClientId, url: string): Snippe
       return {
         id: "codex",
         label: " Codex HTTP 配置",
-        text: `[mcp_servers.pw]\nurl = ${JSON.stringify(url)}\nhttp_headers = { Authorization = ${JSON.stringify(auth)} }`
+        text: `[mcp_servers.pw]\nurl = ${JSON.stringify(url)}\nbearer_token_env_var = "PW_MCP_TOKEN"`
       };
     case "cursor":
       return {
         id: "cursor",
         label: " Cursor HTTP 配置",
         text: JSON.stringify(
-          { mcpServers: { pw: { url, headers: { Authorization: auth } } } },
+          { mcpServers: { pw: { url, headers: { Authorization: envAuth } } } },
           null,
           2
         )
@@ -201,7 +206,12 @@ export function buildHttpConfig(clientId: McpGuideClientId, url: string): Snippe
         id: "vscode",
         label: " VS Code HTTP 配置",
         text: JSON.stringify(
-          { servers: { pw: { type: "http", url, headers: { Authorization: auth } } } },
+          {
+            inputs: [
+              { type: "promptString", id: "pw-mcp-token", description: "1e9-PassWord MCP Token", password: true }
+            ],
+            servers: { pw: { type: "http", url, headers: { Authorization: "Bearer ${input:pw-mcp-token}" } } }
+          },
           null,
           2
         )
@@ -211,7 +221,7 @@ export function buildHttpConfig(clientId: McpGuideClientId, url: string): Snippe
         id: "windsurf",
         label: " Windsurf HTTP 配置",
         text: JSON.stringify(
-          { mcpServers: { pw: { serverUrl: url, headers: { Authorization: auth } } } },
+          { mcpServers: { pw: { serverUrl: url, headers: { Authorization: envAuth } } } },
           null,
           2
         )
@@ -230,8 +240,8 @@ export function buildHttpConfig(clientId: McpGuideClientId, url: string): Snippe
 }
 
 export const httpTokenEnvSnippets = {
-  powershell: '$env:PW_MCP_TOKEN = "<粘贴此处复制的 Token>"',
-  posix: 'export PW_MCP_TOKEN="<粘贴此处复制的 Token>"'
+  powershell: '[Environment]::SetEnvironmentVariable("PW_MCP_TOKEN", "<粘贴此处复制的 Token>", "User")',
+  posix: 'echo \'export PW_MCP_TOKEN="<粘贴此处复制的 Token>"\' >> ~/.profile'
 } as const;
 
 /** [命令, 作用] */

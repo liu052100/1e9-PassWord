@@ -1279,11 +1279,13 @@ test.describe("设置页分类导航、AI 接入与命令行", () => {
     await expect(page.getByTestId("mcp-http-status")).toHaveText("运行中");
     await expect(page.getByTestId("statusbar-mcp-http")).toHaveText("MCP HTTP :7865");
 
-    // 各客户端 HTTP 配置均引用 ${PW_MCP_TOKEN}
+    // 各客户端 HTTP 配置不写 Token 明文，按客户端写法引用
     await expect(page.getByTestId("mcp-http-config-code")).toContainText("${PW_MCP_TOKEN}");
+    await page.getByTestId("mcp-http-client-codex").click();
+    await expect(page.getByTestId("mcp-http-config-code")).toContainText('bearer_token_env_var = "PW_MCP_TOKEN"');
     await page.getByTestId("mcp-http-client-vscode").click();
     await expect(page.getByTestId("mcp-http-config-code")).toContainText('"servers"');
-    await expect(page.getByTestId("mcp-http-config-code")).toContainText("${PW_MCP_TOKEN}");
+    await expect(page.getByTestId("mcp-http-config-code")).toContainText("${input:pw-mcp-token}");
 
     // 端口校验（范围外）
     await page.getByTestId("mcp-http-port-input").fill("80");
