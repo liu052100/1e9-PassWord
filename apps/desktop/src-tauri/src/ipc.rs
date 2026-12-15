@@ -258,6 +258,7 @@ fn connect_and_hello(endpoint: &str) -> Result<ActiveConn, TransportError> {
         mcp_http_client: None,
         id: 1,
         request: Request::Hello(Hello {
+            mcp_http_credential: None,
             channel: Channel::Desktop,
             client_version: env!("CARGO_PKG_VERSION").to_string(),
             protocol_version: PROTOCOL_VERSION,
@@ -490,6 +491,7 @@ mod tests {
             assert_eq!(
                 first.request,
                 Request::Hello(Hello {
+                    mcp_http_credential: None,
                     channel: Channel::Desktop,
                     client_version: env!("CARGO_PKG_VERSION").to_string(),
                     protocol_version: PROTOCOL_VERSION,

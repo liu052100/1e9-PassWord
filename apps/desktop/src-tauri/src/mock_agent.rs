@@ -367,6 +367,7 @@ impl MockAgentCore {
             backups,
             channels: Default::default(),
             http: pw_proto::local::McpHttpStatus {
+                allow_run: false,
                 enabled: false,
                 port: pw_proto::local::MCP_HTTP_PORT,
                 running: false,
@@ -1425,6 +1426,7 @@ impl MockAgentCore {
                     ));
                 }
                 self.http.enabled = cfg.enabled.unwrap_or(self.http.enabled);
+                self.http.allow_run = cfg.allow_run.unwrap_or(self.http.allow_run);
                 self.http.port = cfg.port.unwrap_or(self.http.port);
                 self.http.running = self.http.enabled && self.channels.mcp;
                 if self.http_token.is_none() || cfg.rotate_token == Some(true) {
@@ -1433,6 +1435,7 @@ impl MockAgentCore {
                     self.http_token = Some(pw_core::encoding::encode_b64(&bytes).into());
                 }
                 Response::McpHttpSettings(pw_proto::local::McpHttpSettings {
+                    allow_run: self.http.allow_run,
                     enabled: self.http.enabled,
                     port: self.http.port,
                     running: self.http.running,
@@ -1544,6 +1547,7 @@ mod tests {
         let mut call = |req| core.handle(req, &clock, &mut rng);
         let Response::McpHttpSettings(s) = call(Request::McpHttpConfig(
             pw_proto::local::McpHttpConfigRequest {
+                allow_run: None,
                 enabled: Some(true),
                 port: Some(8100),
                 rotate_token: None,
