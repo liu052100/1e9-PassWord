@@ -18,7 +18,7 @@
 ## 客户端安装
 
 Windows x64 双击 `*-setup.exe`，按当前用户安装。Linux Mint 22.3 在安装包目录运行
-`sudo apt install ./1e9-PassWord_0.1.0_amd64.deb`，再以普通用户运行 `pw setup-integration`。
+`sudo apt install ./1e9-PassWord_<版本>_amd64.deb`，再以普通用户运行 `pw setup-integration`。
 新开终端用 `pw --version` 检查，首次建库见[安装与使用](docs/安装与使用.md)。
 
 Chrome 打开 `chrome://extensions`，Edge 打开 `edge://extensions`，开启**开发者模式 → 加载已解压的扩展程序**。
