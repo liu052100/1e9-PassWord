@@ -3621,6 +3621,7 @@ dependencies = [
  "arboard",
  "gdkx11",
  "gtk",
+ "process-wrap",
  "pw-agent",
  "pw-core",
  "pw-proto",

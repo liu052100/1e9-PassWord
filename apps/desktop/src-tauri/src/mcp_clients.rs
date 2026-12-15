@@ -3,13 +3,16 @@
 //! 本模块不经过 `pw agent`，不碰密码库，不处理任何密钥。
 //! 所有路径、外部命令执行和时钟均可注入，测试全程使用临时目录和假运行器，绝不读写用户真实配置。
 
+use process_wrap::std::{CommandWrap, KillOnDrop};
 use pw_core::clock::{Clock, SystemClock};
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::collections::HashSet;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::str::FromStr;
+use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
 /// `pw --version` 执行超时（秒）。
@@ -20,6 +23,15 @@ pub const CLAUDE_CMD_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// 外部命令输出捕获上限（字节），防止异常子进程输出过大占满内存。
 const MAX_CAPTURE_BYTES: usize = 256 * 1024;
+
+/// Claude Code 已存在非 stdio `pw` 配置时的固定提示文案。
+const CLAUDE_OTHER_CONFIG_NOTE: &str = "已有名为 pw 的其他配置，请在 Claude Code 里手动处理";
+
+/// 并发检测到目标文件被外部修改或抢先创建时的固定提示文案。
+const CONCURRENT_MODIFIED_ERR: &str = "配置文件刚被其他程序改过，请重试";
+
+/// 进程内串行化所有安装写入操作，避免同进程并发写坏配置或抢备份名。
+static INSTALL_LOCK: Mutex<()> = Mutex::new(());
 
 /// `pw_cli_info` 命令返回值。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +166,14 @@ pub struct ClientEnv {
     pub exe_dir: Option<PathBuf>,
 }
 
+/// `pw` 可执行文件路径的 UTF-8 可用性状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PwPathStatus {
+    Ready(String),
+    Missing,
+    InvalidUtf8,
+}
+
 impl ClientEnv {
     /// 从当前进程环境读取路径上下文。
     pub fn from_system() -> Self {
@@ -235,6 +255,16 @@ impl ClientEnv {
 
     fn resolve_pw_path(&self) -> Option<PathBuf> {
         self.find_pw_in_exe_dir().or_else(|| self.find_pw_in_path())
+    }
+
+    fn pw_path_status(&self) -> PwPathStatus {
+        match self.resolve_pw_path() {
+            None => PwPathStatus::Missing,
+            Some(path) => match path_to_utf8(&path) {
+                Ok(utf8) => PwPathStatus::Ready(utf8),
+                Err(_) => PwPathStatus::InvalidUtf8,
+            },
+        }
     }
 
     fn find_tool_in_path(&self, name: &str) -> Option<PathBuf> {
@@ -328,7 +358,7 @@ pub trait CommandRunner {
     ) -> Result<CommandOutput, RunError>;
 }
 
-/// 真实系统外部命令执行器。
+/// 真实系统外部命令执行器（带独立进程组 / Job Object 与整体超时上限）。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemCommandRunner;
 
@@ -339,20 +369,24 @@ impl CommandRunner for SystemCommandRunner {
         args: &[&str],
         timeout: Duration,
     ) -> Result<CommandOutput, RunError> {
-        let mut cmd = Command::new(program);
-        cmd.args(args)
+        let mut raw = Command::new(program);
+        raw.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
+        let mut wrapped = CommandWrap::from(raw);
+        wrapped.wrap(KillOnDrop);
+        #[cfg(unix)]
+        wrapped.wrap(process_wrap::std::ProcessGroup::leader());
         #[cfg(windows)]
         {
-            use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
+            wrapped.wrap(process_wrap::std::CreationFlags(CREATE_NO_WINDOW));
+            wrapped.wrap(process_wrap::std::JobObject);
         }
 
-        let mut child = cmd.spawn().map_err(|err| {
+        let mut child = wrapped.spawn().map_err(|err| {
             if err.kind() == io::ErrorKind::NotFound {
                 RunError::NotFound
             } else {
@@ -360,37 +394,45 @@ impl CommandRunner for SystemCommandRunner {
             }
         })?;
 
-        let stdout_pipe = child.stdout.take();
-        let stderr_pipe = child.stderr.take();
-        let out_handle = std::thread::spawn(move || read_pipe_capped(stdout_pipe));
-        let err_handle = std::thread::spawn(move || read_pipe_capped(stderr_pipe));
+        let stdout_pipe = child.stdout().take();
+        let stderr_pipe = child.stderr().take();
+        let (out_tx, out_rx) = mpsc::channel();
+        let (err_tx, err_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = out_tx.send(read_pipe_capped(stdout_pipe));
+        });
+        std::thread::spawn(move || {
+            let _ = err_tx.send(read_pipe_capped(stderr_pipe));
+        });
 
+        // 进程退出与读取完输出管道共用同一截止时间；超时后杀整个进程组/Job 并放弃等待读线程
         let deadline = Instant::now() + timeout;
         let status = loop {
             match child.try_wait() {
                 Ok(Some(st)) => break st,
                 Ok(None) => {
                     if Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        let _ = out_handle.join();
-                        let _ = err_handle.join();
+                        terminate_wrapped_child(child);
                         return Err(RunError::TimedOut);
                     }
-                    std::thread::sleep(Duration::from_millis(20));
+                    let remain = deadline.saturating_duration_since(Instant::now());
+                    std::thread::sleep(remain.min(Duration::from_millis(20)));
                 }
                 Err(err) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = out_handle.join();
-                    let _ = err_handle.join();
+                    terminate_wrapped_child(child);
                     return Err(RunError::Io(err.to_string()));
                 }
             }
         };
 
-        let stdout = out_handle.join().unwrap_or_default();
-        let stderr = err_handle.join().unwrap_or_default();
+        let Some(stdout) = recv_before_deadline(&out_rx, deadline) else {
+            terminate_wrapped_child(child);
+            return Err(RunError::TimedOut);
+        };
+        let Some(stderr) = recv_before_deadline(&err_rx, deadline) else {
+            terminate_wrapped_child(child);
+            return Err(RunError::TimedOut);
+        };
 
         Ok(CommandOutput {
             success: status.success(),
@@ -398,6 +440,27 @@ impl CommandRunner for SystemCommandRunner {
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
         })
+    }
+}
+
+fn terminate_wrapped_child(mut child: Box<dyn process_wrap::std::ChildWrapper>) {
+    let _ = child.start_kill();
+    let kill_deadline = Instant::now() + Duration::from_millis(200);
+    while Instant::now() < kill_deadline {
+        if !matches!(child.try_wait(), Ok(None)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(child);
+}
+
+fn recv_before_deadline(rx: &mpsc::Receiver<Vec<u8>>, deadline: Instant) -> Option<Vec<u8>> {
+    let remain = deadline.saturating_duration_since(Instant::now());
+    match rx.recv_timeout(remain) {
+        Ok(bytes) => Some(bytes),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Some(Vec::new()),
+        Err(mpsc::RecvTimeoutError::Timeout) => None,
     }
 }
 
@@ -460,32 +523,45 @@ pub fn get_pw_cli_info_with(env: &ClientEnv, runner: &dyn CommandRunner) -> PwCl
     });
 
     PwCliInfo {
-        path: chosen.map(path_to_string),
+        path: chosen.and_then(|p| p.to_str().map(str::to_owned)),
         version,
         on_path,
     }
 }
 
+/// 只识别 `pw <版本>`（允许前后空白），认不出返回 `None`。
 fn parse_pw_version(stdout: &str) -> Option<String> {
-    let line = stdout.lines().map(str::trim).find(|l| !l.is_empty())?;
-    let mut parts = line.split_whitespace();
-    let first = parts.next()?;
-    let ver = match parts.next() {
-        Some(second)
-            if first.eq_ignore_ascii_case("pw")
-                || first.eq_ignore_ascii_case("pw.exe")
-                || first.eq_ignore_ascii_case("pw-cli") =>
-        {
-            second
-        }
-        _ => first,
-    };
-    let trimmed = ver.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
+    let trimmed = stdout.trim();
+    let mut parts = trimmed.split_whitespace();
+    let name = parts.next()?;
+    let version = parts.next()?;
+    if parts.next().is_some() || name != "pw" {
+        return None;
     }
+    let looks_like_ver = version.starts_with(|c: char| c.is_ascii_digit())
+        || version
+            .strip_prefix('v')
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    if !looks_like_ver {
+        return None;
+    }
+    Some(version.to_string())
+}
+
+/// 探测到的 `stdio` 命令与参数明细。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StdioSpec {
+    command: String,
+    args: Vec<String>,
+}
+
+/// 内部探测结果：保留 `stdio` 完整命令参数及用户级作用域标记。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProbeDetail {
+    state: ClientState,
+    stdio: Option<StdioSpec>,
+    user_scoped: bool,
+    note: Option<String>,
 }
 
 /// 检测全部受支持 AI 客户端的 `pw` MCP 配置状态（使用真实系统环境）。
@@ -497,9 +573,10 @@ pub fn detect_mcp_clients() -> Vec<McpClientInfo> {
 
 /// 检测全部受支持 AI 客户端的 `pw` MCP 配置状态（可注入环境与运行器）。
 pub fn detect_mcp_clients_with(env: &ClientEnv, runner: &dyn CommandRunner) -> Vec<McpClientInfo> {
+    let pw_status = env.pw_path_status();
     ClientId::ALL
         .into_iter()
-        .map(|id| detect_single_client(id, env, runner))
+        .map(|id| detect_single_client(id, env, runner, &pw_status))
         .collect()
 }
 
@@ -507,22 +584,45 @@ fn detect_single_client(
     id: ClientId,
     env: &ClientEnv,
     runner: &dyn CommandRunner,
+    pw_status: &PwPathStatus,
 ) -> McpClientInfo {
     match id {
-        ClientId::ClaudeCode => detect_claude_code(env, runner),
-        ClientId::Codex => detect_codex(env),
-        ClientId::Cursor => detect_json_client(id, "mcpServers", "cursor", env),
-        ClientId::Vscode => detect_json_client(id, "servers", "code", env),
-        ClientId::Windsurf => detect_json_client(id, "mcpServers", "windsurf", env),
+        ClientId::ClaudeCode => detect_claude_code(env, runner, pw_status),
+        ClientId::Codex => detect_codex(env, pw_status),
+        ClientId::Cursor => detect_json_client(id, "mcpServers", "cursor", env, pw_status),
+        ClientId::Vscode => detect_json_client(id, "servers", "code", env, pw_status),
+        ClientId::Windsurf => detect_json_client(id, "mcpServers", "windsurf", env, pw_status),
     }
 }
 
-fn detect_claude_code(env: &ClientEnv, runner: &dyn CommandRunner) -> McpClientInfo {
+fn apply_pw_writability(
+    writable: bool,
+    note: Option<String>,
+    pw_status: &PwPathStatus,
+) -> (bool, Option<String>) {
+    match pw_status {
+        PwPathStatus::Ready(_) => (writable, note),
+        PwPathStatus::Missing => {
+            let pw_reason = "未找到 pw 命令行程序，无法自动写入";
+            let merged = match note {
+                Some(existing) => Some(format!("{existing}；{pw_reason}")),
+                None => Some(pw_reason.to_string()),
+            };
+            (false, merged)
+        }
+        PwPathStatus::InvalidUtf8 => {
+            let pw_reason = "pw 命令行路径包含无效的 UTF-8 字符，无法写入配置";
+            let merged = match note {
+                Some(existing) => Some(format!("{existing}；{pw_reason}")),
+                None => Some(pw_reason.to_string()),
+            };
+            (false, merged)
+        }
+    }
+}
+
+fn probe_claude_code(env: &ClientEnv, runner: &dyn CommandRunner) -> (ProbeDetail, bool, bool) {
     let config_path_buf = env.config_path(ClientId::ClaudeCode);
-    let config_path = config_path_buf
-        .as_deref()
-        .map(path_to_string)
-        .unwrap_or_default();
     let claude_bin = env.find_tool_in_path("claude");
     let claude_dir_exists = env
         .home_dir
@@ -532,102 +632,150 @@ fn detect_claude_code(env: &ClientEnv, runner: &dyn CommandRunner) -> McpClientI
     let installed = claude_bin.is_some() || file_exists || claude_dir_exists;
 
     if let Some(bin) = &claude_bin {
-        match runner.run(bin, &["mcp", "get", "pw"], CLAUDE_CMD_TIMEOUT) {
-            Ok(out) if out.success => {
-                if let Some(state) = parse_claude_mcp_get_output(&out.stdout) {
-                    return McpClientInfo {
-                        id: ClientId::ClaudeCode,
-                        name: ClientId::ClaudeCode.display_name().to_string(),
-                        config_path,
-                        installed,
-                        state,
-                        writable: true,
-                        note: None,
-                    };
-                }
-            }
+        let probe = match runner.run(bin, &["mcp", "get", "pw"], CLAUDE_CMD_TIMEOUT) {
+            Ok(out) if out.success => match parse_claude_mcp_get_output(&out.stdout) {
+                Some(parsed) if parsed.user_scoped => parsed,
+                // 非用户级或无法确认作用域：回退到只读 ~/.claude.json 的 mcpServers.pw
+                _ => inspect_claude_json_readonly(config_path_buf.as_deref()),
+            },
             Ok(out) => {
-                let combined = format!("{}\n{}", out.stdout, out.stderr).to_ascii_lowercase();
-                if combined.contains("no mcp server")
-                    || combined.contains("not found")
-                    || combined.contains("does not exist")
-                {
-                    return McpClientInfo {
-                        id: ClientId::ClaudeCode,
-                        name: ClientId::ClaudeCode.display_name().to_string(),
-                        config_path,
-                        installed,
+                if is_claude_not_found_output(&out.stdout, &out.stderr) {
+                    ProbeDetail {
                         state: ClientState::NotConfigured,
-                        writable: true,
+                        stdio: None,
+                        user_scoped: true,
                         note: None,
-                    };
+                    }
+                } else {
+                    let detail = first_non_empty_line(&out.stderr)
+                        .or_else(|| first_non_empty_line(&out.stdout))
+                        .unwrap_or("命令返回非零退出码");
+                    ProbeDetail {
+                        state: ClientState::Unreadable,
+                        stdio: None,
+                        user_scoped: false,
+                        note: Some(format!("执行 claude mcp get pw 失败：{detail}")),
+                    }
                 }
             }
-            Err(_) => {}
-        }
-
-        // CLI 探测未得到明确结果时，回退只读检查 ~/.claude.json
-        let (state, read_note) = match &config_path_buf {
-            Some(path) => inspect_json_file(path, "mcpServers"),
-            None => (ClientState::NotConfigured, None),
+            Err(RunError::TimedOut) => ProbeDetail {
+                state: ClientState::Unreadable,
+                stdio: None,
+                user_scoped: false,
+                note: Some("执行 claude mcp get pw 超时，无法确认当前配置".to_string()),
+            },
+            Err(RunError::NotFound) => ProbeDetail {
+                state: ClientState::Unreadable,
+                stdio: None,
+                user_scoped: false,
+                note: Some("未找到 claude 命令，无法确认当前配置".to_string()),
+            },
+            Err(RunError::Io(msg)) => ProbeDetail {
+                state: ClientState::Unreadable,
+                stdio: None,
+                user_scoped: false,
+                note: Some(format!("执行 claude mcp get pw 失败：{msg}")),
+            },
         };
-        return McpClientInfo {
-            id: ClientId::ClaudeCode,
-            name: ClientId::ClaudeCode.display_name().to_string(),
-            config_path,
-            installed,
-            state,
-            writable: true,
-            note: read_note,
-        };
+        return (probe, installed, true);
     }
 
-    // 找不到 claude 命令：只读检查 ~/.claude.json，且不可一键写入
-    let (state, read_note) = match &config_path_buf {
-        Some(path) => inspect_json_file(path, "mcpServers"),
-        None => (ClientState::NotConfigured, None),
+    let probe = inspect_claude_json_readonly(config_path_buf.as_deref());
+    (probe, installed, false)
+}
+
+fn inspect_claude_json_readonly(path: Option<&Path>) -> ProbeDetail {
+    match path {
+        Some(p) => {
+            let mut detail = inspect_json_file(p, "mcpServers");
+            detail.user_scoped = detail.state != ClientState::Unreadable;
+            detail
+        }
+        None => ProbeDetail {
+            state: ClientState::NotConfigured,
+            stdio: None,
+            user_scoped: false,
+            note: None,
+        },
+    }
+}
+
+fn detect_claude_code(
+    env: &ClientEnv,
+    runner: &dyn CommandRunner,
+    pw_status: &PwPathStatus,
+) -> McpClientInfo {
+    let config_path = env
+        .config_path(ClientId::ClaudeCode)
+        .map(path_to_string)
+        .unwrap_or_default();
+    let (probe, installed, has_claude_cli) = probe_claude_code(env, runner);
+
+    let (base_writable, base_note) = if !has_claude_cli {
+        let note = match probe.note {
+            Some(reason) => Some(format!("未找到 claude 命令，无法自动写入；{reason}")),
+            None => Some("未找到 claude 命令，无法自动写入，请手动执行配置命令".to_string()),
+        };
+        (false, note)
+    } else {
+        match probe.state {
+            ClientState::NotConfigured | ClientState::Stdio => (true, probe.note),
+            ClientState::Http | ClientState::Other => {
+                (false, Some(CLAUDE_OTHER_CONFIG_NOTE.to_string()))
+            }
+            ClientState::Unreadable => (
+                false,
+                probe
+                    .note
+                    .or_else(|| Some("Claude Code 配置无法读取，请手动处理".to_string())),
+            ),
+        }
     };
-    let note = match read_note {
-        Some(reason) => Some(format!("未找到 claude 命令，无法自动写入；{reason}")),
-        None => Some("未找到 claude 命令，无法自动写入，请手动执行配置命令".to_string()),
-    };
+
+    let (writable, note) = apply_pw_writability(base_writable, base_note, pw_status);
 
     McpClientInfo {
         id: ClientId::ClaudeCode,
         name: ClientId::ClaudeCode.display_name().to_string(),
         config_path,
         installed,
-        state,
-        writable: false,
+        state: probe.state,
+        writable,
         note,
     }
 }
 
-fn detect_codex(env: &ClientEnv) -> McpClientInfo {
+fn detect_codex(env: &ClientEnv, pw_status: &PwPathStatus) -> McpClientInfo {
     let Some(path) = env.config_path(ClientId::Codex) else {
+        let (writable, note) = apply_pw_writability(
+            false,
+            Some("无法确定 Codex 配置文件路径".to_string()),
+            pw_status,
+        );
         return McpClientInfo {
             id: ClientId::Codex,
             name: ClientId::Codex.display_name().to_string(),
             config_path: String::new(),
             installed: env.find_tool_in_path("codex").is_some(),
             state: ClientState::NotConfigured,
-            writable: false,
-            note: Some("无法确定 Codex 配置文件路径".to_string()),
+            writable,
+            note,
         };
     };
 
     let installed = env.find_tool_in_path("codex").is_some()
         || path.is_file()
         || path.parent().is_some_and(Path::is_dir);
-    let (state, note) = inspect_codex_toml(&path);
-    let writable = state != ClientState::Unreadable;
+    let probe = inspect_codex_toml(&path);
+    let base_writable = probe.state != ClientState::Unreadable;
+    let (writable, note) = apply_pw_writability(base_writable, probe.note, pw_status);
 
     McpClientInfo {
         id: ClientId::Codex,
         name: ClientId::Codex.display_name().to_string(),
         config_path: path_to_string(path),
         installed,
-        state,
+        state: probe.state,
         writable,
         note,
     }
@@ -638,16 +786,22 @@ fn detect_json_client(
     container_key: &str,
     cmd_name: &str,
     env: &ClientEnv,
+    pw_status: &PwPathStatus,
 ) -> McpClientInfo {
     let Some(path) = env.config_path(id) else {
+        let (writable, note) = apply_pw_writability(
+            false,
+            Some(format!("无法确定 {} 配置文件路径", id.display_name())),
+            pw_status,
+        );
         return McpClientInfo {
             id,
             name: id.display_name().to_string(),
             config_path: String::new(),
             installed: env.find_tool_in_path(cmd_name).is_some(),
             state: ClientState::NotConfigured,
-            writable: false,
-            note: Some(format!("无法确定 {} 配置文件路径", id.display_name())),
+            writable,
+            note,
         };
     };
 
@@ -662,114 +816,270 @@ fn detect_json_client(
         || parent_exists
         || grandparent_exists;
 
-    let (state, note) = inspect_json_file(&path, container_key);
-    let writable = state != ClientState::Unreadable;
+    let probe = inspect_json_file(&path, container_key);
+    let base_writable = probe.state != ClientState::Unreadable;
+    let (writable, note) = apply_pw_writability(base_writable, probe.note, pw_status);
 
     McpClientInfo {
         id,
         name: id.display_name().to_string(),
         config_path: path_to_string(path),
         installed,
-        state,
+        state: probe.state,
         writable,
         note,
     }
 }
 
-fn inspect_json_file(path: &Path, container_key: &str) -> (ClientState, Option<String>) {
+/// 严格校验 JSON 对象无重复键（递归检查所有对象；与 `arbitrary_precision` 兼容）。
+struct NoDupKeys;
+
+impl<'de> Deserialize<'de> for NoDupKeys {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = NoDupKeys;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("valid JSON value without duplicate object keys")
+            }
+
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(NoDupKeys)
+            }
+
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(NoDupKeys)
+            }
+
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(NoDupKeys)
+            }
+
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(NoDupKeys)
+            }
+
+            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(NoDupKeys)
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(NoDupKeys)
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(NoDupKeys)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<NoDupKeys>()?.is_some() {}
+                Ok(NoDupKeys)
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut seen = HashSet::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if !seen.insert(key) {
+                        return Err(serde::de::Error::custom(DUP_KEY_MARKER));
+                    }
+                    let _ = map.next_value::<NoDupKeys>()?;
+                }
+                Ok(NoDupKeys)
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+const DUP_KEY_MARKER: &str = "__pw_duplicate_json_key__";
+
+fn parse_strict_json(content: &str) -> Result<serde_json::Value, String> {
+    if let Err(err) = serde_json::from_str::<NoDupKeys>(content) {
+        if err.to_string().contains(DUP_KEY_MARKER) {
+            return Err("配置文件包含重复键，拒绝自动修改，请先手动清理".to_string());
+        }
+        return Err(if looks_like_commented_json(content) {
+            "配置文件包含注释或非标准 JSON，无法自动修改，请手动复制配置".to_string()
+        } else {
+            "配置文件 JSON 解析失败，无法自动修改，请手动检查".to_string()
+        });
+    }
+
+    serde_json::from_str::<serde_json::Value>(content)
+        .map_err(|_| "配置文件 JSON 解析失败，无法自动修改，请手动检查".to_string())
+}
+
+fn inspect_json_file(path: &Path, container_key: &str) -> ProbeDetail {
     let content = match fs::read_to_string(path) {
         Ok(s) => s,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return (ClientState::NotConfigured, None);
+            return ProbeDetail {
+                state: ClientState::NotConfigured,
+                stdio: None,
+                user_scoped: false,
+                note: None,
+            };
         }
         Err(err) => {
-            return (
-                ClientState::Unreadable,
-                Some(format!("读取配置文件失败：{err}")),
-            );
+            return ProbeDetail {
+                state: ClientState::Unreadable,
+                stdio: None,
+                user_scoped: false,
+                note: Some(format!("读取配置文件失败：{err}")),
+            };
         }
     };
 
-    let root: serde_json::Value = match serde_json::from_str(&content) {
+    let root = match parse_strict_json(&content) {
         Ok(v) => v,
-        Err(_) => {
-            let reason = if looks_like_commented_json(&content) {
-                "配置文件包含注释或非标准 JSON，无法自动修改，请手动复制配置"
-            } else {
-                "配置文件 JSON 解析失败，无法自动修改，请手动检查"
+        Err(reason) => {
+            return ProbeDetail {
+                state: ClientState::Unreadable,
+                stdio: None,
+                user_scoped: false,
+                note: Some(reason),
             };
-            return (ClientState::Unreadable, Some(reason.to_string()));
         }
     };
 
     let Some(obj) = root.as_object() else {
-        return (
-            ClientState::Unreadable,
-            Some("配置文件根节点不是 JSON 对象，无法自动修改".to_string()),
-        );
+        return ProbeDetail {
+            state: ClientState::Unreadable,
+            stdio: None,
+            user_scoped: false,
+            note: Some("配置文件根节点不是 JSON 对象，无法自动修改".to_string()),
+        };
     };
 
     let Some(container_val) = obj.get(container_key) else {
-        return (ClientState::NotConfigured, None);
+        return ProbeDetail {
+            state: ClientState::NotConfigured,
+            stdio: None,
+            user_scoped: false,
+            note: None,
+        };
     };
 
     let Some(servers) = container_val.as_object() else {
-        return (
-            ClientState::Unreadable,
-            Some(format!(
+        return ProbeDetail {
+            state: ClientState::Unreadable,
+            stdio: None,
+            user_scoped: false,
+            note: Some(format!(
                 "配置文件中的 {container_key} 字段不是 JSON 对象，无法自动修改"
             )),
-        );
+        };
     };
 
     let Some(pw_val) = servers.get("pw") else {
-        return (ClientState::NotConfigured, None);
+        return ProbeDetail {
+            state: ClientState::NotConfigured,
+            stdio: None,
+            user_scoped: false,
+            note: None,
+        };
     };
 
-    (classify_json_entry(pw_val), None)
+    classify_json_entry(pw_val)
 }
 
-fn inspect_codex_toml(path: &Path) -> (ClientState, Option<String>) {
-    let content = match fs::read_to_string(path) {
-        Ok(s) => s,
+fn inspect_codex_toml(path: &Path) -> ProbeDetail {
+    let raw_bytes = match fs::read(path) {
+        Ok(b) => b,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return (ClientState::NotConfigured, None);
+            return ProbeDetail {
+                state: ClientState::NotConfigured,
+                stdio: None,
+                user_scoped: false,
+                note: None,
+            };
         }
         Err(err) => {
-            return (
-                ClientState::Unreadable,
-                Some(format!("读取 Codex 配置文件失败：{err}")),
-            );
+            return ProbeDetail {
+                state: ClientState::Unreadable,
+                stdio: None,
+                user_scoped: false,
+                note: Some(format!("读取 Codex 配置文件失败：{err}")),
+            };
         }
     };
 
-    let doc = match toml_edit::DocumentMut::from_str(&content) {
+    if has_utf8_bom(&raw_bytes) {
+        return ProbeDetail {
+            state: ClientState::Unreadable,
+            stdio: None,
+            user_scoped: false,
+            note: Some(
+                "Codex 配置文件包含 UTF-8 BOM，无法自动修改，请先转为无 BOM 的 UTF-8 或手动编辑"
+                    .to_string(),
+            ),
+        };
+    }
+
+    let Ok(content) = std::str::from_utf8(&raw_bytes) else {
+        return ProbeDetail {
+            state: ClientState::Unreadable,
+            stdio: None,
+            user_scoped: false,
+            note: Some("Codex 配置文件不是有效的 UTF-8 文本，无法自动修改".to_string()),
+        };
+    };
+
+    let doc = match toml_edit::DocumentMut::from_str(content) {
         Ok(d) => d,
         Err(_) => {
-            return (
-                ClientState::Unreadable,
-                Some("TOML 配置文件解析失败，无法自动修改，请手动检查".to_string()),
-            );
+            return ProbeDetail {
+                state: ClientState::Unreadable,
+                stdio: None,
+                user_scoped: false,
+                note: Some("TOML 配置文件解析失败，无法自动修改，请手动检查".to_string()),
+            };
         }
     };
 
     let Some(servers_item) = doc.get("mcp_servers") else {
-        return (ClientState::NotConfigured, None);
+        return ProbeDetail {
+            state: ClientState::NotConfigured,
+            stdio: None,
+            user_scoped: false,
+            note: None,
+        };
     };
 
     let Some(servers) = servers_item.as_table_like() else {
-        return (
-            ClientState::Unreadable,
-            Some("配置文件中的 mcp_servers 不是有效的 TOML 表，无法自动修改".to_string()),
-        );
+        return ProbeDetail {
+            state: ClientState::Unreadable,
+            stdio: None,
+            user_scoped: false,
+            note: Some("配置文件中的 mcp_servers 不是有效的 TOML 表，无法自动修改".to_string()),
+        };
     };
 
     let Some(pw_item) = servers.get("pw") else {
-        return (ClientState::NotConfigured, None);
+        return ProbeDetail {
+            state: ClientState::NotConfigured,
+            stdio: None,
+            user_scoped: false,
+            note: None,
+        };
     };
 
     let Some(pw_table) = pw_item.as_table_like() else {
-        return (ClientState::Other, None);
+        return ProbeDetail {
+            state: ClientState::Other,
+            stdio: None,
+            user_scoped: false,
+            note: None,
+        };
     };
 
     let entry_type = pw_table.get("type").and_then(|i| i.as_str());
@@ -788,15 +1098,17 @@ fn inspect_codex_toml(path: &Path) -> (ClientState, Option<String>) {
         .or_else(|| pw_table.get("httpUrl"))
         .and_then(|i| i.as_str());
 
-    (
-        classify_entry(entry_type, command, args.as_deref(), url),
-        None,
-    )
+    classify_entry(entry_type, command, args.as_deref(), url)
 }
 
-fn classify_json_entry(val: &serde_json::Value) -> ClientState {
+fn classify_json_entry(val: &serde_json::Value) -> ProbeDetail {
     let Some(obj) = val.as_object() else {
-        return ClientState::Other;
+        return ProbeDetail {
+            state: ClientState::Other,
+            stdio: None,
+            user_scoped: false,
+            note: None,
+        };
     };
 
     let entry_type = obj.get("type").and_then(serde_json::Value::as_str);
@@ -823,23 +1135,41 @@ fn classify_entry(
     command: Option<&str>,
     args: Option<&[String]>,
     url: Option<&str>,
-) -> ClientState {
+) -> ProbeDetail {
     let type_allows_stdio = entry_type.is_none_or(|t| t.eq_ignore_ascii_case("stdio"));
     if type_allows_stdio {
         if let (Some(cmd), Some(argv)) = (command, args) {
             if is_pw_command(cmd) && argv.len() == 1 && argv[0] == "mcp" {
-                return ClientState::Stdio;
+                return ProbeDetail {
+                    state: ClientState::Stdio,
+                    stdio: Some(StdioSpec {
+                        command: cmd.trim().to_string(),
+                        args: argv.to_vec(),
+                    }),
+                    user_scoped: false,
+                    note: None,
+                };
             }
         }
     }
 
     if let Some(u) = url {
         if is_local_mcp_http_url(u) {
-            return ClientState::Http;
+            return ProbeDetail {
+                state: ClientState::Http,
+                stdio: None,
+                user_scoped: false,
+                note: None,
+            };
         }
     }
 
-    ClientState::Other
+    ProbeDetail {
+        state: ClientState::Other,
+        stdio: None,
+        user_scoped: false,
+        note: None,
+    }
 }
 
 fn is_pw_command(cmd: &str) -> bool {
@@ -886,12 +1216,29 @@ fn is_local_mcp_http_url(raw: &str) -> bool {
     path == "mcp"
 }
 
+fn has_utf8_bom(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xEF, 0xBB, 0xBF])
+}
+
 fn looks_like_commented_json(content: &str) -> bool {
     content.contains("//") || content.contains("/*")
 }
 
-/// 解析 `claude mcp get pw` 的标准输出（支持 ANSI 转义序列和 JSON 输出）。
-fn parse_claude_mcp_get_output(stdout: &str) -> Option<ClientState> {
+/// 仅识别明确表示“没有名为 pw 的 MCP 服务”的 Claude CLI 输出。
+fn is_claude_not_found_output(stdout: &str, stderr: &str) -> bool {
+    let combined = format!("{stdout}\n{stderr}").to_ascii_lowercase();
+    combined.contains("no mcp server found")
+        || combined.contains("no mcp server configured")
+        || combined.contains("mcp server \"pw\" not found")
+        || combined.contains("mcp server 'pw' not found")
+        || combined.contains("mcp server pw not found")
+        || combined.contains("no server named \"pw\"")
+        || combined.contains("no server named 'pw'")
+        || combined.contains("server \"pw\" does not exist")
+}
+
+/// 解析 `claude mcp get pw` 的标准输出，确认 `Scope` 是否为用户级（User）。
+fn parse_claude_mcp_get_output(stdout: &str) -> Option<ProbeDetail> {
     let clean = strip_ansi_codes(stdout);
     let trimmed = clean.trim();
     if trimmed.is_empty() {
@@ -900,10 +1247,17 @@ fn parse_claude_mcp_get_output(stdout: &str) -> Option<ClientState> {
 
     if trimmed.starts_with('{') {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
-            return Some(classify_json_entry(&val));
+            let scope_is_user = val
+                .get("scope")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(is_user_scope_value);
+            let mut detail = classify_json_entry(&val);
+            detail.user_scoped = scope_is_user;
+            return Some(detail);
         }
     }
 
+    let mut scope: Option<String> = None;
     let mut entry_type: Option<String> = None;
     let mut command: Option<String> = None;
     let mut args: Option<Vec<String>> = None;
@@ -917,6 +1271,9 @@ fn parse_claude_mcp_get_output(stdout: &str) -> Option<ClientState> {
         let key_lower = key.trim().to_ascii_lowercase();
         let val = val.trim();
         match key_lower.as_str() {
+            "scope" if !val.is_empty() => {
+                scope = Some(val.to_string());
+            }
             "type" if !val.is_empty() => {
                 entry_type = Some(val.to_string());
             }
@@ -937,12 +1294,19 @@ fn parse_claude_mcp_get_output(stdout: &str) -> Option<ClientState> {
         return None;
     }
 
-    Some(classify_entry(
+    let mut detail = classify_entry(
         entry_type.as_deref(),
         command.as_deref(),
         args.as_deref(),
         url.as_deref(),
-    ))
+    );
+    detail.user_scoped = scope.as_deref().is_some_and(is_user_scope_value);
+    Some(detail)
+}
+
+fn is_user_scope_value(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    lower == "user" || lower.starts_with("user ") || lower.starts_with("user(")
 }
 
 fn parse_claude_args_value(val: &str) -> Vec<String> {
@@ -976,6 +1340,72 @@ fn strip_ansi_codes(input: &str) -> String {
     out
 }
 
+/// JSON 文件原始排版风格（缩进、换行符、末尾是否有换行）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct JsonStyle {
+    indent: String,
+    line_ending: &'static str,
+    trailing_newline: bool,
+}
+
+impl Default for JsonStyle {
+    fn default() -> Self {
+        Self {
+            indent: "  ".to_string(),
+            line_ending: "\n",
+            trailing_newline: true,
+        }
+    }
+}
+
+impl JsonStyle {
+    fn detect(text: &str) -> Self {
+        let line_ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        let trailing_newline = text.ends_with('\n');
+        let mut indent = None;
+        for line in text.lines().skip(1) {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if line.starts_with('\t') {
+                let count = line.bytes().take_while(|&b| b == b'\t').count();
+                indent = Some("\t".repeat(count));
+                break;
+            }
+            if line.starts_with(' ') {
+                let count = line.bytes().take_while(|&b| b == b' ').count();
+                if count > 0 {
+                    indent = Some(" ".repeat(count));
+                    break;
+                }
+            }
+        }
+        Self {
+            indent: indent.unwrap_or_else(|| "  ".to_string()),
+            line_ending,
+            trailing_newline,
+        }
+    }
+}
+
+fn render_json_with_style(value: &serde_json::Value, style: &JsonStyle) -> Result<String, String> {
+    let formatter = serde_json::ser::PrettyFormatter::with_indent(style.indent.as_bytes());
+    let mut buf = Vec::new();
+    let mut ser = serde_json::Serializer::with_formatter(&mut buf, formatter);
+    value
+        .serialize(&mut ser)
+        .map_err(|err| format!("序列化 JSON 配置失败：{err}"))?;
+    let mut rendered =
+        String::from_utf8(buf).map_err(|err| format!("序列化 JSON 编码失败：{err}"))?;
+    if style.line_ending == "\r\n" {
+        rendered = rendered.replace('\n', "\r\n");
+    }
+    if style.trailing_newline {
+        rendered.push_str(style.line_ending);
+    }
+    Ok(rendered)
+}
+
 /// 为指定 AI 客户端写入本地 stdio 配置（使用真实系统环境）。
 pub fn install_mcp_client(id: &str) -> Result<McpClientInstallResult, String> {
     let env = ClientEnv::from_system();
@@ -990,15 +1420,26 @@ pub fn install_mcp_client_with(
     runner: &dyn CommandRunner,
     clock: &dyn Clock,
 ) -> Result<McpClientInstallResult, String> {
+    install_mcp_client_with_hook(id, env, runner, clock, &mut || {})
+}
+
+fn install_mcp_client_with_hook(
+    id: &str,
+    env: &ClientEnv,
+    runner: &dyn CommandRunner,
+    clock: &dyn Clock,
+    before_replace: &mut dyn FnMut(),
+) -> Result<McpClientInstallResult, String> {
+    let _guard = INSTALL_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let client_id = ClientId::parse(id)?;
     let pw_path = env
         .resolve_pw_path()
         .ok_or_else(|| "未找到 pw 命令行程序，无法写入 MCP 配置".to_string())?;
-    let pw_path_str = path_to_string(pw_path);
+    let pw_path_str = path_to_utf8(&pw_path)?;
 
     match client_id {
         ClientId::ClaudeCode => install_claude_code(&pw_path_str, env, runner),
-        ClientId::Codex => install_codex(&pw_path_str, env, clock),
+        ClientId::Codex => install_codex(&pw_path_str, env, clock, before_replace),
         ClientId::Cursor => install_json_client(
             ClientId::Cursor,
             "mcpServers",
@@ -1006,10 +1447,17 @@ pub fn install_mcp_client_with(
             &pw_path_str,
             env,
             clock,
+            before_replace,
         ),
-        ClientId::Vscode => {
-            install_json_client(ClientId::Vscode, "servers", true, &pw_path_str, env, clock)
-        }
+        ClientId::Vscode => install_json_client(
+            ClientId::Vscode,
+            "servers",
+            true,
+            &pw_path_str,
+            env,
+            clock,
+            before_replace,
+        ),
         ClientId::Windsurf => install_json_client(
             ClientId::Windsurf,
             "mcpServers",
@@ -1017,6 +1465,7 @@ pub fn install_mcp_client_with(
             &pw_path_str,
             env,
             clock,
+            before_replace,
         ),
     }
 }
@@ -1030,56 +1479,88 @@ fn install_claude_code(
         "未找到 claude 命令，无法自动配置 Claude Code，请手动运行 claude mcp add 命令".to_string()
     })?;
 
-    // 先移除旧项：不存在时忽略非零退出码
-    match runner.run(
-        &claude_bin,
-        &["mcp", "remove", "--scope", "user", "pw"],
-        CLAUDE_CMD_TIMEOUT,
-    ) {
-        Ok(_) => {}
-        Err(RunError::NotFound) => {
-            return Err("未找到 claude 命令，无法自动配置 Claude Code".to_string());
-        }
-        Err(RunError::TimedOut) => {
-            return Err("执行 claude mcp remove 超时，请稍后重试或手动配置".to_string());
-        }
-        Err(RunError::Io(msg)) => {
-            return Err(format!("执行 claude mcp remove 失败：{msg}"));
-        }
-    }
-
-    let add_out = runner
-        .run(
-            &claude_bin,
-            &["mcp", "add", "--scope", "user", "pw", "--", pw_path, "mcp"],
-            CLAUDE_CMD_TIMEOUT,
-        )
-        .map_err(|err| match err {
-            RunError::NotFound => "未找到 claude 命令，无法自动配置 Claude Code".to_string(),
-            RunError::TimedOut => "执行 claude mcp add 超时，请稍后重试或手动配置".to_string(),
-            RunError::Io(msg) => format!("执行 claude mcp add 失败：{msg}"),
-        })?;
-
-    if !add_out.success {
-        let detail = first_non_empty_line(&add_out.stderr)
-            .or_else(|| first_non_empty_line(&add_out.stdout))
-            .unwrap_or("命令返回非零退出码");
-        return Err(format!("写入 Claude Code 配置失败：{detail}"));
-    }
-
-    // 写完后重新检测确认 state == stdio
-    let after = detect_claude_code(env, runner);
-    if after.state != ClientState::Stdio {
-        return Err(
-            "已执行 claude mcp add，但重新检测配置状态不是 stdio，请运行 claude mcp get pw 检查"
-                .to_string(),
-        );
-    }
-
     let config_path = env
         .config_path(ClientId::ClaudeCode)
         .map(path_to_string)
         .unwrap_or_default();
+
+    let (current, _, _) = probe_claude_code(env, runner);
+    let previous_stdio = match current.state {
+        ClientState::NotConfigured => None,
+        ClientState::Stdio => {
+            let Some(spec) = current.stdio else {
+                return Err(CLAUDE_OTHER_CONFIG_NOTE.to_string());
+            };
+            if current.user_scoped && spec.command == pw_path && spec.args == ["mcp"] {
+                return Ok(McpClientInstallResult {
+                    config_path,
+                    backup_path: None,
+                    method: InstallMethod::Cli,
+                });
+            }
+            Some(spec)
+        }
+        ClientState::Http | ClientState::Other => {
+            return Err(CLAUDE_OTHER_CONFIG_NOTE.to_string());
+        }
+        ClientState::Unreadable => {
+            return Err(current
+                .note
+                .unwrap_or_else(|| "Claude Code 当前配置无法读取，无法自动修改".to_string()));
+        }
+    };
+
+    if let Some(old_spec) = &previous_stdio {
+        let rm_out = runner
+            .run(
+                &claude_bin,
+                &["mcp", "remove", "--scope", "user", "pw"],
+                CLAUDE_CMD_TIMEOUT,
+            )
+            .map_err(|err| match err {
+                RunError::NotFound => "未找到 claude 命令，无法自动配置 Claude Code".to_string(),
+                RunError::TimedOut => {
+                    "执行 claude mcp remove 超时，请稍后重试或手动配置".to_string()
+                }
+                RunError::Io(msg) => format!("执行 claude mcp remove 失败：{msg}"),
+            })?;
+
+        if !rm_out.success && !is_claude_not_found_output(&rm_out.stdout, &rm_out.stderr) {
+            let detail = first_non_empty_line(&rm_out.stderr)
+                .or_else(|| first_non_empty_line(&rm_out.stdout))
+                .unwrap_or("命令返回非零退出码");
+            return Err(format!("移除旧 Claude Code 配置失败，已中止写入：{detail}"));
+        }
+
+        if let Err(add_detail) = run_claude_add(&claude_bin, pw_path, &["mcp"], runner) {
+            let old_arg_refs: Vec<&str> = old_spec.args.iter().map(String::as_str).collect();
+            return match run_claude_add(&claude_bin, &old_spec.command, &old_arg_refs, runner) {
+                Ok(()) => Err(format!(
+                    "写入 Claude Code 配置失败（{add_detail}），已恢复原有配置"
+                )),
+                Err(rb_detail) => Err(format!(
+                    "写入 Claude Code 配置失败（{add_detail}），且恢复原有配置失败（{rb_detail}），请手动检查"
+                )),
+            };
+        }
+    } else if let Err(add_detail) = run_claude_add(&claude_bin, pw_path, &["mcp"], runner) {
+        return Err(format!("写入 Claude Code 配置失败：{add_detail}"));
+    }
+
+    // 写完重新探测，核对作用域为用户级、命令是本次绝对路径、参数正好是 ["mcp"]
+    let (after, _, _) = probe_claude_code(env, runner);
+    let verified = after.user_scoped
+        && after.state == ClientState::Stdio
+        && after
+            .stdio
+            .as_ref()
+            .is_some_and(|s| s.command == pw_path && s.args == ["mcp"]);
+    if !verified {
+        return Err(
+            "已执行 claude mcp add，但重新检测用户级配置与预期路径或参数不符，请运行 claude mcp get pw 检查"
+                .to_string(),
+        );
+    }
 
     Ok(McpClientInstallResult {
         config_path,
@@ -1088,18 +1569,49 @@ fn install_claude_code(
     })
 }
 
+fn run_claude_add(
+    claude_bin: &Path,
+    command: &str,
+    cmd_args: &[&str],
+    runner: &dyn CommandRunner,
+) -> Result<(), String> {
+    let mut args = vec!["mcp", "add", "--scope", "user", "pw", "--", command];
+    args.extend_from_slice(cmd_args);
+    let out = runner
+        .run(claude_bin, &args, CLAUDE_CMD_TIMEOUT)
+        .map_err(|err| match err {
+            RunError::NotFound => "未找到 claude 命令".to_string(),
+            RunError::TimedOut => "执行 claude mcp add 超时".to_string(),
+            RunError::Io(msg) => msg,
+        })?;
+    if !out.success {
+        let detail = first_non_empty_line(&out.stderr)
+            .or_else(|| first_non_empty_line(&out.stdout))
+            .unwrap_or("命令返回非零退出码");
+        return Err(detail.to_string());
+    }
+    Ok(())
+}
+
 fn install_codex(
     pw_path: &str,
     env: &ClientEnv,
     clock: &dyn Clock,
+    before_replace: &mut dyn FnMut(),
 ) -> Result<McpClientInstallResult, String> {
     let path = env
         .config_path(ClientId::Codex)
         .ok_or_else(|| "无法确定 Codex 配置文件路径".to_string())?;
 
     let existing_bytes = read_optional_bytes(&path)?;
-    let mut doc = match &existing_bytes {
+    let (mut doc, use_crlf) = match &existing_bytes {
         Some(bytes) => {
+            if has_utf8_bom(bytes) {
+                return Err(
+                    "Codex 配置文件包含 UTF-8 BOM，拒绝自动修改，请先转为无 BOM 的 UTF-8 或手动编辑"
+                        .to_string(),
+                );
+            }
             let text = std::str::from_utf8(bytes)
                 .map_err(|_| "Codex 配置文件不是有效的 UTF-8 文本，无法自动修改".to_string())?;
             let parsed = toml_edit::DocumentMut::from_str(text)
@@ -1112,9 +1624,9 @@ fn install_codex(
                     );
                 }
             }
-            parsed
+            (parsed, text.contains("\r\n"))
         }
-        None => toml_edit::DocumentMut::new(),
+        None => (toml_edit::DocumentMut::new(), false),
     };
 
     let backup_path = match &existing_bytes {
@@ -1132,10 +1644,17 @@ fn install_codex(
         let mut args_arr = toml_edit::Array::new();
         args_arr.push("mcp");
         if let Some(existing_pw) = servers_table.get_mut("pw").and_then(|i| i.as_table_mut()) {
-            // 原地清空再写入，保留 [mcp_servers.pw] 上方注释和在文件里的位置
+            // 原地清空再写入，保留 [mcp_servers.pw] 上方注释、点号键风格和在文件里的位置
             existing_pw.clear();
             existing_pw["command"] = toml_edit::value(pw_path);
             existing_pw["args"] = toml_edit::value(args_arr);
+        } else if let Some(existing_inline) = servers_table
+            .get_mut("pw")
+            .and_then(|i| i.as_inline_table_mut())
+        {
+            existing_inline.clear();
+            existing_inline.insert("command", toml_edit::Value::from(pw_path));
+            existing_inline.insert("args", toml_edit::Value::Array(args_arr));
         } else {
             let mut pw_table = toml_edit::Table::new();
             pw_table["command"] = toml_edit::value(pw_path);
@@ -1154,17 +1673,32 @@ fn install_codex(
     }
 
     let mut rendered = doc.to_string();
-    if !rendered.is_empty() && !rendered.ends_with('\n') {
+    if use_crlf {
+        rendered = normalize_to_crlf(&rendered);
+        if !rendered.is_empty() && !rendered.ends_with("\r\n") {
+            rendered.push_str("\r\n");
+        }
+    } else if !rendered.is_empty() && !rendered.ends_with('\n') {
         rendered.push('\n');
     }
 
-    atomic_write_file(&path, rendered.as_bytes())?;
+    atomic_write_file(
+        &path,
+        rendered.as_bytes(),
+        existing_bytes.as_deref(),
+        before_replace,
+    )?;
 
-    let (state, note) = inspect_codex_toml(&path);
-    if state != ClientState::Stdio {
+    let after = inspect_codex_toml(&path);
+    let verified = after.state == ClientState::Stdio
+        && after
+            .stdio
+            .as_ref()
+            .is_some_and(|s| s.command == pw_path && s.args == ["mcp"]);
+    if !verified {
         return Err(format!(
-            "写入 Codex 配置后校验失败（状态不是 stdio）{}",
-            note.map(|n| format!("：{n}")).unwrap_or_default()
+            "写入 Codex 配置后校验失败（命令路径或参数与预期不符）{}",
+            after.note.map(|n| format!("：{n}")).unwrap_or_default()
         ));
     }
 
@@ -1175,6 +1709,19 @@ fn install_codex(
     })
 }
 
+fn normalize_to_crlf(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut prev_cr = false;
+    for ch in text.chars() {
+        if ch == '\n' && !prev_cr {
+            out.push('\r');
+        }
+        out.push(ch);
+        prev_cr = ch == '\r';
+    }
+    out
+}
+
 fn install_json_client(
     id: ClientId,
     container_key: &str,
@@ -1182,13 +1729,14 @@ fn install_json_client(
     pw_path: &str,
     env: &ClientEnv,
     clock: &dyn Clock,
+    before_replace: &mut dyn FnMut(),
 ) -> Result<McpClientInstallResult, String> {
     let path = env
         .config_path(id)
         .ok_or_else(|| format!("无法确定 {} 配置文件路径", id.display_name()))?;
 
     let existing_bytes = read_optional_bytes(&path)?;
-    let mut root_obj = match &existing_bytes {
+    let (mut root_obj, style) = match &existing_bytes {
         Some(bytes) => {
             let text = std::str::from_utf8(bytes).map_err(|_| {
                 format!(
@@ -1196,19 +1744,8 @@ fn install_json_client(
                     id.display_name()
                 )
             })?;
-            let val: serde_json::Value = serde_json::from_str(text).map_err(|_| {
-                if looks_like_commented_json(text) {
-                    format!(
-                        "{} 配置文件包含注释或非标准 JSON，拒绝自动修改，请手动复制配置",
-                        id.display_name()
-                    )
-                } else {
-                    format!(
-                        "{} 配置文件 JSON 解析失败，拒绝自动修改，请手动检查",
-                        id.display_name()
-                    )
-                }
-            })?;
+            let val = parse_strict_json(text)
+                .map_err(|reason| format!("{} {reason}", id.display_name()))?;
             let Some(obj) = val.as_object().cloned() else {
                 return Err(format!(
                     "{} 配置文件根节点不是 JSON 对象，拒绝自动修改",
@@ -1223,9 +1760,9 @@ fn install_json_client(
                     ));
                 }
             }
-            obj
+            (obj, JsonStyle::detect(text))
         }
-        None => serde_json::Map::new(),
+        None => (serde_json::Map::new(), JsonStyle::default()),
     };
 
     let backup_path = match &existing_bytes {
@@ -1260,18 +1797,26 @@ fn install_json_client(
     })?;
     servers_obj.insert("pw".to_string(), serde_json::Value::Object(pw_entry));
 
-    let mut rendered = serde_json::to_string_pretty(&serde_json::Value::Object(root_obj))
-        .map_err(|err| format!("序列化 JSON 配置失败：{err}"))?;
-    rendered.push('\n');
+    let rendered = render_json_with_style(&serde_json::Value::Object(root_obj), &style)?;
 
-    atomic_write_file(&path, rendered.as_bytes())?;
+    atomic_write_file(
+        &path,
+        rendered.as_bytes(),
+        existing_bytes.as_deref(),
+        before_replace,
+    )?;
 
-    let (state, note) = inspect_json_file(&path, container_key);
-    if state != ClientState::Stdio {
+    let after = inspect_json_file(&path, container_key);
+    let verified = after.state == ClientState::Stdio
+        && after
+            .stdio
+            .as_ref()
+            .is_some_and(|s| s.command == pw_path && s.args == ["mcp"]);
+    if !verified {
         return Err(format!(
-            "写入 {} 配置后校验失败（状态不是 stdio）{}",
+            "写入 {} 配置后校验失败（命令路径或参数与预期不符）{}",
             id.display_name(),
-            note.map(|n| format!("：{n}")).unwrap_or_default()
+            after.note.map(|n| format!("：{n}")).unwrap_or_default()
         ));
     }
 
@@ -1291,6 +1836,16 @@ fn read_optional_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
 }
 
 fn write_backup(path: &Path, original_bytes: &[u8], clock: &dyn Clock) -> Result<PathBuf, String> {
+    write_backup_with(path, clock, |file| {
+        file.write_all(original_bytes)?;
+        file.sync_all()
+    })
+}
+
+fn write_backup_with<F>(path: &Path, clock: &dyn Clock, write_fn: F) -> Result<PathBuf, String>
+where
+    F: FnOnce(&mut fs::File) -> io::Result<()>,
+{
     let parent = path
         .parent()
         .ok_or_else(|| format!("无法确定配置文件所在目录：{}", path.display()))?;
@@ -1298,22 +1853,63 @@ fn write_backup(path: &Path, original_bytes: &[u8], clock: &dyn Clock) -> Result
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| format!("无法确定配置文件名：{}", path.display()))?;
+
+    #[cfg(unix)]
+    let orig_perms = fs::metadata(path)
+        .map_err(|err| format!("读取原配置文件权限失败（{}）：{err}", path.display()))?
+        .permissions();
+
     let stamp = clock.now().format("%Y%m%d%H%M%S");
     let base_name = format!("{file_name}.pw-backup-{stamp}");
 
     let mut candidate = parent.join(&base_name);
     let mut seq = 2u32;
-    while candidate.exists() {
-        candidate = parent.join(format!("{base_name}-{seq}"));
-        seq = seq.saturating_add(1);
+    let mut file = loop {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(f) => break f,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                candidate = parent.join(format!("{base_name}-{seq}"));
+                seq = seq.saturating_add(1);
+            }
+            Err(err) => {
+                return Err(format!(
+                    "创建备份文件失败（{}）：{err}",
+                    candidate.display()
+                ));
+            }
+        }
+    };
+
+    let write_result = (|| -> io::Result<()> {
+        write_fn(&mut file)?;
+        #[cfg(unix)]
+        fs::set_permissions(&candidate, orig_perms)?;
+        Ok(())
+    })();
+
+    drop(file);
+
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&candidate);
+        return Err(format!(
+            "备份原配置文件失败（{}）：{err}",
+            candidate.display()
+        ));
     }
 
-    fs::write(&candidate, original_bytes)
-        .map_err(|err| format!("备份原配置文件失败（{}）：{err}", candidate.display()))?;
     Ok(candidate)
 }
 
-fn atomic_write_file(path: &Path, content: &[u8]) -> Result<(), String> {
+fn atomic_write_file(
+    path: &Path,
+    content: &[u8],
+    expected_original: Option<&[u8]>,
+    before_replace: &mut dyn FnMut(),
+) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("无法确定配置文件所在目录：{}", path.display()))?;
@@ -1321,7 +1917,14 @@ fn atomic_write_file(path: &Path, content: &[u8]) -> Result<(), String> {
         .map_err(|err| format!("创建配置目录失败（{}）：{err}", parent.display()))?;
 
     #[cfg(unix)]
-    let existing_perms = fs::metadata(path).ok().map(|m| m.permissions());
+    let existing_perms = match expected_original {
+        Some(_) => Some(
+            fs::metadata(path)
+                .map_err(|err| format!("读取原配置文件权限失败（{}）：{err}", path.display()))?
+                .permissions(),
+        ),
+        None => None,
+    };
 
     let mut tmp = tempfile::Builder::new()
         .prefix(".pw-mcp-tmp-")
@@ -1336,11 +1939,42 @@ fn atomic_write_file(path: &Path, content: &[u8]) -> Result<(), String> {
 
     #[cfg(unix)]
     if let Some(perms) = existing_perms {
-        let _ = fs::set_permissions(tmp.path(), perms);
+        fs::set_permissions(tmp.path(), perms).map_err(|err| {
+            format!(
+                "恢复新配置文件权限失败，已中止替换（{}）：{err}",
+                path.display()
+            )
+        })?;
     }
 
-    tmp.persist(path)
-        .map_err(|err| format!("替换配置文件失败（{}）：{}", path.display(), err.error))?;
+    before_replace();
+
+    match expected_original {
+        Some(orig) => {
+            let current = fs::read(path).map_err(|err| {
+                if err.kind() == io::ErrorKind::NotFound {
+                    CONCURRENT_MODIFIED_ERR.to_string()
+                } else {
+                    format!("替换前复核原配置文件失败（{}）：{err}", path.display())
+                }
+            })?;
+            if current != orig {
+                return Err(CONCURRENT_MODIFIED_ERR.to_string());
+            }
+            tmp.persist(path)
+                .map_err(|err| format!("替换配置文件失败（{}）：{}", path.display(), err.error))?;
+        }
+        None => {
+            tmp.persist_noclobber(path).map_err(|err| {
+                if err.error.kind() == io::ErrorKind::AlreadyExists {
+                    CONCURRENT_MODIFIED_ERR.to_string()
+                } else {
+                    format!("写入新配置文件失败（{}）：{}", path.display(), err.error)
+                }
+            })?;
+        }
+    }
+
     Ok(())
 }
 
@@ -1350,6 +1984,12 @@ fn first_non_empty_line(text: &str) -> Option<&str> {
 
 fn path_to_string(path: impl AsRef<Path>) -> String {
     path.as_ref().to_string_lossy().into_owned()
+}
+
+fn path_to_utf8(path: &Path) -> Result<String, String> {
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "pw 命令行路径包含无效的 UTF-8 字符，无法写入配置".to_string())
 }
 
 fn ensure_absolute(path: PathBuf) -> PathBuf {
@@ -1367,7 +2007,6 @@ mod tests {
     use super::*;
     use pw_core::clock::ManualClock;
     use std::collections::VecDeque;
-    use std::sync::Mutex;
     use tempfile::TempDir;
 
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1633,6 +2272,7 @@ mod tests {
     fn detect_states_for_json_clients() {
         let tmp = TempDir::new().unwrap();
         let env = make_env(&tmp, Platform::Windows);
+        create_fake_bin(&tmp.path().join("app").join("pw.exe"));
 
         let cursor_path = tmp.path().join("home").join(".cursor").join("mcp.json");
         let vscode_path = tmp
@@ -1733,6 +2373,7 @@ mod tests {
     fn detect_states_for_codex_toml() {
         let tmp = TempDir::new().unwrap();
         let env = make_env(&tmp, Platform::Linux);
+        create_fake_bin(&tmp.path().join("app").join("pw"));
         let cfg = tmp.path().join("home").join(".codex").join("config.toml");
         fs::create_dir_all(cfg.parent().unwrap()).unwrap();
 
@@ -1792,6 +2433,7 @@ mod tests {
     fn detect_claude_code_via_cli_and_readonly_json_fallback() {
         let tmp = TempDir::new().unwrap();
         let env = make_env(&tmp, Platform::Linux);
+        create_fake_bin(&tmp.path().join("app").join("pw"));
         let claude_json = tmp.path().join("home").join(".claude.json");
         fs::create_dir_all(claude_json.parent().unwrap()).unwrap();
 
@@ -1811,7 +2453,7 @@ mod tests {
         assert!(!c.writable);
         assert!(c.note.is_some());
 
-        // 有 claude 命令时：优先用 `claude mcp get pw` 输出，writable=true
+        // 有 claude 命令且用户级是 http：writable=false 并提示手动处理
         let claude_bin = tmp.path().join("bin").join("claude");
         create_fake_bin(&claude_bin);
         let runner = FakeRunner::new(vec![ok_out(
@@ -1824,11 +2466,24 @@ mod tests {
         .clone();
         assert!(c2.installed);
         assert_eq!(c2.state, ClientState::Http);
-        assert!(c2.writable);
+        assert!(!c2.writable);
+        assert_eq!(c2.note.as_deref(), Some(CLAUDE_OTHER_CONFIG_NOTE));
         let calls = runner.calls();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].program, claude_bin);
         assert_eq!(calls[0].args, vec!["mcp", "get", "pw"]);
+
+        // 有 claude 命令且用户级是 stdio：writable=true
+        let runner_stdio = FakeRunner::new(vec![ok_out(
+            "pw:\n  Scope: User config\n  Type: stdio\n  Command: /usr/bin/pw\n  Args: mcp\n",
+        )]);
+        let c3 = find_client(
+            &detect_mcp_clients_with(&env, &runner_stdio),
+            ClientId::ClaudeCode,
+        )
+        .clone();
+        assert_eq!(c3.state, ClientState::Stdio);
+        assert!(c3.writable);
     }
 
     #[test]
@@ -2078,11 +2733,15 @@ mod tests {
 
         let pw_str = pw_bin.to_string_lossy().into_owned();
         let runner = FakeRunner::new(vec![
-            // 1. remove（不存在时返回非零，忽略错误）
-            err_out(1, "No MCP server found with name: pw"),
-            // 2. add 成功
+            // 1. 探测到已有不同路径的 stdio 配置
+            ok_out(
+                "pw:\n  Scope: User config\n  Type: stdio\n  Command: C:\\old\\pw.exe\n  Args: mcp\n",
+            ),
+            // 2. remove 旧项
+            ok_out("Removed\n"),
+            // 3. add 新项
             ok_out("Added stdio MCP server pw\n"),
-            // 3. 写完复查 claude mcp get pw
+            // 4. 写完复查 claude mcp get pw
             ok_out(&format!(
                 "pw:\n  Scope: User config\n  Type: stdio\n  Command: {pw_str}\n  Args: mcp\n"
             )),
@@ -2098,19 +2757,21 @@ mod tests {
 
         // 断言精确调用参数和顺序
         let calls = runner.calls();
-        assert_eq!(calls.len(), 3);
+        assert_eq!(calls.len(), 4);
         assert_eq!(calls[0].program, claude_bin);
-        assert_eq!(
-            calls[0].args,
-            vec!["mcp", "remove", "--scope", "user", "pw"]
-        );
+        assert_eq!(calls[0].args, vec!["mcp", "get", "pw"]);
         assert_eq!(calls[1].program, claude_bin);
         assert_eq!(
             calls[1].args,
-            vec!["mcp", "add", "--scope", "user", "pw", "--", &pw_str, "mcp"]
+            vec!["mcp", "remove", "--scope", "user", "pw"]
         );
         assert_eq!(calls[2].program, claude_bin);
-        assert_eq!(calls[2].args, vec!["mcp", "get", "pw"]);
+        assert_eq!(
+            calls[2].args,
+            vec!["mcp", "add", "--scope", "user", "pw", "--", &pw_str, "mcp"]
+        );
+        assert_eq!(calls[3].program, claude_bin);
+        assert_eq!(calls[3].args, vec!["mcp", "get", "pw"]);
     }
 
     #[test]
@@ -2139,10 +2800,13 @@ mod tests {
                 .unwrap_err();
         assert!(unknown_err.contains("不支持"), "错误信息：{unknown_err}");
 
-        // claude mcp add 失败时返回中文错误
+        // not_configured 时直接 claude mcp add 失败返回中文错误
         let claude_bin = tmp.path().join("bin").join("claude");
         create_fake_bin(&claude_bin);
-        let fail_runner = FakeRunner::new(vec![ok_out(""), err_out(1, "permission denied")]);
+        let fail_runner = FakeRunner::new(vec![
+            err_out(1, "No MCP server found with name: pw"),
+            err_out(1, "permission denied"),
+        ]);
         let add_err =
             install_mcp_client_with("claude_code", &env, &fail_runner, &fixed_clock()).unwrap_err();
         assert!(add_err.contains("permission denied"), "错误信息：{add_err}");
@@ -2202,5 +2866,575 @@ mod tests {
                 "method": "file"
             })
         );
+    }
+
+    // === 评审回归测试（1–11 条） ===
+
+    #[test]
+    fn backup_collision_uses_exclusive_create_and_increments_suffix() {
+        let tmp = TempDir::new().unwrap();
+        let env = make_env(&tmp, Platform::Windows);
+        let pw_bin = tmp.path().join("app").join("pw.exe");
+        create_fake_bin(&pw_bin);
+        let clock = fixed_clock();
+
+        let cursor_path = tmp.path().join("home").join(".cursor").join("mcp.json");
+        fs::create_dir_all(cursor_path.parent().unwrap()).unwrap();
+        fs::write(&cursor_path, "{\n  \"mcpServers\": {}\n}\n").unwrap();
+        let b1 = cursor_path
+            .parent()
+            .unwrap()
+            .join("mcp.json.pw-backup-20261215083045");
+        let b2 = cursor_path
+            .parent()
+            .unwrap()
+            .join("mcp.json.pw-backup-20261215083045-2");
+        fs::write(&b1, "existing-backup-1").unwrap();
+        fs::write(&b2, "existing-backup-2").unwrap();
+
+        let res = install_mcp_client_with("cursor", &env, &FakeRunner::empty(), &clock).unwrap();
+        let b3 = PathBuf::from(res.backup_path.unwrap());
+        assert_eq!(
+            b3.file_name().unwrap().to_string_lossy(),
+            "mcp.json.pw-backup-20261215083045-3"
+        );
+        assert_eq!(fs::read_to_string(&b1).unwrap(), "existing-backup-1");
+        assert_eq!(fs::read_to_string(&b2).unwrap(), "existing-backup-2");
+    }
+
+    #[test]
+    fn write_backup_deletes_partial_file_on_failure() {
+        let tmp = TempDir::new().unwrap();
+        let cfg = tmp.path().join("mcp.json");
+        fs::write(&cfg, "{}\n").unwrap();
+        let clock = fixed_clock();
+
+        let err = write_backup_with(&cfg, &clock, |f| {
+            f.write_all(b"partial")?;
+            Err(io::Error::other("simulated disk failure"))
+        })
+        .unwrap_err();
+        assert!(err.contains("备份原配置文件失败"), "{err}");
+
+        // 残缺备份已被清理，目录中只剩原文件
+        let entries: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].file_name(), "mcp.json");
+    }
+
+    #[test]
+    fn install_aborts_if_existing_file_modified_or_missing_file_created_concurrently() {
+        let tmp = TempDir::new().unwrap();
+        let env = make_env(&tmp, Platform::Windows);
+        let pw_bin = tmp.path().join("app").join("pw.exe");
+        create_fake_bin(&pw_bin);
+        let clock = fixed_clock();
+
+        // 1. 读后被其他程序改过
+        let cursor_path = tmp.path().join("home").join(".cursor").join("mcp.json");
+        fs::create_dir_all(cursor_path.parent().unwrap()).unwrap();
+        fs::write(&cursor_path, "{\n  \"mcpServers\": {}\n}\n").unwrap();
+        let external_edit =
+            "{\n  \"mcpServers\": {\n    \"concurrent\": {\"command\": \"x\"}\n  }\n}\n";
+        let cursor_clone = cursor_path.clone();
+        let err = install_mcp_client_with_hook(
+            "cursor",
+            &env,
+            &FakeRunner::empty(),
+            &clock,
+            &mut move || {
+                fs::write(&cursor_clone, external_edit).unwrap();
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, CONCURRENT_MODIFIED_ERR);
+        assert_eq!(fs::read_to_string(&cursor_path).unwrap(), external_edit);
+
+        // 2. 原来不存在的文件在落盘前被抢先创建
+        let windsurf_path = tmp
+            .path()
+            .join("home")
+            .join(".codeium")
+            .join("windsurf")
+            .join("mcp_config.json");
+        let raced_content = "{\"mcpServers\":{\"raced\":{\"command\":\"y\"}}}\n";
+        let windsurf_clone = windsurf_path.clone();
+        let err2 = install_mcp_client_with_hook(
+            "windsurf",
+            &env,
+            &FakeRunner::empty(),
+            &clock,
+            &mut move || {
+                fs::create_dir_all(windsurf_clone.parent().unwrap()).unwrap();
+                fs::write(&windsurf_clone, raced_content).unwrap();
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err2, CONCURRENT_MODIFIED_ERR);
+        assert_eq!(fs::read_to_string(&windsurf_path).unwrap(), raced_content);
+    }
+
+    #[test]
+    fn system_runner_timeout_kills_grandchild_holding_stdout() {
+        let tmp = TempDir::new().unwrap();
+        #[cfg(windows)]
+        let script = {
+            let p = tmp.path().join("spawn_grandchild.cmd");
+            // 父 cmd 立即退出，后台 ping 孙进程继承 stdout 管道并持续约 15 秒
+            fs::write(
+                &p,
+                "@echo off\r\nstart /b ping -n 16 127.0.0.1\r\nexit /b 0\r\n",
+            )
+            .unwrap();
+            p
+        };
+        #[cfg(unix)]
+        let script = {
+            let p = tmp.path().join("spawn_grandchild.sh");
+            fs::write(&p, "#!/bin/sh\nsleep 15 &\nexit 0\n").unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&p).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&p, perms).unwrap();
+            p
+        };
+
+        let start = Instant::now();
+        let timeout = Duration::from_millis(500);
+        let res = SystemCommandRunner.run(&script, &[], timeout);
+        let elapsed = start.elapsed();
+        assert_eq!(res, Err(RunError::TimedOut));
+        assert!(
+            elapsed < timeout + Duration::from_secs(1),
+            "超时返回过慢：{elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn claude_code_install_paths_not_configured_noop_upgrade_rollback_and_refuse() {
+        let tmp = TempDir::new().unwrap();
+        let env = make_env(&tmp, Platform::Linux);
+        let pw_bin = tmp.path().join("app").join("pw");
+        let claude_bin = tmp.path().join("bin").join("claude");
+        create_fake_bin(&pw_bin);
+        create_fake_bin(&claude_bin);
+        let pw_str = pw_bin.to_string_lossy().into_owned();
+        let clock = fixed_clock();
+
+        // 1. not_configured -> 直接 add（不调 remove）
+        let runner_nc = FakeRunner::new(vec![
+            err_out(1, "No MCP server found with name: pw"),
+            ok_out("Added\n"),
+            ok_out(&format!(
+                "pw:\n  Scope: User config\n  Type: stdio\n  Command: {pw_str}\n  Args: mcp\n"
+            )),
+        ]);
+        let res = install_mcp_client_with("claude_code", &env, &runner_nc, &clock).unwrap();
+        assert_eq!(res.method, InstallMethod::Cli);
+        let calls = runner_nc.calls();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0].args, vec!["mcp", "get", "pw"]);
+        assert_eq!(
+            calls[1].args,
+            vec!["mcp", "add", "--scope", "user", "pw", "--", &pw_str, "mcp"]
+        );
+        assert_eq!(calls[2].args, vec!["mcp", "get", "pw"]);
+
+        // 2. stdio 且已是本次绝对路径 + ["mcp"] -> 什么都不做直接成功
+        let runner_noop = FakeRunner::new(vec![ok_out(&format!(
+            "pw:\n  Scope: User config\n  Type: stdio\n  Command: {pw_str}\n  Args: mcp\n"
+        ))]);
+        install_mcp_client_with("claude_code", &env, &runner_noop, &clock).unwrap();
+        assert_eq!(runner_noop.calls().len(), 1);
+        assert_eq!(runner_noop.calls()[0].args, vec!["mcp", "get", "pw"]);
+
+        // 3a. stdio 但路径不同，remove 失败（非“不存在”）-> 中止不 add
+        let old_pw = "/old/path/pw";
+        let runner_rm_fail = FakeRunner::new(vec![
+            ok_out(&format!(
+                "pw:\n  Scope: User config\n  Type: stdio\n  Command: {old_pw}\n  Args: mcp\n"
+            )),
+            err_out(1, "permission denied"),
+        ]);
+        let err =
+            install_mcp_client_with("claude_code", &env, &runner_rm_fail, &clock).unwrap_err();
+        assert!(err.contains("permission denied"), "{err}");
+        assert_eq!(runner_rm_fail.calls().len(), 2);
+
+        // 3b. stdio 路径不同，remove 成功、add 失败、回滚 add 旧路径成功 -> 错误说明已恢复
+        let runner_rb_ok = FakeRunner::new(vec![
+            ok_out(&format!(
+                "pw:\n  Scope: User config\n  Type: stdio\n  Command: {old_pw}\n  Args: mcp\n"
+            )),
+            ok_out("Removed\n"),
+            err_out(1, "disk full"),
+            ok_out("Restored\n"),
+        ]);
+        let err = install_mcp_client_with("claude_code", &env, &runner_rb_ok, &clock).unwrap_err();
+        assert!(err.contains("已恢复"), "{err}");
+        let rb_calls = runner_rb_ok.calls();
+        assert_eq!(rb_calls.len(), 4);
+        assert_eq!(
+            rb_calls[3].args,
+            vec!["mcp", "add", "--scope", "user", "pw", "--", old_pw, "mcp"]
+        );
+
+        // 3c. add 失败且回滚也失败 -> 错误说明恢复失败
+        let runner_rb_fail = FakeRunner::new(vec![
+            ok_out(&format!(
+                "pw:\n  Scope: User config\n  Type: stdio\n  Command: {old_pw}\n  Args: mcp\n"
+            )),
+            ok_out("Removed\n"),
+            err_out(1, "disk full"),
+            err_out(1, "still broken"),
+        ]);
+        let err =
+            install_mcp_client_with("claude_code", &env, &runner_rb_fail, &clock).unwrap_err();
+        assert!(err.contains("恢复") && err.contains("失败"), "{err}");
+
+        // 4. http / other / unreadable -> writable=false 且拒绝安装
+        for (probe_resp, expect_exact_note) in [
+            (
+                ok_out(
+                    "pw:\n  Scope: User config\n  Type: http\n  URL: http://127.0.0.1:7865/mcp\n",
+                ),
+                true,
+            ),
+            (
+                ok_out(
+                    "pw:\n  Scope: User config\n  Type: stdio\n  Command: node\n  Args: other.js\n",
+                ),
+                true,
+            ),
+            (err_out(2, "fatal crash"), false),
+        ] {
+            let r_detect = FakeRunner::new(vec![probe_resp.clone()]);
+            let c = find_client(
+                &detect_mcp_clients_with(&env, &r_detect),
+                ClientId::ClaudeCode,
+            )
+            .clone();
+            assert!(!c.writable, "state={:?}", c.state);
+            if expect_exact_note {
+                assert_eq!(c.note.as_deref(), Some(CLAUDE_OTHER_CONFIG_NOTE));
+            } else {
+                assert_eq!(c.state, ClientState::Unreadable);
+                assert!(c.note.is_some());
+            }
+
+            let r_install = FakeRunner::new(vec![probe_resp]);
+            let err = install_mcp_client_with("claude_code", &env, &r_install, &clock).unwrap_err();
+            assert!(!err.is_empty());
+            assert_eq!(r_install.calls().len(), 1);
+        }
+    }
+
+    #[test]
+    fn json_preserves_4space_indent_crlf_big_integers_and_rejects_duplicate_keys() {
+        let tmp = TempDir::new().unwrap();
+        let env = make_env(&tmp, Platform::Windows);
+        let pw_bin = tmp.path().join("app").join("pw.exe");
+        create_fake_bin(&pw_bin);
+        let clock = fixed_clock();
+
+        let cursor_path = tmp.path().join("home").join(".cursor").join("mcp.json");
+        fs::create_dir_all(cursor_path.parent().unwrap()).unwrap();
+        let orig = concat!(
+            "{\r\n",
+            "    \"bigInt\": 9007199254740993,\r\n",
+            "    \"hugeInt\": 123456789012345678901234567890,\r\n",
+            "    \"mcpServers\": {\r\n",
+            "        \"other\": {\r\n",
+            "            \"command\": \"npx\"\r\n",
+            "        }\r\n",
+            "    }\r\n",
+            "}"
+        );
+        fs::write(&cursor_path, orig).unwrap();
+
+        install_mcp_client_with("cursor", &env, &FakeRunner::empty(), &clock).unwrap();
+        let written = fs::read_to_string(&cursor_path).unwrap();
+        assert!(written.contains("9007199254740993"), "{written}");
+        assert!(
+            written.contains("123456789012345678901234567890"),
+            "{written}"
+        );
+        assert!(written.contains("\r\n    \"bigInt\""), "{written}");
+        assert!(written.contains("\r\n        \"pw\""), "{written}");
+        assert!(
+            !written.ends_with('\n'),
+            "应沿用原文件无末尾换行：{written:?}"
+        );
+        assert!(!written.replace("\r\n", "").contains('\n'), "{written:?}");
+
+        // 重复键检测与拒绝写入
+        let dup_json = "{\n  \"mcpServers\": {\n    \"a\": {\"command\": \"x\"},\n    \"a\": {\"command\": \"y\"}\n  }\n}\n";
+        fs::write(&cursor_path, dup_json).unwrap();
+        let c = find_client(
+            &detect_mcp_clients_with(&env, &FakeRunner::empty()),
+            ClientId::Cursor,
+        )
+        .clone();
+        assert_eq!(c.state, ClientState::Unreadable);
+        assert!(!c.writable);
+        assert!(
+            c.note.as_deref().unwrap_or("").contains("重复"),
+            "{:?}",
+            c.note
+        );
+
+        let err =
+            install_mcp_client_with("cursor", &env, &FakeRunner::empty(), &clock).unwrap_err();
+        assert!(err.contains("重复"), "{err}");
+        assert_eq!(fs::read_to_string(&cursor_path).unwrap(), dup_json);
+    }
+
+    #[test]
+    fn detect_writable_false_when_pw_missing() {
+        let tmp = TempDir::new().unwrap();
+        let env = make_env(&tmp, Platform::Linux);
+        let list = detect_mcp_clients_with(&env, &FakeRunner::empty());
+        for c in &list {
+            assert!(!c.writable, "{:?} 缺 pw 时应为 writable=false", c.id);
+            assert!(c.note.is_some(), "{:?} 缺 pw 时应有 note", c.id);
+        }
+    }
+
+    #[test]
+    fn detect_claude_code_non_user_scope_falls_back_to_claude_json() {
+        let tmp = TempDir::new().unwrap();
+        let env = make_env(&tmp, Platform::Linux);
+        let pw_bin = tmp.path().join("app").join("pw");
+        let claude_bin = tmp.path().join("bin").join("claude");
+        create_fake_bin(&pw_bin);
+        create_fake_bin(&claude_bin);
+
+        let claude_json = tmp.path().join("home").join(".claude.json");
+        fs::create_dir_all(claude_json.parent().unwrap()).unwrap();
+        fs::write(
+            &claude_json,
+            r#"{"mcpServers":{"pw":{"command":"/usr/bin/pw","args":["mcp"]}}}"#,
+        )
+        .unwrap();
+
+        // Project scope 输出（非 User）时应回退到 ~/.claude.json
+        let runner = FakeRunner::new(vec![ok_out(
+            "pw:\n  Scope: Project config (in .mcp.json)\n  Type: http\n  URL: http://127.0.0.1:7865/mcp\n",
+        )]);
+        let c = find_client(
+            &detect_mcp_clients_with(&env, &runner),
+            ClientId::ClaudeCode,
+        )
+        .clone();
+        assert_eq!(c.state, ClientState::Stdio);
+        assert!(c.writable);
+
+        // 缺少 Scope 行时也应回退到 ~/.claude.json
+        let runner_no_scope = FakeRunner::new(vec![ok_out(
+            "pw:\n  Type: http\n  URL: http://127.0.0.1:7865/mcp\n",
+        )]);
+        let c2 = find_client(
+            &detect_mcp_clients_with(&env, &runner_no_scope),
+            ClientId::ClaudeCode,
+        )
+        .clone();
+        assert_eq!(c2.state, ClientState::Stdio);
+    }
+
+    #[test]
+    fn codex_rejects_bom_and_handles_crlf_inline_table_and_dotted_keys() {
+        let tmp = TempDir::new().unwrap();
+        let env = make_env(&tmp, Platform::Linux);
+        let pw_bin = tmp.path().join("app").join("pw");
+        create_fake_bin(&pw_bin);
+        let pw_str = pw_bin.to_string_lossy().into_owned();
+        let clock = fixed_clock();
+
+        let cfg = tmp.path().join("home").join(".codex").join("config.toml");
+        fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+
+        // 1. UTF-8 BOM 拒绝读写
+        let bom_content = "\u{feff}[mcp_servers.pw]\ncommand = \"pw\"\nargs = [\"mcp\"]\n";
+        fs::write(&cfg, bom_content).unwrap();
+        let c = find_client(
+            &detect_mcp_clients_with(&env, &FakeRunner::empty()),
+            ClientId::Codex,
+        )
+        .clone();
+        assert_eq!(c.state, ClientState::Unreadable);
+        assert!(!c.writable);
+        let err = install_mcp_client_with("codex", &env, &FakeRunner::empty(), &clock).unwrap_err();
+        assert!(err.contains("BOM"), "{err}");
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), bom_content);
+
+        // 2. CRLF 保留
+        let crlf_orig = "# 注释\r\nmodel = \"gpt-5\"\r\n";
+        fs::write(&cfg, crlf_orig).unwrap();
+        install_mcp_client_with("codex", &env, &FakeRunner::empty(), &clock).unwrap();
+        let written_crlf = fs::read_to_string(&cfg).unwrap();
+        assert!(written_crlf.contains("\r\n"), "{written_crlf:?}");
+        assert!(
+            !written_crlf.replace("\r\n", "").contains('\n'),
+            "应全部保留 CRLF：{written_crlf:?}"
+        );
+
+        // 3. 内联表写法 [mcp_servers] 下 pw = { command = ... }
+        fs::write(
+            &cfg,
+            "[mcp_servers]\npw = { command = \"/old/pw\", args = [\"mcp\"] }\n",
+        )
+        .unwrap();
+        let c_inline = find_client(
+            &detect_mcp_clients_with(&env, &FakeRunner::empty()),
+            ClientId::Codex,
+        )
+        .clone();
+        assert_eq!(c_inline.state, ClientState::Stdio);
+        install_mcp_client_with("codex", &env, &FakeRunner::empty(), &clock).unwrap();
+        let updated_inline = fs::read_to_string(&cfg).unwrap();
+        assert!(updated_inline.contains(&pw_str), "{updated_inline}");
+        assert_eq!(
+            find_client(
+                &detect_mcp_clients_with(&env, &FakeRunner::empty()),
+                ClientId::Codex
+            )
+            .state,
+            ClientState::Stdio
+        );
+
+        // 4. 点号键 mcp_servers.pw.command = ...
+        fs::write(
+            &cfg,
+            "mcp_servers.pw.command = \"/old/pw\"\nmcp_servers.pw.args = [\"mcp\"]\n",
+        )
+        .unwrap();
+        let c_dotted = find_client(
+            &detect_mcp_clients_with(&env, &FakeRunner::empty()),
+            ClientId::Codex,
+        )
+        .clone();
+        assert_eq!(c_dotted.state, ClientState::Stdio);
+        install_mcp_client_with("codex", &env, &FakeRunner::empty(), &clock).unwrap();
+        let updated_dotted = fs::read_to_string(&cfg).unwrap();
+        assert!(updated_dotted.contains(&pw_str), "{updated_dotted}");
+        assert_eq!(
+            find_client(
+                &detect_mcp_clients_with(&env, &FakeRunner::empty()),
+                ClientId::Codex
+            )
+            .state,
+            ClientState::Stdio
+        );
+    }
+
+    #[test]
+    fn install_post_check_verifies_exact_command_path_and_user_scope() {
+        let tmp = TempDir::new().unwrap();
+        let env = make_env(&tmp, Platform::Linux);
+        let pw_bin = tmp.path().join("app").join("pw");
+        let claude_bin = tmp.path().join("bin").join("claude");
+        create_fake_bin(&pw_bin);
+        create_fake_bin(&claude_bin);
+        let clock = fixed_clock();
+
+        // add 后重新 get 返回的是另一个 pw 路径 -> 校验失败
+        let runner_wrong_path = FakeRunner::new(vec![
+            err_out(1, "No MCP server found with name: pw"),
+            ok_out("Added\n"),
+            ok_out(
+                "pw:\n  Scope: User config\n  Type: stdio\n  Command: /wrong/other/pw\n  Args: mcp\n",
+            ),
+        ]);
+        let err =
+            install_mcp_client_with("claude_code", &env, &runner_wrong_path, &clock).unwrap_err();
+        assert!(
+            err.contains("校验") || err.contains("路径") || err.contains("不符"),
+            "{err}"
+        );
+
+        // add 后重新 get 返回的不是 User scope 且 ~/.claude.json 无此项 -> 校验失败
+        let pw_str = pw_bin.to_string_lossy().into_owned();
+        let runner_wrong_scope = FakeRunner::new(vec![
+            err_out(1, "No MCP server found with name: pw"),
+            ok_out("Added\n"),
+            ok_out(&format!(
+                "pw:\n  Scope: Project config\n  Type: stdio\n  Command: {pw_str}\n  Args: mcp\n"
+            )),
+        ]);
+        let err2 =
+            install_mcp_client_with("claude_code", &env, &runner_wrong_scope, &clock).unwrap_err();
+        assert!(!err2.is_empty());
+    }
+
+    #[test]
+    fn parse_pw_version_only_accepts_pw_space_version() {
+        assert_eq!(parse_pw_version("pw 0.1.1\n").as_deref(), Some("0.1.1"));
+        assert_eq!(
+            parse_pw_version("  pw 0.2.0-rc.1 \r\n").as_deref(),
+            Some("0.2.0-rc.1")
+        );
+        assert_eq!(parse_pw_version("0.1.1"), None);
+        assert_eq!(parse_pw_version("pw-cli 0.1.1"), None);
+        assert_eq!(parse_pw_version("pw.exe 0.1.1"), None);
+        assert_eq!(parse_pw_version("pw 0.1.1 extra"), None);
+        assert_eq!(parse_pw_version("pw help"), None);
+        assert_eq!(parse_pw_version("error: unknown"), None);
+        assert_eq!(parse_pw_version(""), None);
+    }
+
+    #[test]
+    fn non_utf8_pw_path_is_not_writable_and_returns_chinese_error() {
+        let tmp = TempDir::new().unwrap();
+        let mut env = make_env(&tmp, Platform::current());
+
+        #[cfg(windows)]
+        let bad_dir = {
+            use std::ffi::OsString;
+            use std::os::windows::ffi::{OsStrExt, OsStringExt};
+            let mut wide: Vec<u16> = tmp.path().as_os_str().encode_wide().collect();
+            wide.push(b'\\' as u16);
+            wide.extend_from_slice(&[b'b' as u16, b'a' as u16, b'd' as u16, 0xD800]);
+            PathBuf::from(OsString::from_wide(&wide))
+        };
+        #[cfg(unix)]
+        let bad_dir = {
+            use std::ffi::OsString;
+            use std::os::unix::ffi::{OsStrExt, OsStringExt};
+            let mut bytes = tmp.path().as_os_str().as_bytes().to_vec();
+            bytes.extend_from_slice(b"/bad-\xff");
+            PathBuf::from(OsString::from_vec(bytes))
+        };
+
+        let fake_pw = bad_dir.join(env.pw_bin_name());
+        assert!(fake_pw.to_str().is_none());
+        let utf8_err = path_to_utf8(&fake_pw).unwrap_err();
+        assert!(utf8_err.contains("UTF-8"), "{utf8_err}");
+
+        if fs::create_dir_all(&bad_dir).is_ok() && fs::write(&fake_pw, b"fake").is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = fs::metadata(&fake_pw).unwrap().permissions();
+                perms.set_mode(0o755);
+                fs::set_permissions(&fake_pw, perms).unwrap();
+            }
+            env.exe_dir = Some(bad_dir);
+            let list = detect_mcp_clients_with(&env, &FakeRunner::empty());
+            for c in &list {
+                assert!(!c.writable, "{:?} 非 UTF-8 pw 路径应不可写", c.id);
+                assert!(
+                    c.note.as_deref().unwrap_or("").contains("UTF-8"),
+                    "{:?} note={:?}",
+                    c.id,
+                    c.note
+                );
+            }
+            let err = install_mcp_client_with("cursor", &env, &FakeRunner::empty(), &fixed_clock())
+                .unwrap_err();
+            assert!(err.contains("UTF-8"), "{err}");
+        }
     }
 }
