@@ -10,6 +10,9 @@ fn integration_commands_parse() {
         "agent install-autostart",
         "agent uninstall-autostart",
         "agent --detach",
+        "update",
+        "update --check --json",
+        "--json update --yes",
     ] {
         Cli::try_parse_from(std::iter::once("pw").chain(cmd.split_whitespace())).unwrap();
     }
@@ -25,7 +28,7 @@ fn integration_commands_parse() {
     version,
     about = "1e9-PassWord：自建端到端加密密码库",
     long_about = "1e9-PassWord：自建端到端加密密码库。\n\
-                  所有命令都通过本机通道连后台的 pw agent；agent 没运行时会自动在后台启动。\n\
+                  密码库命令通过本机通道连后台的 pw agent；agent 没运行时会自动在后台启动。\n\
                   主密码只从终端无回显读取（或用 --password-stdin 从标准输入读一行），不接受命令行参数。"
 )]
 pub struct Cli {
@@ -66,6 +69,15 @@ pub struct PasswordInput {
 /// 子命令。
 #[derive(Subcommand)]
 pub enum Command {
+    /// 检查并安装正式版更新（不连接 agent）
+    Update {
+        /// 只检查版本
+        #[arg(long)]
+        check: bool,
+        /// 跳过安装前的确认
+        #[arg(long)]
+        yes: bool,
+    },
     /// 第一台设备初始化（默认本地模式；--server 为同步模式）
     Init {
         /// 服务端地址（同步模式），如 https://vault.example.com

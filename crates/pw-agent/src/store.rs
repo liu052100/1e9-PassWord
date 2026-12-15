@@ -60,9 +60,11 @@ pub struct Store {
     conn: Connection,
 }
 
+/// 后台启动失败时，启动器也要把这个提示传给命令行和桌面。
+pub const NEWER_VAULT: &str = "这个密码库是新版本程序写的，请安装最新版本的 1e9-PassWord";
+const SCHEMA_VERSION: u64 = 1;
+
 const SCHEMA: &str = r#"
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -175,8 +177,59 @@ fn record_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RecordRow> {
     })
 }
 
-/// 建表；旧库补上后加的列。
+fn schema_version(conn: &Connection) -> AgentResult<u64> {
+    if !conn.table_exists(None, "meta")? {
+        return Ok(0);
+    }
+    let version: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key='schema_version'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    version
+        .as_deref()
+        .unwrap_or("0")
+        .parse::<u64>()
+        .map_err(|_| AgentError::internal("本机库版本号无效"))
+}
+
+/// 分离到后台前只读检查版本，否则打开库的错误只会进 agent.log。
+pub fn newer_vault(path: &Path) -> bool {
+    use rusqlite::OpenFlags;
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    Connection::open_with_flags(path, flags)
+        .is_ok_and(|conn| schema_version(&conn).is_ok_and(|v| v > SCHEMA_VERSION))
+}
+
+/// 先检查再改库；迁移和版本号一起提交。
 fn init_schema(conn: &Connection) -> AgentResult<()> {
+    let tx = conn.unchecked_transaction()?;
+    let version = schema_version(&tx)?;
+    if version > SCHEMA_VERSION {
+        return Err(AgentError::new(
+            pw_proto::local::LocalErrorCode::Io,
+            NEWER_VAULT,
+        ));
+    }
+    for next in version + 1..=SCHEMA_VERSION {
+        match next {
+            1 => init_v1(&tx)?,
+            _ => return Err(AgentError::internal("缺少本机库迁移步骤")),
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?1)",
+            [next],
+        )?;
+    }
+    tx.commit()?;
+    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
+    Ok(())
+}
+
+/// 建表；旧库补上后加的列。
+fn init_v1(conn: &Connection) -> AgentResult<()> {
     conn.execute_batch(SCHEMA)?;
     let has_purged = conn
         .prepare("SELECT 1 FROM pragma_table_info('records') WHERE name = 'purged'")?
@@ -814,6 +867,34 @@ mod tests {
     }
 
     #[test]
+    fn schema_version_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("home/vault.db");
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.meta_json::<u64>("schema_version").unwrap(), Some(1));
+        s.meta_set("schema_version", "0").unwrap();
+        drop(s);
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.meta_json::<u64>("schema_version").unwrap(), Some(1));
+        s.meta_set("schema_version", "2").unwrap();
+        s.conn.execute_batch("DROP TABLE records;").unwrap();
+        drop(s);
+        assert!(newer_vault(&path));
+        let err = Store::open(&path).err().unwrap();
+        assert!(err
+            .to_string()
+            .contains("这个密码库是新版本程序写的，请安装最新版本的 1e9-PassWord"));
+        let conn = Connection::open(&path).unwrap();
+        assert!(!conn.table_exists(None, "records").unwrap());
+        conn.execute(
+            "UPDATE meta SET value='invalid' WHERE key='schema_version'",
+            [],
+        )
+        .unwrap();
+        assert!(Store::open(&path).is_err());
+    }
+
+    #[test]
     fn old_vault_gets_purged_column() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
@@ -833,6 +914,7 @@ mod tests {
             .unwrap();
         }
         let s = Store::open(&path).unwrap();
+        assert_eq!(s.meta_json::<u64>("schema_version").unwrap(), Some(1));
         assert!(!s.record(Uuid::from_u128(1)).unwrap().unwrap().purged);
         drop(s);
         Store::open(&path).unwrap();

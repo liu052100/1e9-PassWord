@@ -389,12 +389,14 @@ pub fn spawn_pw_agent_detached(custom_pw_bin: Option<&Path>) -> Result<(), Strin
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    match cmd.status() {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!(
+    match cmd.output() {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) if String::from_utf8_lossy(&output.stderr).contains(pw_agent::store::NEWER_VAULT) =>
+            Err(pw_agent::store::NEWER_VAULT.into()),
+        Ok(output) => Err(format!(
             "`{}` 启动退出码异常（{}），请在终端运行 `pw agent` 查看具体原因。",
             candidate.display(),
-            status
+            output.status
         )),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Err(format!(
             "未找到 `pw` 可执行文件（已尝试 `{}`）。请先构建/安装 `pw-cli`（`cargo build --release -p pw-cli`），将 `pw` 放入桌面程序同目录或加入系统 PATH，或设置环境变量 `PW_BIN` 指向 `pw` 路径。",

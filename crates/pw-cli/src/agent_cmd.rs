@@ -95,6 +95,9 @@ fn detached_log() -> Stdio {
 
 /// 在后台启动 `pw agent`，立即返回。
 pub async fn spawn_detached() -> std::io::Result<()> {
+    if pw_agent::store::newer_vault(&pw_agent::paths::Paths::from_env().vault_db()) {
+        return Err(std::io::Error::other(pw_agent::store::NEWER_VAULT));
+    }
     let exe = std::env::current_exe()?;
     #[cfg(unix)]
     if systemctl("cat").await.unwrap_or(false) && systemctl("start").await? {

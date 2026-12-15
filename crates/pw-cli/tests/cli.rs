@@ -35,6 +35,39 @@ fn child_helper() {
 }
 
 #[test]
+fn noninteractive_update_needs_yes_and_no_agent() {
+    let a = FakeAgent::start();
+    let o = a.pw(&["update", "--json"]);
+    assert!(!o.status.success());
+    assert!(json_of(&o)["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("--yes"));
+    assert!(a.hellos().is_empty());
+}
+
+#[test]
+fn newer_vault_is_reported_before_detaching() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let store = pw_agent::store::Store::open(&home.join("vault.db")).unwrap();
+    store.meta_set("schema_version", "9999").unwrap();
+    drop(store);
+    for args in [&["agent", "--detach"][..], &["status"]] {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_pw"))
+            .env("PW_HOME", &home)
+            .env("PW_PIPE_NAME", r"\\.\pipe\1e9pw-test-newer-vault")
+            .env("PW_AGENT_SOCK", dir.path().join("none.sock"))
+            .env("PW_AGENT_AUTOSTART", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!o.status.success());
+        assert!(stderr(&o).contains(pw_agent::store::NEWER_VAULT));
+    }
+}
+
+#[test]
 fn hello_uses_cli_channel_and_status() {
     let a = FakeAgent::start();
     let o = a.pw(&["status"]);

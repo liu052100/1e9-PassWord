@@ -95,11 +95,56 @@ fn parse_uuid(s: &str, what: &str) -> Result<Uuid> {
         .map_err(|_| CliError::Usage(format!("{what}「{s}」不是有效的编号")))
 }
 
-/// 执行一个需要连 agent 的子命令，返回退出码。
+/// 执行子命令，返回退出码。
 pub async fn dispatch(command: Command, json: bool) -> Result<i32> {
+    if let Command::Update { check, yes } = command {
+        return update(check, yes, json).await;
+    }
     let client = connect_or_spawn(Channel::Cli).await?;
     let s = Session { client, json };
     run(&s, command).await
+}
+
+async fn update(check: bool, yes: bool, json: bool) -> Result<i32> {
+    if !check && !yes && !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+        return Err(CliError::Usage(
+            "非交互式终端安装更新请加 --yes，或用 --check 只检查版本".into(),
+        ));
+    }
+    let info = pw_update::check(env!("CARGO_PKG_VERSION")).await;
+    if let Some(error) = &info.error {
+        eprintln!("pw：{error}");
+    } else if info.available {
+        let latest = info.latest.as_deref().unwrap_or_default();
+        if !json {
+            println!("发现新版本 {latest}（当前版本 {}）", info.current);
+        }
+        if !check {
+            if !yes && prompt::confirm(&format!("安装版本 {latest} 并重启程序？"))? != Some(true)
+            {
+                return Err(CliError::Other("已取消，没有安装".into()));
+            }
+            let package = pw_update::download(info.asset().map_err(CliError::Other)?, |_| {})
+                .await
+                .map_err(CliError::Other)?;
+            pw_update::install(package, |_| {}).map_err(CliError::Other)?;
+            if !json {
+                #[cfg(windows)]
+                println!("已启动更新安装器。");
+                #[cfg(target_os = "linux")]
+                println!("已安装版本 {latest}。");
+            }
+        }
+    } else if !json {
+        println!("当前版本 {}，没有可用更新。", info.current);
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&info).expect("JSON 序列化")
+        );
+    }
+    Ok(i32::from(info.error.is_some()))
 }
 
 async fn run(s: &Session, command: Command) -> Result<i32> {
@@ -298,7 +343,10 @@ async fn run(s: &Session, command: Command) -> Result<i32> {
         }
         #[cfg(target_os = "linux")]
         Command::SetupIntegration { .. } => unreachable!("注册不走会话"),
-        Command::Agent { .. } | Command::Mcp { .. } | Command::NativeHost { .. } => {
+        Command::Update { .. }
+        | Command::Agent { .. }
+        | Command::Mcp { .. }
+        | Command::NativeHost { .. } => {
             unreachable!("这些命令不走会话")
         }
     }
