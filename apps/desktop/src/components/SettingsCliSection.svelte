@@ -84,7 +84,7 @@
 <h3 class="pw-card-title">项目配置示例（.pw.toml）</h3>
 <div class="pw-card pw-cli-card">
   <p class="pw-cli-note">
-    程序要用密钥时，在项目根目录放 <code class="pw-mono">.pw.toml</code>，里面只写引用（可以提交进 git），再用 <code class="pw-mono">{runExample}</code> 这样运行，输出里的密钥会自动遮成 <code class="pw-mono">***</code>：
+    程序要用密钥时，在项目根目录放 <code class="pw-mono">.pw.toml</code>，里面只写引用（可以提交进 git），再用 <code class="pw-mono">{runExample}</code> 这样运行，直接输出的密钥（至少 4 字符）会遮成 <code class="pw-mono">***</code>（编码或跨流拆分无法遮盖）：
   </p>
   <div class="pw-code-block">
     <div class="pw-code-head">

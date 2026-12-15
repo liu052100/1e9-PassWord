@@ -221,7 +221,7 @@
 - **分类导航**（`.pw-settings-nav` / `.pw-settings-nav-btn`）：
   - 宽窗口固定 `184px` 宽、`position: sticky; top: 0`，与右侧内容间隔 `20px`（`--pw-space-5`）。
   - 每项高 `32px`（`--pw-sidebar-row`）、水平内边距 `10px`、圆角 `8px`（`--pw-radius-md`）、图标 `15px` + `14px` 正文；当前项用 `--pw-here-fill` 底、`--pw-here-line` 边、`--pw-ink` 600 字重（和侧栏一致，不用橙色），悬停 `--pw-wash`，按下 `--pw-wash-strong`。
-  - `role="tablist"`，支持方向键（`↑`/`↓`/`←`/`→`）、`Home`/`End` 切换，键盘焦点统一 2px `--pw-focus-ring`。
+  - `role="tablist"`（宽窗口 `aria-orientation="vertical"`，窄窗口 `horizontal`），所有标签均通过 `aria-controls` 关联对应 `role="tabpanel"` 与 `aria-labelledby`；支持方向键（`↑`/`↓`/`←`/`→`）、`Home`/`End` 切换，键盘焦点统一 2px `--pw-focus-ring`。
   - 窄窗口（`≤ 960px`）自动切为顶部单行横排可滚动导航条，底边 `1px solid var(--pw-line)`，避免挤压内容区。
 - **标签页**（用于「AI 接入」等分页内容）：
   - **主标签**（`.pw-tabs` / `.pw-tab-btn`）：等宽分段条，`3px` 内边距、`--pw-wash` 底 + `1px solid var(--pw-line)` 边、圆角 `8px`；标签高 `30px`、`13px` 字（`--pw-text-md`），选中项用 `--pw-here-fill` 底 + `--pw-here-line` 边 + 600 字重。
@@ -231,12 +231,12 @@
   - 容器用 `--pw-wash` 底、`1px solid var(--pw-line)` 边、圆角 `8px`（`--pw-radius-md`），兼容浅色、深色与 Windows 11 云母。
   - 顶栏 `.pw-code-head` 左右布局：左侧 `12px` 说明文字（`--pw-subtle`），右侧小号无边框复制按钮（`.pw-btn.pw-btn--quiet.pw-btn--sm`，高 `26px`、`13px` 复制图标 + “复制”），底边 `1px solid var(--pw-line)`。
   - 正文 `.pw-code-pre` 用 `--pw-font-mono`、`12px`（`--pw-text-sm`）、行高 `1.55`、内边距 `10px 12px`、`--pw-ink` 文字，长行可换行并支持横向滚动。
-  - 复制普通配置走 `copyPlain` 并弹 Toast；复制 Bearer Token 等机密走 `copySecretText`（不进剪贴板历史、30 秒倒计时清空）。
+  - 复制普通配置走 `copyPlain` 并弹 Toast；Bearer Token 显示区设 `user-select: none` 并拦截原生 `copy` 事件，只能走专用复制按钮（`copySecretText`，不进剪贴板历史、30 秒倒计时清空）。
 - **状态卡片、提示条与数据表**：
   - 状态卡片（`.pw-stat-grid` / `.pw-stat-card`）：2 列网格（窄窗口 1 列），卡片内边距 `10px 12px`，`11px` 标题（`--pw-subtle`）+ `13px` 数值。
   - 提示条（`.pw-banner`）：`9px 12px` 内边距、圆角 `8px`，按语义区分 `--neutral` / `--amber` / `--ai` / `--danger`（错误条用 `--pw-danger-surface` 底 + `--pw-danger-border` 边 + `--pw-danger-text` 字）。
   - 能力表与命令表（`.pw-data-table`）：表头 `11px` `--pw-subtle`，单元格内边距 `9px 12px`，行间 `1px solid var(--pw-line)` 分隔，窄窗口在 `.pw-table-wrap` 内横向滚动。
-  - 一键写入客户端配置、轮换 Bearer Token 等有影响操作，必须弹程序内 `ConfirmModal` 确认，禁止原生 `confirm` / `alert`。
+  - 一键写入客户端配置、开启 HTTP 方式 `run`、轮换 Bearer Token 等有影响操作，必须弹程序内 `ConfirmModal` 确认，禁止原生 `confirm` / `alert`。
 
 ### 6.3 设置 → 外观
 

@@ -1,37 +1,8 @@
-// 设置页「本机接入」里的说明文字：MCP 怎么接、命令行怎么用、给 AI 的使用说明。
+// 设置页「AI 接入」「命令行」里的说明文字：MCP 怎么接、命令行怎么用、给 AI 的使用说明。
 // 这里只有说明和示例，不含任何真实条目或密钥。
 
 /** label 以英文开头时前面带一个空格，拼进“复制…”“已复制…”时和中文隔开 */
 export type Snippet = { id: string; label: string; text: string };
-
-/** pw 的默认安装位置（客户端找不到 pw 时改用完整路径） */
-export const pwPaths = {
-  windows: "%LOCALAPPDATA%\\1e9-PassWord\\pw.exe",
-  linux: "/usr/bin/pw"
-} as const;
-
-export const mcpSnippets: Snippet[] = [
-  { id: "claude", label: " Claude Code 命令", text: "claude mcp add --scope user pw -- pw mcp" },
-  { id: "codex", label: " Codex 命令", text: "codex mcp add pw -- pw mcp" },
-  {
-    id: "json",
-    label: " JSON 配置",
-    text: `{
-  "mcpServers": {
-    "pw": { "type": "stdio", "command": "pw", "args": ["mcp"] }
-  }
-}`
-  }
-];
-
-/** [工具, 作用] */
-export const mcpTools: [string, string][] = [
-  ["list / search", "找条目：只返回标题、分组、字段名，不返回值"],
-  ["get_ref", "取某个字段的 pw:// 引用"],
-  ["run", "把引用注入环境变量后执行命令，输出里的密钥遮成 ***"],
-  ["create / update", "新建、修改条目（不能删除，不能改敏感度和 AI 可读）"],
-  ["get / totp", "取明文或验证码，只对打开了“AI 可读”的条目"]
-];
 
 export interface McpCapability {
   name: string;
@@ -69,7 +40,8 @@ export const mcpCapabilities: McpCapability[] = [
     summary: "将 .pw.toml 与环境变量中的 pw:// 引用注入子进程并执行命令",
     returnsPlaintext: "仅注入子进程",
     plaintextTone: "primary",
-    limits: "高敏感条目每次需本机确认；输出中密钥遮盖为 ***；默认超时 120 秒、上限 1800 秒"
+    limits:
+      "HTTP 方式默认不提供，需在 HTTP 服务里打开；高敏感条目每次需本机确认；直接输出的密钥（至少 4 字符）会遮盖为 ***，编码或跨流拆分无法遮盖；默认超时 120 秒、上限 1800 秒，输出合计上限 64 KiB"
   },
   {
     name: "create",
@@ -111,27 +83,56 @@ export interface McpGuideClientMeta {
 }
 
 export const mcpGuideClients: McpGuideClientMeta[] = [
-  { id: "claude_code", name: "Claude Code", formatLabel: "命令 / JSON", httpConfigHint: "写入项目目录的 .mcp.json；用户级可用 claude mcp add-json --scope user pw '<下面的 pw 部分>'" },
+  {
+    id: "claude_code",
+    name: "Claude Code",
+    formatLabel: "命令 / JSON",
+    httpConfigHint: "写入项目目录的 .mcp.json；用户级可用 claude mcp add-json --scope user pw '<下面的 pw 部分>'"
+  },
   { id: "codex", name: "Codex", formatLabel: "TOML", httpConfigHint: "写入 $CODEX_HOME/config.toml（默认 ~/.codex/config.toml）" },
   { id: "cursor", name: "Cursor", formatLabel: "JSON", httpConfigHint: "写入 ~/.cursor/mcp.json" },
-  { id: "vscode", name: "VS Code", formatLabel: "JSON", httpConfigHint: "写入 VS Code 用户目录 mcp.json（使用 servers 键），首次连接时 VS Code 会提示输入 Token 并自行保存" },
+  {
+    id: "vscode",
+    name: "VS Code",
+    formatLabel: "JSON",
+    httpConfigHint: "写入 VS Code 用户目录 mcp.json（使用 servers 键），首次连接时 VS Code 会提示输入 Token 并自行保存"
+  },
   { id: "windsurf", name: "Windsurf", formatLabel: "JSON", httpConfigHint: "写入 ~/.codeium/windsurf/mcp_config.json" },
   { id: "generic", name: "通用", formatLabel: "JSON", httpConfigHint: "合并进任意支持 Streamable HTTP 的 MCP 客户端配置" }
 ];
 
-function quoteShellArg(arg: string): string {
-  return /\s/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg;
+export type ShellPlatform = "windows" | "linux" | "macos";
+
+function inferPlatform(arg: string, platform?: ShellPlatform): ShellPlatform {
+  if (platform) return platform;
+  if (arg.includes("\\") || /^[A-Za-z]:/.test(arg)) return "windows";
+  return "linux";
+}
+
+/** 按目标 shell 对可执行路径做单引号转义（Windows 用 PowerShell，Linux/macOS 用 sh） */
+function quoteShellArg(arg: string, platform?: ShellPlatform): string {
+  const os = inferPlatform(arg, platform);
+  if (os === "windows") {
+    if (/^[A-Za-z0-9._/:\\-]+$/.test(arg)) return arg;
+    return `'${arg.replace(/'/g, "''")}'`;
+  }
+  if (/^[A-Za-z0-9._/@:+-]+$/.test(arg)) return arg;
+  return `'${arg.replace(/'/g, "'\\''")}'`;
 }
 
 /** 生成各客户端的本地 stdio 配置（优先使用绝对路径） */
-export function buildStdioConfig(clientId: McpGuideClientId, pwPath: string | null): Snippet {
+export function buildStdioConfig(
+  clientId: McpGuideClientId,
+  pwPath: string | null,
+  platform?: ShellPlatform
+): Snippet {
   const cmd = pwPath?.trim() || "pw";
   switch (clientId) {
     case "claude_code":
       return {
         id: "claude_code",
         label: " Claude Code 命令",
-        text: `claude mcp add --scope user pw -- ${quoteShellArg(cmd)} mcp`
+        text: `claude mcp add --scope user pw -- ${quoteShellArg(cmd, platform)} mcp`
       };
     case "codex":
       return {
@@ -240,8 +241,8 @@ export function buildHttpConfig(clientId: McpGuideClientId, url: string): Snippe
 }
 
 export const httpTokenEnvSnippets = {
-  powershell: '[Environment]::SetEnvironmentVariable("PW_MCP_TOKEN", "<粘贴此处复制的 Token>", "User")',
-  posix: 'echo \'export PW_MCP_TOKEN="<粘贴此处复制的 Token>"\' >> ~/.profile'
+  powershell: '[Environment]::SetEnvironmentVariable("PW_MCP_TOKEN", (Read-Host -MaskInput "粘贴 Token"), "User")',
+  posix: "read -rs PW_MCP_TOKEN && export PW_MCP_TOKEN"
 } as const;
 
 /** [命令, 作用] */
@@ -250,7 +251,7 @@ export const cliCommands: [string, string][] = [
   ["pw search <关键词>", "按标题、网址、标签、字段名找条目，不显示值"],
   ["pw ls [--group <分组>]", "列出条目，不显示值"],
   ["pw show <条目>", "看条目和每个字段的 pw:// 引用，值隐藏"],
-  ["pw run -- <命令>", "把 .pw.toml 和环境变量里的 pw:// 引用换成值再运行，输出里的密钥遮成 ***"],
+  ["pw run -- <命令>", "把 .pw.toml 和环境变量里的 pw:// 引用换成值再运行，直接输出的密钥（至少 4 字符）会遮成 ***（编码或跨流拆分无法遮盖）"],
   ["pw totp <条目>", "当前一次性验证码"],
   ["pw gen", "生成随机密码"],
   ["pw lock / pw unlock", "锁定 / 解锁"],
@@ -272,5 +273,5 @@ export const aiRules = `## 密钥（1e9-PassWord）
 - 不运行 \`pw get --reveal\` 这类会打印明文的命令；用户要看值，请用户在桌面程序里看。
 - 报“已锁定”时请用户在桌面程序里解锁，不要索要或输入主密码。
 - 高敏感条目每次读取都会弹本机确认框：读之前先告诉用户读哪个、为什么；被拒或超时就如实告诉用户，不要重试或绕过。
-- 命令行或 MCP 报“已关闭”，是用户在桌面程序「设置 → 本机接入」里关掉了，由用户决定是否打开。
+- 命令行或 MCP 报“已关闭”，是用户在桌面程序「设置 → 命令行 / AI 接入」里关掉了，由用户决定是否打开。
 `;

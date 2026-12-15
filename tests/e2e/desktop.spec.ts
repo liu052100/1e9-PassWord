@@ -1180,17 +1180,19 @@ test.describe("设置页分类导航、AI 接入与命令行", () => {
     await page.reload();
     await page.getByTestId("nav-settings").click();
     await expect(page.getByTestId("settings-nav-security")).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("settings-nav")).toHaveAttribute("aria-orientation", "vertical");
     await expect(page.getByRole("button", { name: "更新主密码" })).toBeVisible();
 
-    // 窄窗口：分类导航在内容上方不挤坏，全部在视口宽度内
+    // 窄窗口：分类导航在内容上方不挤坏，aria-orientation 切换为 horizontal，全部在视口宽度内
     await page.setViewportSize({ width: 920, height: 720 });
+    await expect(page.getByTestId("settings-nav")).toHaveAttribute("aria-orientation", "horizontal");
     const navBox = (await page.getByTestId("settings-nav").boundingBox())!;
     const panelBox = (await page.getByTestId("settings-panel").boundingBox())!;
     expect(navBox.y + navBox.height).toBeLessThanOrEqual(panelBox.y + 4);
     expect(panelBox.x + panelBox.width).toBeLessThanOrEqual(920);
   });
 
-  test("AI 接入：本地 stdio 状态、客户端标签、复制、程序内确认框一键写入，以及能力表与日志直达", async ({ page }) => {
+  test("AI 接入：本地 stdio 状态、客户端标签、复制、程序内确认框一键写入，以及能力表、无障碍关联与日志直达", async ({ page }) => {
     const nativeDialogs: string[] = [];
     page.on("dialog", (d) => {
       nativeDialogs.push(d.message());
@@ -1201,25 +1203,47 @@ test.describe("设置页分类导航、AI 接入与命令行", () => {
     await page.getByTestId("nav-settings").click();
     await page.getByTestId("settings-nav-ai").click();
 
+    // 未进入 HTTP 子标签时不会提前请求 mcp_http_config（不提前拉 Token）
+    expect(await requests(page, "mcp_http_config")).toHaveLength(0);
+
+    // 验证所有 tab 的 aria-controls 引用的 tabpanel 均存在于 DOM 且带对应 aria-labelledby
+    const a11yOk = await page.evaluate(() => {
+      const tabs = Array.from(document.querySelectorAll<HTMLElement>('[role="tab"][aria-controls]'));
+      if (tabs.length === 0) return false;
+      for (const tab of tabs) {
+        const panelId = tab.getAttribute("aria-controls")!;
+        const panel = document.getElementById(panelId);
+        if (!panel || panel.getAttribute("role") !== "tabpanel") return false;
+        if (tab.getAttribute("aria-selected") === "true" && panel.getAttribute("aria-labelledby") !== tab.id) {
+          return false;
+        }
+      }
+      return true;
+    });
+    expect(a11yOk).toBe(true);
+
     // 状态卡片：pw 版本、路径、PATH
     await expect(page.getByTestId("pw-cli-version")).toContainText("0.1.0-mock");
     await expect(page.getByTestId("pw-cli-path")).toContainText("/usr/bin/pw");
     await expect(page.getByTestId("pw-cli-onpath")).toContainText("可直接找到 pw");
 
-    // Claude Code：未配置，显示命令并可复制
+    // Claude Code：未配置，显示命令并可复制；确认框说明走 claude 命令、不产生备份
     await expect(page.getByTestId("mcp-client-state")).toHaveText("未配置");
     await expect(page.getByTestId("mcp-stdio-code")).toContainText("claude mcp add --scope user pw -- /usr/bin/pw mcp");
     await page.getByTestId("mcp-stdio-copy-btn").click();
     await expect(page.getByText(/已复制.*Claude Code/)).toBeVisible();
+    await page.getByTestId("mcp-install-btn").click();
+    await expect(page.getByTestId("confirm-modal")).toContainText("不产生备份");
+    await page.getByTestId("confirm-modal-cancel").click();
 
     // Codex：已配置，显示 TOML
     await page.getByTestId("mcp-client-tab-codex").click();
     await expect(page.getByTestId("mcp-client-state")).toHaveText("已配置");
     await expect(page.getByTestId("mcp-stdio-code")).toContainText("[mcp_servers.pw]");
 
-    // VS Code：读不懂，不可写，配置使用 servers 键
+    // VS Code：配置无法解析，不可写，配置使用 servers 键
     await page.getByTestId("mcp-client-tab-vscode").click();
-    await expect(page.getByTestId("mcp-client-state")).toHaveText("读不懂");
+    await expect(page.getByTestId("mcp-client-state")).toHaveText("配置无法解析");
     await expect(page.getByTestId("mcp-install-btn")).toHaveCount(0);
     await expect(page.getByTestId("mcp-stdio-code")).toContainText('"servers"');
 
@@ -1240,12 +1264,13 @@ test.describe("设置页分类导航、AI 接入与命令行", () => {
     await expect(page.getByTestId("mcp-install-result")).toContainText(".pw-backup-");
     await expect(page.getByTestId("mcp-client-state")).toHaveText("已配置");
 
-    // 能力标签：8 个工具齐全
+    // 能力标签：8 个工具齐全，run 注明 HTTP 方式默认不提供
     await page.getByTestId("ai-tab-capabilities").click();
     const capTable = page.getByTestId("mcp-capabilities-table");
     for (const tool of ["list", "search", "get_ref", "run", "create", "update", "get", "totp"]) {
       await expect(capTable.getByRole("cell", { name: tool, exact: true })).toBeVisible();
     }
+    await expect(capTable).toContainText("HTTP 方式默认不提供");
 
     // 查看 MCP 调用记录：跳到日志页并预选 mcp 筛选
     await page.getByTestId("ai-tab-connect").click();
@@ -1262,22 +1287,74 @@ test.describe("设置页分类导航、AI 接入与命令行", () => {
     expect(nativeDialogs).toEqual([]);
   });
 
-  test("AI 接入：HTTP 服务开关、端口校验、端口占用报错、状态栏、Token 显隐/复制/轮换与锁定隐藏", async ({ page }) => {
+  test("AI 接入：找不到 pw 时不可一键写入", async ({ page }) => {
+    await page.goto("/?pw_missing=1");
+    await page.getByTestId("nav-settings").click();
+    await page.getByTestId("settings-nav-ai").click();
+    await expect(page.getByTestId("pw-cli-path")).toContainText("未找到可执行文件");
+    await expect(page.getByTestId("mcp-install-btn")).toHaveCount(0);
+  });
+
+  test("AI 接入：HTTP 服务开关、allow_run 确认、端口校验与占用报错、Token 防绕过复制、轮换乱序防回滚与锁定隐藏", async ({ page }) => {
+    // 拦截 navigator.clipboard.writeText 记录写入内容，不在断言里输出明文 Token
+    await page.addInitScript(() => {
+      (window as unknown as { __pwClip: string }).__pwClip = "";
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async (t: string) => {
+            (window as unknown as { __pwClip: string }).__pwClip = t;
+          },
+          readText: async () => (window as unknown as { __pwClip: string }).__pwClip
+        }
+      });
+    });
+
     await page.goto("/");
     await page.getByTestId("nav-settings").click();
     await page.getByTestId("settings-nav-ai").click();
     await page.getByTestId("mcp-subtab-http").click();
 
-    // 说明文案
+    // 说明文案（含不提供远程访问，环境变量命令不含明文占位符）
     await expect(page.getByText(/仅监听.*127\.0\.0\.1/)).toBeVisible();
     await expect(page.getByText(/不提供远程访问/)).toBeVisible();
+    await expect(page.getByText(/Read-Host -MaskInput/)).toBeVisible();
+    await expect(page.getByText(/read -rs PW_MCP_TOKEN/)).toBeVisible();
     await expect(page.getByTestId("mcp-http-status")).toHaveText("未启用");
     await expect(page.getByTestId("statusbar-mcp-http")).toHaveCount(0);
 
-    // 开启 HTTP 服务：状态运行中 + 状态栏出现 MCP HTTP :7865
+    // MCP 总开关关着时开启 HTTP：提示 MCP 总开关关闭、服务不会运行
+    await page.getByLabel("MCP 开关").uncheck();
+    await expect(page.getByTestId("channel-mcp-state")).toHaveText("已关闭");
     await page.getByLabel("HTTP 服务开关").check();
+    await expect(page.getByText(/MCP 总开关关闭，HTTP 服务不会运行/)).toBeVisible();
+    await expect(page.getByTestId("mcp-http-status")).toContainText("已暂停");
+    await expect(page.getByTestId("statusbar-mcp-http")).toHaveCount(0);
+
+    // 重开 MCP 总开关 → HTTP 自动恢复运行，状态栏出现 MCP HTTP :7865
+    await page.getByLabel("MCP 开关").check();
     await expect(page.getByTestId("mcp-http-status")).toHaveText("运行中");
     await expect(page.getByTestId("statusbar-mcp-http")).toHaveText("MCP HTTP :7865");
+
+    // HTTP allow_run 默认关；打开要确认，取消不生效，确认后打开，关闭无需确认
+    const allowRun = page.getByLabel("HTTP 允许 run 开关");
+    await expect(allowRun).not.toBeChecked();
+    await allowRun.click();
+    const modal = page.getByTestId("confirm-modal");
+    await expect(modal).toBeVisible();
+    await expect(modal).toContainText("HTTP 方式只靠 Token 认证");
+    await page.getByTestId("confirm-modal-cancel").click();
+    await expect(allowRun).not.toBeChecked();
+
+    await allowRun.click();
+    await expect(modal).toBeVisible();
+    await page.getByTestId("confirm-modal-ok").click();
+    await expect(allowRun).toBeChecked();
+    await expect(page.getByTestId("mcp-http-allow-run-state")).toHaveText("已允许");
+
+    await allowRun.click();
+    await expect(modal).toHaveCount(0);
+    await expect(allowRun).not.toBeChecked();
 
     // 各客户端 HTTP 配置不写 Token 明文，按客户端写法引用
     await expect(page.getByTestId("mcp-http-config-code")).toContainText("${PW_MCP_TOKEN}");
@@ -1307,52 +1384,124 @@ test.describe("设置页分类导航、AI 接入与命令行", () => {
     await expect(page.getByTestId("mcp-http-error")).toHaveCount(0);
     await expect(page.getByTestId("statusbar-mcp-http")).toHaveText("MCP HTTP :7865");
 
-    // Token：默认遮住 → 显示 → 复制 → 轮换前确认 → 确认后更换
+    // Token：默认遮住 → 显示 → 原生 Ctrl+C 被拦截（不写进剪贴板）→ 专用复制按钮可用且文案无固定 30s
     const tokenDisplay = page.getByTestId("mcp-http-token-display");
     await expect(tokenDisplay).toContainText("••••");
+    await expect(tokenDisplay).toHaveCSS("user-select", "none");
     await page.getByTestId("mcp-http-token-reveal").click();
-    const token1 = (await tokenDisplay.textContent())?.trim() ?? "";
-    expect(token1.length).toBeGreaterThanOrEqual(32);
-    expect(token1).not.toContain("•");
 
+    // 在页面内记下 token1 哈希/原文对比，不把明文带进断言期望值
+    const firstCheck = await page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>('[data-testid="mcp-http-token-display"]');
+      const txt = el?.textContent?.trim() ?? "";
+      (window as unknown as { __pwToken1: string }).__pwToken1 = txt;
+      return { okLen: txt.length >= 32, hasBullet: txt.includes("•") };
+    });
+    expect(firstCheck).toEqual({ okLen: true, hasBullet: false });
+
+    // 对显示的 Token 区域按 Ctrl+C：被拦截，提示用复制按钮，剪贴板里没有 Token
+    await tokenDisplay.focus();
+    await page.keyboard.press("Control+c");
+    await expect(page.getByText(/请用复制按钮/)).toBeVisible();
+    const leakedByNativeCopy = await page.evaluate(() => {
+      const w = window as unknown as { __pwClip: string; __pwToken1: string };
+      return w.__pwClip.includes(w.__pwToken1);
+    });
+    expect(leakedByNativeCopy).toBe(false);
+
+    // 专用复制按钮
     await page.getByTestId("mcp-http-token-copy").click();
-    await expect(page.getByText(/已复制 Bearer Token/)).toBeVisible();
+    await expect(page.getByText("已复制 Bearer Token（不进系统剪贴板历史）")).toBeVisible();
+    const copiedByButton = await page.evaluate(() => {
+      const w = window as unknown as { __pwClip: string; __pwToken1: string };
+      return w.__pwClip === w.__pwToken1;
+    });
+    expect(copiedByButton).toBe(true);
 
+    // 轮换确认框提及 VS Code，取消后 Token 不变
     await page.getByTestId("mcp-http-token-rotate").click();
-    await expect(page.getByTestId("confirm-modal")).toBeVisible();
+    await expect(modal).toBeVisible();
+    await expect(modal).toContainText("VS Code");
     await page.getByTestId("confirm-modal-cancel").click();
-    await expect(tokenDisplay).toHaveText(token1);
+    const unchangedAfterCancel = await page.evaluate(() => {
+      const txt = document.querySelector('[data-testid="mcp-http-token-display"]')?.textContent?.trim() ?? "";
+      return txt === (window as unknown as { __pwToken1: string }).__pwToken1;
+    });
+    expect(unchangedAfterCancel).toBe(true);
+
+    // 乱序回归：旧查询挂起后执行轮换，旧查询晚回来不能把旧 Token 盖回来
+    const staleQueryId = await hold(page, "mcp_http_config", "after");
+    await page.getByTestId("mcp-http-refresh-btn").click();
+    await waitArrived(page, staleQueryId);
 
     await page.getByTestId("mcp-http-token-rotate").click();
     await page.getByTestId("confirm-modal-ok").click();
     await expect(tokenDisplay).toContainText("••••");
+
+    await release(page, staleQueryId);
+    await page.waitForTimeout(200);
+
     await page.getByTestId("mcp-http-token-reveal").click();
-    const token2 = (await tokenDisplay.textContent())?.trim() ?? "";
-    expect(token2).not.toBe(token1);
+    const rotatedCheck = await page.evaluate(() => {
+      const txt = document.querySelector('[data-testid="mcp-http-token-display"]')?.textContent?.trim() ?? "";
+      const oldTok = (window as unknown as { __pwToken1: string }).__pwToken1;
+      (window as unknown as { __pwToken2: string }).__pwToken2 = txt;
+      return { okLen: txt.length >= 32, changed: txt !== oldTok };
+    });
+    expect(rotatedCheck).toEqual({ okLen: true, changed: true });
+
+    // 离开 HTTP 子标签再切回：已显示状态复位（重新遮住）
+    await page.getByTestId("mcp-subtab-stdio").click();
+    await page.getByTestId("mcp-subtab-http").click();
+    await expect(tokenDisplay).toContainText("••••");
 
     // 锁定时不显示 Token，提示“解锁后可查看 Token”
     const statusHold = await hold(page, "status", "before");
     await peek(page, { type: "lock" });
     await page.getByTestId("mcp-http-refresh-btn").click();
     await expect(page.getByTestId("mcp-http-token-locked")).toContainText("解锁后可查看 Token");
-    await expect(page.locator("body")).not.toContainText(token2);
+    const leakedWhileLocked = await page.evaluate(() => {
+      const body = document.body.textContent ?? "";
+      const w = window as unknown as { __pwToken1: string; __pwToken2: string };
+      return body.includes(w.__pwToken1) || body.includes(w.__pwToken2);
+    });
+    expect(leakedWhileLocked).toBe(false);
     await expect(page.getByTestId("mcp-http-token-reveal")).toHaveCount(0);
     await release(page, statusHold);
   });
 
-  test("AI 接入：权限页关闭 AI 可读并跳转条目详情", async ({ page }) => {
+  test("AI 接入：权限页加载失败显示状态未知与重试；关闭 AI 可读时禁用其他行并可跳转详情", async ({ page }) => {
     await page.goto("/");
     await page.getByTestId("nav-settings").click();
     await page.getByTestId("settings-nav-ai").click();
+
+    // 模拟 list 返回 error（库已锁定）：不能说“没有 AI 可读条目”，应显示“权限状态未知”和重试按钮
+    const statusHold = await hold(page, "status", "before");
+    await peek(page, { type: "lock" });
     await page.getByTestId("ai-tab-permissions").click();
+    await expect(page.getByTestId("perm-error")).toContainText("权限状态未知");
+    await expect(page.getByTestId("perm-retry-btn")).toBeVisible();
+    await expect(page.getByText(/当前没有开启「AI 可读」的条目/)).toHaveCount(0);
+
+    // 恢复解锁并点击重试：正确显示条目
+    await peek(page, { type: "unlock", password: "any" });
+    await page.getByTestId("perm-retry-btn").click();
+    await release(page, statusHold);
 
     await expect(page.getByText(/不能删除/)).toBeVisible();
     const aiRows = page.getByTestId("perm-ai-item");
     await expect(aiRows).toHaveCount(2);
     const dbRow = aiRows.filter({ hasText: "测试库 (PostgreSQL 16)" });
+    const oaiRow = aiRows.filter({ hasText: "OpenAI 开发沙盒密钥" });
     await expect(dbRow).toBeVisible();
 
+    // 关闭一条时其他行的按钮也应禁用，避免并发冲突
+    const updHold = await hold(page, "update_item", "before");
     await dbRow.getByTestId("disable-ai-readable-btn").click();
+    await waitArrived(page, updHold);
+    await expect(oaiRow.getByTestId("disable-ai-readable-btn")).toBeDisabled();
+    await release(page, updHold);
+
     await expect(page.getByText(/已关闭.*AI 可读/)).toBeVisible();
     await expect(aiRows).toHaveCount(1);
     const after = await peek(page, { type: "get_item", item_id: "22222222-2222-4222-8222-000000000004" });

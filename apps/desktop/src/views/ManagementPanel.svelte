@@ -102,6 +102,20 @@
   }
 
   let settingsSection = $state<SettingsSection>(loadSavedSettingsSection());
+  let narrowSettings = $state(
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 960px)").matches
+      : false
+  );
+
+  $effect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 960px)");
+    narrowSettings = mq.matches;
+    const onChange = (e: MediaQueryListEvent) => (narrowSettings = e.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  });
 
   function selectSettingsSection(id: SettingsSection) {
     settingsSection = id;
@@ -906,6 +920,7 @@
         class="pw-settings-nav"
         role="tablist"
         aria-label="设置分类"
+        aria-orientation={narrowSettings ? "horizontal" : "vertical"}
         data-testid="settings-nav"
       >
         {#each SETTINGS_SECTIONS as sec, i (sec.id)}
@@ -914,7 +929,7 @@
             role="tab"
             id="settings-tab-{sec.id}"
             aria-selected={settingsSection === sec.id}
-            aria-controls="settings-panel-{sec.id}"
+            aria-controls="settings-panel"
             tabindex={settingsSection === sec.id ? 0 : -1}
             class="pw-settings-nav-btn"
             class:is-active={settingsSection === sec.id}
@@ -931,7 +946,7 @@
       <div
         class="pw-settings-panel"
         role="tabpanel"
-        id="settings-panel-{settingsSection}"
+        id="settings-panel"
         aria-labelledby="settings-tab-{settingsSection}"
         data-testid="settings-panel"
       >

@@ -254,6 +254,7 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
 
   let mcpHttpEnabled = false;
   let mcpHttpPort = 7865;
+  let mcpHttpAllowRun = false;
   let mcpHttpToken = generateHexToken();
 
   function mcpHttpRuntime(): { running: boolean; error: string | null } {
@@ -856,7 +857,8 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
       mcp_http: {
         enabled: mcpHttpEnabled,
         running: mcpHttpRuntime().running,
-        port: mcpHttpPort
+        port: mcpHttpPort,
+        allow_run: mcpHttpAllowRun
       }
     };
   }
@@ -1876,6 +1878,10 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
             mcpHttpPort = req.port;
             changes.push(`端口改为 ${mcpHttpPort}`);
           }
+          if (req.allow_run !== undefined && req.allow_run !== mcpHttpAllowRun) {
+            mcpHttpAllowRun = req.allow_run;
+            changes.push(mcpHttpAllowRun ? "允许 HTTP 方式调用 run" : "禁止 HTTP 方式调用 run");
+          }
           if (req.rotate_token) {
             mcpHttpToken = generateHexToken();
             changes.push("轮换 Bearer Token");
@@ -1889,6 +1895,7 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
             enabled: mcpHttpEnabled,
             port: mcpHttpPort,
             running: rt.running,
+            allow_run: mcpHttpAllowRun,
             url: `http://127.0.0.1:${mcpHttpPort}/mcp`,
             token: locked ? null : mcpHttpToken,
             error: rt.error

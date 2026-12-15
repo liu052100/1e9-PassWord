@@ -48,7 +48,7 @@ export interface McpClientInfo {
   installed: boolean;
   state: McpClientState;
   writable: boolean;
-  note: string;
+  note: string | null;
 }
 
 export interface McpClientInstallResult {
@@ -403,9 +403,19 @@ function createMockBridge(
       return { path: "/usr/bin/pw", version: "pw 0.1.0-mock", on_path: true };
     },
     async mcpClients(): Promise<McpClientInfo[]> {
+      if (simulateMissingPw) {
+        return mockMcpClients.map((c) => ({
+          ...c,
+          writable: false,
+          note: "未找到 pw 可执行文件，无法一键写入"
+        }));
+      }
       return mockMcpClients.map((c) => ({ ...c }));
     },
     async mcpClientInstall(id: McpClientId): Promise<McpClientInstallResult> {
+      if (simulateMissingPw) {
+        throw new Error("未找到 pw 可执行文件，无法一键写入");
+      }
       const target = mockMcpClients.find((c) => c.id === id);
       if (!target) {
         throw new Error(`未知客户端：${id}`);

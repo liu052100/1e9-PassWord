@@ -389,24 +389,49 @@ describe("接口说明第 68 条：mcp_http_config 与 StatusInfo.mcp_http", () 
     expect(initial.enabled).toBe(false);
     expect(initial.port).toBe(7865);
     expect(initial.running).toBe(false);
+    expect(initial.allow_run).toBe(false);
     expect(initial.url).toBe("http://127.0.0.1:7865/mcp");
     expect(initial.token).toBeTruthy();
     expect(initial.error ?? null).toBeNull();
     const firstToken = initial.token!;
 
-    // 开启 HTTP 服务：running = true 且 status.mcp_http 同步
+    // 开启 HTTP 服务：running = true 且 status.mcp_http 同步（allow_run 仍默认 false）
     const enabled = await agent.request({ type: "mcp_http_config", enabled: true }, "desktop");
     expect(enabled.type === "mcp_http_settings" && enabled.running).toBe(true);
+    expect(enabled.type === "mcp_http_settings" && enabled.allow_run).toBe(false);
     const st1 = await agent.request({ type: "status" }, "desktop");
-    expect(st1.type === "status" && st1.mcp_http).toEqual({ enabled: true, running: true, port: 7865 });
+    expect(st1.type === "status" && st1.mcp_http).toEqual({
+      enabled: true,
+      running: true,
+      port: 7865,
+      allow_run: false
+    });
+
+    // 开启并关闭 HTTP 方式 allow_run，写审计日志且同步到 status.mcp_http
+    const allowOn = await agent.request({ type: "mcp_http_config", allow_run: true }, "desktop");
+    expect(allowOn.type === "mcp_http_settings" && allowOn.allow_run).toBe(true);
+    const stAllow = await agent.request({ type: "status" }, "desktop");
+    expect(stAllow.type === "status" && stAllow.mcp_http?.allow_run).toBe(true);
+    const allowOff = await agent.request({ type: "mcp_http_config", allow_run: false }, "desktop");
+    expect(allowOff.type === "mcp_http_settings" && allowOff.allow_run).toBe(false);
 
     // 关闭 MCP 总开关时 HTTP 随之停止；重开后自动恢复
     await agent.request({ type: "channel_config", mcp: false }, "desktop");
     const stPaused = await agent.request({ type: "status" }, "desktop");
-    expect(stPaused.type === "status" && stPaused.mcp_http).toEqual({ enabled: true, running: false, port: 7865 });
+    expect(stPaused.type === "status" && stPaused.mcp_http).toEqual({
+      enabled: true,
+      running: false,
+      port: 7865,
+      allow_run: false
+    });
     await agent.request({ type: "channel_config", mcp: true }, "desktop");
     const stResumed = await agent.request({ type: "status" }, "desktop");
-    expect(stResumed.type === "status" && stResumed.mcp_http).toEqual({ enabled: true, running: true, port: 7865 });
+    expect(stResumed.type === "status" && stResumed.mcp_http).toEqual({
+      enabled: true,
+      running: true,
+      port: 7865,
+      allow_run: false
+    });
 
     // 端口范围校验（1024–65535）
     const badLow = await agent.request({ type: "mcp_http_config", port: 80 }, "desktop");

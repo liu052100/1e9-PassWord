@@ -135,7 +135,7 @@ export type Request =
   | { type: "backup_list" }
   | { type: "backup_config"; enabled?: boolean; dir?: string; keep?: number }
   | { type: "channel_config"; cli?: boolean; mcp?: boolean }
-  | { type: "mcp_http_config"; enabled?: boolean; port?: number; rotate_token?: boolean }
+  | { type: "mcp_http_config"; enabled?: boolean; port?: number; rotate_token?: boolean; allow_run?: boolean }
   | { type: "backup_restore"; path: string; password?: string; secret_key?: string }
   | { type: "init"; password: string; server?: ServerSetup; device_name?: string }
   | { type: "join"; server_url: string; secret_key: string; password: string; device_name?: string }
@@ -190,12 +190,14 @@ export interface McpHttpStatus {
   enabled: boolean;
   running: boolean;
   port: number;
+  allow_run: boolean;
 }
 
 export interface McpHttpSettings {
   enabled: boolean;
   port: number;
   running: boolean;
+  allow_run: boolean;
   url: string;
   token?: string | null;
   error?: string | null;
