@@ -20,6 +20,11 @@ export interface UpdateProgress {
   total: number | null;
 }
 
+/** 项目 GitHub 仓库（与 crates/pw-update 的 REPO_URL 一致） */
+export const REPO_URL = "https://github.com/liu052100/1e9-PassWord";
+/** 关于页上显示的短地址 */
+export const REPO_LABEL = REPO_URL.replace(/^https:\/\//, "");
+
 export const AUTO_CHECK_STORAGE_KEY = "pw.update.autoCheck";
 export const LAST_CHECKED_STORAGE_KEY = "pw.update.lastCheckedAt";
 export const AUTO_CHECK_INITIAL_DELAY_MS = 10_000;

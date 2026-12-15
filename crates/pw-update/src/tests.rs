@@ -11,6 +11,13 @@ const BODY: &[u8] = b"fake installer";
 const NOW: &str = "2026-12-15T00:00:00Z";
 
 #[test]
+fn repo_url_is_fixed_and_update_addresses_live_under_it() {
+    assert_eq!(REPO_URL, "https://github.com/liu052100/1e9-PassWord");
+    assert!(MANIFEST.starts_with(&format!("{REPO_URL}/releases/")));
+    assert!(PREFIX.starts_with(&format!("{REPO_URL}/releases/")));
+}
+
+#[test]
 fn progress_thresholds() {
     assert!(!report_due(256 * 1024 - 1, Duration::from_millis(99)));
     assert!(report_due(256 * 1024, Duration::ZERO));

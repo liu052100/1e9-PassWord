@@ -6,6 +6,8 @@
     formatProgressValueText,
     formatStageAnnouncement,
     formatUpdateProgress,
+    REPO_LABEL,
+    REPO_URL,
     splitNotesParagraphs
   } from "../lib/update";
   import type { UpdateState } from "../lib/updateState.svelte";
@@ -21,9 +23,28 @@
       danger?: boolean;
     }) => Promise<boolean>;
     onToast: (msg: string, countdownSecs?: number) => void;
+    openRepo: () => Promise<void>;
+    copy: (text: string) => Promise<void>;
   }
 
-  let { update, hasUnsavedChanges = false, askConfirm, onToast }: Props = $props();
+  let { update, hasUnsavedChanges = false, askConfirm, onToast, openRepo, copy }: Props = $props();
+
+  async function handleOpenRepo() {
+    try {
+      await openRepo();
+    } catch (e) {
+      onToast(`打不开浏览器：${e instanceof Error ? e.message : String(e)}，可以复制链接后自己打开`);
+    }
+  }
+
+  async function handleCopyRepo() {
+    try {
+      await copy(REPO_URL);
+      onToast("已复制仓库链接");
+    } catch (e) {
+      onToast(`复制失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
 
   const currentVersion = $derived(update.info?.current ?? update.currentVersion);
   const notesParagraphs = $derived(splitNotesParagraphs(update.info?.notes));
@@ -174,6 +195,42 @@
       <span class="pw-switch-track"></span>
     </label>
   </div>
+
+  <div class="pw-setting-row" data-testid="about-repo-row">
+    <div class="pw-about-head-info">
+      <Icon name="link" size={16} />
+      <div style="min-width:0">
+        <div class="pw-setting-label">
+          <span>源代码</span>
+          <span class="pw-badge pw-badge--neutral">MIT 开源</span>
+        </div>
+        <div class="pw-setting-description pw-about-repo" data-testid="about-repo-url">
+          {REPO_LABEL}
+        </div>
+        <div class="pw-setting-description">问题反馈、更新记录和安装包都在这个 GitHub 仓库。</div>
+      </div>
+    </div>
+    <div class="pw-about-repo-actions">
+      <button
+        type="button"
+        class="pw-btn pw-btn--outline pw-btn--sm"
+        data-testid="about-repo-copy-btn"
+        onclick={handleCopyRepo}
+      >
+        <Icon name="copy" size={13} tone="current" />
+        复制链接
+      </button>
+      <button
+        type="button"
+        class="pw-btn pw-btn--outline pw-btn--sm"
+        data-testid="about-repo-open-btn"
+        onclick={handleOpenRepo}
+      >
+        <Icon name="globe" size={13} tone="current" />
+        打开
+      </button>
+    </div>
+  </div>
 </div>
 
 {#if update.availableVersion}
@@ -293,6 +350,16 @@
   }
   .pw-about-block {
     padding: 10px 16px;
+  }
+  .pw-about-repo {
+    color: var(--pw-ink);
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+  .pw-about-repo-actions {
+    display: flex;
+    gap: 8px;
+    flex-shrink: 0;
   }
   .pw-about-error-row {
     display: flex;

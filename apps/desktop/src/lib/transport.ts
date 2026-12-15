@@ -14,7 +14,7 @@ import {
   type Response
 } from "@1e9pw/ui-shared";
 import { MOCK_APP_VERSION, createMockUpdateDriver, parseMockUpdateScene } from "./mockUpdate";
-import type { UpdateInfo, UpdateProgress, UpdateStage } from "./update";
+import { REPO_URL, type UpdateInfo, type UpdateProgress, type UpdateStage } from "./update";
 
 export type { UpdateInfo, UpdateProgress, UpdateStage };
 
@@ -95,6 +95,8 @@ export interface DesktopBridge {
   mcpClients(): Promise<McpClientInfo[]>;
   mcpClientInstall(id: McpClientId): Promise<McpClientInstallResult>;
   appVersion(): Promise<string | null>;
+  /** 用系统浏览器打开项目 GitHub 仓库（地址固定，见 update.ts 的 REPO_URL） */
+  openRepo(): Promise<void>;
   updateCheck(): Promise<UpdateInfo>;
   updateInstall(
     expectedVersion: string,
@@ -152,6 +154,7 @@ export function createDesktopBridge(
       mcpClients: () => invokeTauri<McpClientInfo[]>("mcp_clients"),
       mcpClientInstall: (id) => invokeTauri<McpClientInstallResult>("mcp_client_install", { id }),
       appVersion: () => getAppVersion().catch(() => null),
+      openRepo: () => invokeTauri<void>("open_repo"),
       updateCheck: () => invokeTauri<UpdateInfo>("update_check"),
       async updateInstall(
         expectedVersion: string,
@@ -214,6 +217,9 @@ function createUnavailableBridge(): DesktopBridge {
     mcpClients: fail,
     mcpClientInstall: fail,
     appVersion: async () => null,
+    async openRepo(): Promise<void> {
+      window.open(REPO_URL, "_blank", "noopener,noreferrer");
+    },
     updateCheck: updateUnavailable,
     updateInstall: updateUnavailable
   };
@@ -489,6 +495,10 @@ function createMockBridge(
     },
     async appVersion(): Promise<string | null> {
       return MOCK_APP_VERSION;
+    },
+    async openRepo(): Promise<void> {
+      // 测试里只记录调用，不真的打开网页
+      requestLog.push({ key: "open_repo", req: {} });
     },
     async updateCheck(): Promise<UpdateInfo> {
       requestLog.push({ key: "update_check", req: {} });

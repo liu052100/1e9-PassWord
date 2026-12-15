@@ -1536,6 +1536,42 @@ test.describe("设置页分类导航、AI 接入与命令行", () => {
 });
 
 test.describe("自动更新界面与关于与更新页", () => {
+  test("关于页显示 GitHub 仓库：复制链接、打开走桌面命令（地址固定）", async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as unknown as { __pwClip: string }).__pwClip = "";
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async (t: string) => {
+            (window as unknown as { __pwClip: string }).__pwClip = t;
+          },
+          readText: async () => (window as unknown as { __pwClip: string }).__pwClip
+        }
+      });
+    });
+    await page.goto("/?update_delay=60000");
+    await page.getByTestId("nav-settings").click();
+    await page.getByTestId("settings-nav-about").click();
+
+    const row = page.getByTestId("about-repo-row");
+    await expect(row).toContainText("源代码");
+    await expect(row).toContainText("MIT 开源");
+    await expect(page.getByTestId("about-repo-url")).toHaveText("github.com/liu052100/1e9-PassWord");
+
+    await page.getByTestId("about-repo-copy-btn").click();
+    await expect(page.getByText("已复制仓库链接")).toBeVisible();
+    expect(await page.evaluate(() => (window as unknown as { __pwClip: string }).__pwClip)).toBe(
+      "https://github.com/liu052100/1e9-PassWord"
+    );
+
+    await page.getByTestId("about-repo-open-btn").click();
+    await expect
+      .poll(() => page.evaluate(() => window.__pwMockCtl.requests("open_repo").length))
+      .toBe(1);
+    // 打开命令不带任何参数：地址由程序写死，界面传不进去
+    expect(await page.evaluate(() => window.__pwMockCtl.requests("open_repo")[0].req)).toEqual({});
+  });
+
   test("关于与更新分类位于最后，键盘导航与 tabpanel 关联正常，默认检查已是最新", async ({ page }) => {
     await page.goto("/?update_delay=60000");
     await page.getByTestId("nav-settings").click();

@@ -13,15 +13,25 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::io::AsyncWriteExt;
 
 mod install;
+mod open;
 #[cfg(test)]
 mod tests;
 pub use install::install;
+pub use open::open_repo;
+
+macro_rules! repo {
+    () => {
+        "https://github.com/liu052100/1e9-PassWord"
+    };
+}
+
+/// 项目的 GitHub 仓库地址（关于页展示，更新地址也都在它下面）。
+pub const REPO_URL: &str = repo!();
 
 // 发版前由维护者填入（tauri signer generate 的 .pub 全文）。
 const UPDATE_PUBKEY: &str = "";
-const MANIFEST: &str =
-    "https://github.com/liu052100/1e9-PassWord/releases/latest/download/latest.json";
-const PREFIX: &str = "https://github.com/liu052100/1e9-PassWord/releases/download/";
+const MANIFEST: &str = concat!(repo!(), "/releases/latest/download/latest.json");
+const PREFIX: &str = concat!(repo!(), "/releases/download/");
 const MANIFEST_LIMIT: u64 = 64 * 1024;
 const PACKAGE_LIMIT: u64 = 200 * 1024 * 1024;
 const TEMP_PREFIX: &str = "pw-update-";

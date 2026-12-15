@@ -310,6 +310,12 @@ mod tauri_commands {
         assert!(UpdateGuard::acquire().is_ok());
     }
 
+    /// 用系统浏览器打开项目 GitHub 仓库（地址写死在 pw-update，界面不能传地址）。
+    #[tauri::command]
+    pub async fn open_repo() -> Result<(), String> {
+        pw_update::open_repo()
+    }
+
     #[tauri::command]
     pub async fn update_check() -> Result<pw_update::UpdateInfo, String> {
         let _guard = UpdateGuard::acquire()?;
@@ -543,6 +549,7 @@ mod tauri_commands {
                 mcp_client_install,
                 update_check,
                 update_install,
+                open_repo,
             ])
             .build(tauri::generate_context!())
             .expect("启动 1e9-PassWord 桌面程序失败")

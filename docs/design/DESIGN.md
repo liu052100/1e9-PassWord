@@ -249,6 +249,7 @@
 - **版本与自动检查卡片**（`.pw-settings-card`）：
   - 第一行：程序名、当前版本号徽标（`.pw-tabular`）、状态徽标（已是最新 `--ai` / 有新版本 `--primary` / 检查失败 `--danger` / 检查中 `--neutral`）、上次检查时间（存在 `localStorage` 的 `pw.update.lastCheckedAt`）和「检查更新」按钮。
   - 第二行：「自动检查更新」开关（存在 `localStorage` 的 `pw.update.autoCheck`，默认开启；开着时启动 10 秒后查一次，之后每 24 小时一次），说明只连 GitHub 查版本、不上传任何密码库数据，但 GitHub 会看到本机 IP 和当前版本号。
+  - 第三行：「源代码」（`MIT 开源` 徽标），显示仓库短地址 `github.com/liu052100/1e9-PassWord`（可选中复制），右侧「复制链接」「打开」两个描边小按钮；「打开」调桌面命令 `open_repo` 用系统浏览器打开，打不开时 Toast 提示可复制链接自己打开。
   - 检查失败或已是最新时在卡内以 `.pw-banner--danger`（含「重试」按钮）或 `.pw-banner--ai` 反馈结果。
 - **可用更新卡片**（查到新版时显示）：
   - 顶行展示新版本号、发布时间（`.pw-tabular`）和橙色「更新」主按钮。

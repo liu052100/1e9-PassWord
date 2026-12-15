@@ -1229,6 +1229,8 @@
             {hasUnsavedChanges}
             {askConfirm}
             {onToast}
+            openRepo={() => bridge.openRepo()}
+            copy={(t) => bridge.copyPlain(t)}
           />
         {/if}
       </div>
