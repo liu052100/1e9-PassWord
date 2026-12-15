@@ -32,6 +32,31 @@ export interface DesktopInfo {
   mock_mode: boolean;
 }
 
+export interface PwCliInfo {
+  path: string | null;
+  version: string | null;
+  on_path: boolean;
+}
+
+export type McpClientId = "claude_code" | "codex" | "cursor" | "vscode" | "windsurf";
+export type McpClientState = "not_configured" | "stdio" | "http" | "other" | "unreadable";
+
+export interface McpClientInfo {
+  id: McpClientId;
+  name: string;
+  config_path: string;
+  installed: boolean;
+  state: McpClientState;
+  writable: boolean;
+  note: string | null;
+}
+
+export interface McpClientInstallResult {
+  config_path: string;
+  backup_path: string | null;
+  method: "cli" | "file";
+}
+
 export type SecretCopySource =
   | { source: "field"; item_id: string; field_id: string; version?: number }
   | { source: "totp"; target: FieldTarget }
@@ -60,6 +85,9 @@ export interface DesktopBridge {
   pickOpenFile(title: string, extensions: string[]): Promise<string | null>;
   pickSaveFile(title: string, defaultName: string): Promise<string | null>;
   pickFolder(title: string): Promise<string | null>;
+  pwCliInfo(): Promise<PwCliInfo>;
+  mcpClients(): Promise<McpClientInfo[]>;
+  mcpClientInstall(id: McpClientId): Promise<McpClientInstallResult>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -106,7 +134,10 @@ export function createDesktopBridge(
         invokeTauri<string | null>("pick_open_file", { title, extensions }),
       pickSaveFile: (title, defaultName) =>
         invokeTauri<string | null>("pick_save_file", { title, defaultName }),
-      pickFolder: (title) => invokeTauri<string | null>("pick_folder", { title })
+      pickFolder: (title) => invokeTauri<string | null>("pick_folder", { title }),
+      pwCliInfo: () => invokeTauri<PwCliInfo>("pw_cli_info"),
+      mcpClients: () => invokeTauri<McpClientInfo[]>("mcp_clients"),
+      mcpClientInstall: (id) => invokeTauri<McpClientInstallResult>("mcp_client_install", { id })
     };
   }
 
@@ -133,7 +164,10 @@ function createUnavailableBridge(): DesktopBridge {
     copyPlain: fail,
     pickOpenFile: async () => null,
     pickSaveFile: async () => null,
-    pickFolder: async () => null
+    pickFolder: async () => null,
+    pwCliInfo: fail,
+    mcpClients: fail,
+    mcpClientInstall: fail
   };
 }
 
@@ -160,6 +194,54 @@ function createMockBridge(
   });
 
   let clearTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const mockMcpClients: McpClientInfo[] = [
+    {
+      id: "claude_code",
+      name: "Claude Code",
+      config_path: "~/.claude.json",
+      installed: true,
+      state: "not_configured",
+      writable: true,
+      note: "已检测到 claude 命令，可一键写入用户级配置"
+    },
+    {
+      id: "codex",
+      name: "Codex",
+      config_path: "~/.codex/config.toml",
+      installed: true,
+      state: "stdio",
+      writable: true,
+      note: "已配置为本地 stdio（pw mcp）"
+    },
+    {
+      id: "cursor",
+      name: "Cursor",
+      config_path: "~/.cursor/mcp.json",
+      installed: true,
+      state: "not_configured",
+      writable: true,
+      note: "尚未配置 pw，写入前会备份原文件"
+    },
+    {
+      id: "vscode",
+      name: "VS Code",
+      config_path: "~/.config/Code/User/mcp.json",
+      installed: true,
+      state: "unreadable",
+      writable: false,
+      note: "配置文件包含注释或非标准 JSON，无法自动改写，请手动复制配置"
+    },
+    {
+      id: "windsurf",
+      name: "Windsurf",
+      config_path: "~/.codeium/windsurf/mcp_config.json",
+      installed: false,
+      state: "not_configured",
+      writable: true,
+      note: "配置文件尚不存在，写入时将自动新建"
+    }
+  ];
 
   // 测试控制台（只在假 agent 构建里存在）：让某类请求挂起、乱序或失败，并记下发出的请求。
   // 请求分类：type；channel_config 再分 ":get" / ":set"。
@@ -313,6 +395,43 @@ function createMockBridge(
     },
     async pickFolder(): Promise<string | null> {
       return null;
+    },
+    async pwCliInfo(): Promise<PwCliInfo> {
+      if (simulateMissingPw) {
+        return { path: null, version: null, on_path: false };
+      }
+      return { path: "/usr/bin/pw", version: "pw 0.1.0-mock", on_path: true };
+    },
+    async mcpClients(): Promise<McpClientInfo[]> {
+      if (simulateMissingPw) {
+        return mockMcpClients.map((c) => ({
+          ...c,
+          writable: false,
+          note: "未找到 pw 可执行文件，无法一键写入"
+        }));
+      }
+      return mockMcpClients.map((c) => ({ ...c }));
+    },
+    async mcpClientInstall(id: McpClientId): Promise<McpClientInstallResult> {
+      if (simulateMissingPw) {
+        throw new Error("未找到 pw 可执行文件，无法一键写入");
+      }
+      const target = mockMcpClients.find((c) => c.id === id);
+      if (!target) {
+        throw new Error(`未知客户端：${id}`);
+      }
+      if (!target.writable) {
+        throw new Error(target.note || "该客户端配置文件无法自动写入，请手动复制配置");
+      }
+      const hadFile = target.installed && target.id !== "claude_code";
+      target.installed = true;
+      target.state = "stdio";
+      target.note = "已配置为本地 stdio（pw mcp）";
+      return {
+        config_path: target.config_path,
+        backup_path: hadFile ? `${target.config_path}.pw-backup-20261215080000` : null,
+        method: target.id === "claude_code" ? "cli" : "file"
+      };
     }
   };
 }

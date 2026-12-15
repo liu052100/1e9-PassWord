@@ -366,3 +366,112 @@ describe("按平台显示的文案（Linux 不出现 Windows 专属说法）", (
     expect(defaultBackupDirLabel("windows")).toContain("%USERPROFILE%");
   });
 });
+
+describe("接口说明第 68 条：mcp_http_config 与 StatusInfo.mcp_http", () => {
+  it("桌面渠道可查询、开关、改端口、轮换 Token；端口 7866 模拟被占用；锁定时不返回 Token", async () => {
+    const agent = createMockAgent({
+      initialized: true,
+      locked: false,
+      masterPassword: "Demo-Master-2026!",
+      clock: createManualClock("2026-12-15T08:00:00Z"),
+      rng: createDeterministicRng(68)
+    });
+
+    // 非 desktop 渠道拒绝
+    const denied = await agent.request({ type: "mcp_http_config" }, "mcp");
+    expect(denied.type).toBe("denied");
+    if (denied.type === "denied") expect(denied.reason).toBe("channel_not_allowed");
+
+    // 默认关闭、端口 7865、已解锁带 Token
+    const initial = await agent.request({ type: "mcp_http_config" }, "desktop");
+    expect(initial.type).toBe("mcp_http_settings");
+    if (initial.type !== "mcp_http_settings") throw new Error("expected mcp_http_settings");
+    expect(initial.enabled).toBe(false);
+    expect(initial.port).toBe(7865);
+    expect(initial.running).toBe(false);
+    expect(initial.allow_run).toBe(false);
+    expect(initial.url).toBe("http://127.0.0.1:7865/mcp");
+    expect(initial.token).toBeTruthy();
+    expect(initial.error ?? null).toBeNull();
+    const firstToken = initial.token!;
+
+    // 开启 HTTP 服务：running = true 且 status.mcp_http 同步（allow_run 仍默认 false）
+    const enabled = await agent.request({ type: "mcp_http_config", enabled: true }, "desktop");
+    expect(enabled.type === "mcp_http_settings" && enabled.running).toBe(true);
+    expect(enabled.type === "mcp_http_settings" && enabled.allow_run).toBe(false);
+    const st1 = await agent.request({ type: "status" }, "desktop");
+    expect(st1.type === "status" && st1.mcp_http).toEqual({
+      enabled: true,
+      running: true,
+      port: 7865,
+      allow_run: false
+    });
+
+    // 开启并关闭 HTTP 方式 allow_run，写审计日志且同步到 status.mcp_http
+    const allowOn = await agent.request({ type: "mcp_http_config", allow_run: true }, "desktop");
+    expect(allowOn.type === "mcp_http_settings" && allowOn.allow_run).toBe(true);
+    const stAllow = await agent.request({ type: "status" }, "desktop");
+    expect(stAllow.type === "status" && stAllow.mcp_http?.allow_run).toBe(true);
+    const allowOff = await agent.request({ type: "mcp_http_config", allow_run: false }, "desktop");
+    expect(allowOff.type === "mcp_http_settings" && allowOff.allow_run).toBe(false);
+
+    // 关闭 MCP 总开关时 HTTP 随之停止；重开后自动恢复
+    await agent.request({ type: "channel_config", mcp: false }, "desktop");
+    const stPaused = await agent.request({ type: "status" }, "desktop");
+    expect(stPaused.type === "status" && stPaused.mcp_http).toEqual({
+      enabled: true,
+      running: false,
+      port: 7865,
+      allow_run: false
+    });
+    await agent.request({ type: "channel_config", mcp: true }, "desktop");
+    const stResumed = await agent.request({ type: "status" }, "desktop");
+    expect(stResumed.type === "status" && stResumed.mcp_http).toEqual({
+      enabled: true,
+      running: true,
+      port: 7865,
+      allow_run: false
+    });
+
+    // 端口范围校验（1024–65535）
+    const badLow = await agent.request({ type: "mcp_http_config", port: 80 }, "desktop");
+    expect(badLow.type === "error" && badLow.code === "invalid_request").toBe(true);
+    const badHigh = await agent.request({ type: "mcp_http_config", port: 70000 }, "desktop");
+    expect(badHigh.type === "error" && badHigh.code === "invalid_request").toBe(true);
+
+    // 端口 7866 模拟被占用
+    const busy = await agent.request({ type: "mcp_http_config", port: 7866 }, "desktop");
+    expect(busy.type).toBe("mcp_http_settings");
+    if (busy.type === "mcp_http_settings") {
+      expect(busy.port).toBe(7866);
+      expect(busy.running).toBe(false);
+      expect(busy.url).toBe("http://127.0.0.1:7866/mcp");
+      expect(busy.error).toContain("7866");
+    }
+
+    // 换回 7865 并轮换 Token；日志不得出现任何 Token
+    const rotated = await agent.request({ type: "mcp_http_config", port: 7865, rotate_token: true }, "desktop");
+    expect(rotated.type).toBe("mcp_http_settings");
+    if (rotated.type !== "mcp_http_settings") throw new Error("expected mcp_http_settings");
+    expect(rotated.running).toBe(true);
+    expect(rotated.error ?? null).toBeNull();
+    expect(rotated.token).toBeTruthy();
+    expect(rotated.token).not.toBe(firstToken);
+    const secondToken = rotated.token!;
+
+    const logRes = await agent.request({ type: "log", limit: 20 }, "desktop");
+    const logJson = JSON.stringify(logRes);
+    expect(logJson).not.toContain(firstToken);
+    expect(logJson).not.toContain(secondToken);
+
+    // 锁定时 mcp_http_config 仍可调用，但 token 为空
+    await agent.request({ type: "lock" }, "desktop");
+    const whileLocked = await agent.request({ type: "mcp_http_config" }, "desktop");
+    expect(whileLocked.type).toBe("mcp_http_settings");
+    if (whileLocked.type === "mcp_http_settings") {
+      expect(whileLocked.token ?? null).toBeNull();
+      expect(whileLocked.enabled).toBe(true);
+      expect(whileLocked.port).toBe(7865);
+    }
+  });
+});

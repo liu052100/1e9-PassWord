@@ -243,7 +243,29 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
     status: "none"
   };
 
-    const channelSettings: ChannelSettings = { cli: true, mcp: true };
+  const channelSettings: ChannelSettings = { cli: true, mcp: true };
+
+  function generateHexToken(): string {
+    const HEX = "0123456789abcdef";
+    let out = "";
+    for (let i = 0; i < 64; i++) out += HEX[rng.below(16)];
+    return out;
+  }
+
+  let mcpHttpEnabled = false;
+  let mcpHttpPort = 7865;
+  let mcpHttpAllowRun = false;
+  let mcpHttpToken = generateHexToken();
+
+  function mcpHttpRuntime(): { running: boolean; error: string | null } {
+    if (!mcpHttpEnabled || !channelSettings.mcp) {
+      return { running: false, error: null };
+    }
+    if (mcpHttpPort === 7866) {
+      return { running: false, error: "端口 7866 已被其他程序占用，请更换端口后重试" };
+    }
+    return { running: true, error: null };
+  }
 
   let backupSettings: BackupSettings = {
     enabled: true,
@@ -829,9 +851,15 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
       last_sync_at: initialized && mode === "sync" ? lastSyncAt : null,
       sync_error: null,
       pending_changes: 0,
-            last_backup_at: initialized ? lastBackupAt : null,
+      last_backup_at: initialized ? lastBackupAt : null,
       backup_error: null,
-      channels: { ...channelSettings }
+      channels: { ...channelSettings },
+      mcp_http: {
+        enabled: mcpHttpEnabled,
+        running: mcpHttpRuntime().running,
+        port: mcpHttpPort,
+        allow_run: mcpHttpAllowRun
+      }
     };
   }
 
@@ -1823,13 +1851,55 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
           };
         }
 
-                case "channel_config": {
+        case "channel_config": {
           if (channel !== "desktop") {
             return { type: "denied", reason: "channel_not_allowed", message: "本机接入开关只能在桌面程序里改" };
           }
           if (req.cli !== undefined) channelSettings.cli = req.cli;
           if (req.mcp !== undefined) channelSettings.mcp = req.mcp;
           return { type: "channel_settings", ...channelSettings };
+        }
+
+        case "mcp_http_config": {
+          if (channel !== "desktop") {
+            return { type: "denied", reason: "channel_not_allowed", message: "MCP HTTP 服务设置只能在桌面程序里改" };
+          }
+          if (req.port !== undefined) {
+            if (!Number.isInteger(req.port) || req.port < 1024 || req.port > 65535) {
+              return { type: "error", code: "invalid_request", message: "端口必须是 1024–65535 之间的整数" };
+            }
+          }
+          const changes: string[] = [];
+          if (req.enabled !== undefined && req.enabled !== mcpHttpEnabled) {
+            mcpHttpEnabled = req.enabled;
+            changes.push(mcpHttpEnabled ? "开启 HTTP 服务" : "关闭 HTTP 服务");
+          }
+          if (req.port !== undefined && req.port !== mcpHttpPort) {
+            mcpHttpPort = req.port;
+            changes.push(`端口改为 ${mcpHttpPort}`);
+          }
+          if (req.allow_run !== undefined && req.allow_run !== mcpHttpAllowRun) {
+            mcpHttpAllowRun = req.allow_run;
+            changes.push(mcpHttpAllowRun ? "允许 HTTP 方式调用 run" : "禁止 HTTP 方式调用 run");
+          }
+          if (req.rotate_token) {
+            mcpHttpToken = generateHexToken();
+            changes.push("轮换 Bearer Token");
+          }
+          if (changes.length > 0) {
+            recordLog(channel, "admin", "allowed", { detail: `更新 MCP HTTP 配置：${changes.join("，")}` });
+          }
+          const rt = mcpHttpRuntime();
+          return {
+            type: "mcp_http_settings",
+            enabled: mcpHttpEnabled,
+            port: mcpHttpPort,
+            running: rt.running,
+            allow_run: mcpHttpAllowRun,
+            url: `http://127.0.0.1:${mcpHttpPort}/mcp`,
+            token: locked ? null : mcpHttpToken,
+            error: rt.error
+          };
         }
 
         case "backup_config": {
