@@ -34,9 +34,11 @@ pw-proto.workspace = true
 # 只用 `pw_agent::ipc` 的对端身份核验（与命令行、浏览器桥同一实现）
 pw-agent.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
 sha2.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
+toml_edit = "0.25"
 zeroize.workspace = true
 arboard = "3.4"
 tauri = { version = "2", features = [], optional = true }
@@ -52,5 +54,4 @@ gdkx11 = { version = "0.19", optional = true }
 
 [dev-dependencies]
 pw-proto = { workspace = true, features = ["tokio"] }
-tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "time"] }
