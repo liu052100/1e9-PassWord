@@ -217,6 +217,7 @@ mod tests {
     fn sample_messages() -> Vec<ClientMessage> {
         vec![
             ClientMessage {
+                mcp_http_client: None,
                 id: 1,
                 request: Request::Hello(Hello {
                     channel: Channel::Cli,
@@ -225,12 +226,14 @@ mod tests {
                 }),
             },
             ClientMessage {
+                mcp_http_client: None,
                 id: 2,
                 request: Request::Unlock(UnlockRequest {
                     password: "假的主密码".into(),
                 }),
             },
             ClientMessage {
+                mcp_http_client: None,
                 id: 3,
                 request: Request::Reveal(RevealRequest {
                     item_id: Uuid::from_u128(5),
@@ -240,6 +243,7 @@ mod tests {
                 }),
             },
             ClientMessage {
+                mcp_http_client: None,
                 id: 4,
                 request: Request::ResolveRefs(ResolveRefsRequest {
                     refs: vec!["pw://个人/OpenAI/密钥".into()],
@@ -247,6 +251,7 @@ mod tests {
                 }),
             },
             ClientMessage {
+                mcp_http_client: None,
                 id: 5,
                 request: Request::BackupConfig(BackupConfigRequest {
                     enabled: None,
@@ -358,8 +363,8 @@ mod tests {
         #[test]
         fn prop_roundtrip(id in any::<u64>(), pw in ".{0,64}", refs in proptest::collection::vec(".{0,40}", 0..5)) {
             for m in [
-                ClientMessage { id, request: Request::Unlock(UnlockRequest { password: pw.clone().into() }) },
-                ClientMessage { id, request: Request::ResolveRefs(ResolveRefsRequest { refs: refs.clone(), purpose: RevealPurpose::Inject }) },
+                ClientMessage { mcp_http_client: None, id, request: Request::Unlock(UnlockRequest { password: pw.clone().into() }) },
+                ClientMessage { mcp_http_client: None, id, request: Request::ResolveRefs(ResolveRefsRequest { refs: refs.clone(), purpose: RevealPurpose::Inject }) },
             ] {
                 let f = encode_frame(&m).unwrap();
                 let (back, used): (ClientMessage, usize) = decode_frame(&f).unwrap().unwrap();

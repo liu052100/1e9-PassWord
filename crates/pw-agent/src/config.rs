@@ -67,6 +67,8 @@ fn load_config(paths: &Paths) -> FileConfig {
 pub struct AgentConfig {
     /// 优先启动的桌面程序绝对路径。
     pub desktop_path: Option<PathBuf>,
+    /// 测试可指定托管程序，默认取 agent 同目录的 pw。
+    pub mcp_http_exe: Option<PathBuf>,
     /// 数据目录
     pub paths: Paths,
     /// 本机通道地址（Windows 管道名 / Linux socket 路径）
@@ -139,6 +141,7 @@ impl AgentConfig {
         let config = load_config(&paths);
         Self {
             desktop_path: config.desktop_path,
+            mcp_http_exe: None,
             paths,
             channel_address,
             clock: Arc::new(SystemClock),

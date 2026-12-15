@@ -65,9 +65,29 @@ pub struct Caller {
     pub exe_path: Option<String>,
     /// 连接建立时的进程启动时间（防同程序进程号重用）
     pub(crate) started_at: Option<u64>,
+    pub(crate) source: Option<String>,
 }
 
 impl Caller {
+    pub(crate) fn with_http_client(mut self, name: Option<String>) -> Self {
+        if self.channel == Channel::Mcp {
+            self.source = name.map(|s| {
+                let clean: String = s
+                    .chars()
+                    .filter(|c| !crate::confirm::unsafe_char(*c))
+                    .take(64)
+                    .collect();
+                let name = if clean.trim().is_empty() {
+                    "未知客户端"
+                } else {
+                    clean.trim()
+                };
+                format!("MCP · HTTP · {name}")
+            });
+        }
+        self
+    }
+
     /// 测试和内部调用用：只有渠道。
     pub fn channel(channel: Channel) -> Self {
         Self {
@@ -75,6 +95,7 @@ impl Caller {
             pid: None,
             exe_path: None,
             started_at: None,
+            source: None,
         }
     }
 }
@@ -101,6 +122,7 @@ pub(crate) struct Runtime {
 /// 后台代理。
 pub struct Agent {
     pub(crate) cfg: AgentConfig,
+    pub(crate) http: crate::mcp_http::Service,
     pub(crate) store: Mutex<Store>,
     pub(crate) log: Mutex<AccessLog>,
     pub(crate) state: Mutex<Option<Unlocked>>,
@@ -255,6 +277,7 @@ impl Agent {
         let rng = AgentRng::from_source(cfg.rng);
         let channels = load_channel_settings(&store)?;
         Ok(Arc::new(Self {
+            http: crate::mcp_http::Service::load(&store)?,
             cfg,
             store: Mutex::new(store),
             log: Mutex::new(log),
@@ -353,7 +376,11 @@ impl Agent {
             item_title,
             field_ids,
             outcome,
-            detail,
+            detail: match (&caller.source, detail) {
+                (Some(source), Some(d)) => Some(format!("{source} · {d}")),
+                (Some(source), None) => Some(source.clone()),
+                (None, detail) => detail,
+            },
         };
         if let Err(err) = lock(&self.log).append(&e) {
             tracing::warn!("写访问日志失败：{err}");
@@ -384,6 +411,7 @@ impl Agent {
             _ => crate::sys::CallerContext::default(),
         };
         let req = ConfirmRequest {
+            source: caller.source.clone(),
             action,
             channel: caller.channel,
             pid: caller.pid,
@@ -564,8 +592,15 @@ impl Agent {
             Request::BackupList => self.backup_list().map(Response::Backups),
             Request::BackupConfig(r) => self.backup_config(&r).map(Response::BackupSettings),
             Request::ChannelConfig(r) => self
-                .channel_config(caller, r)
+                .http
+                .channels(self, caller, r)
+                .await
                 .map(Response::ChannelSettings),
+            Request::McpHttpConfig(r) => self
+                .http
+                .configure(self, caller, r)
+                .await
+                .map(Response::McpHttpSettings),
             Request::BackupRestore(r) => {
                 self.backup_restore(caller, r).await.map(Response::Restored)
             }
@@ -629,6 +664,7 @@ impl Agent {
             last_backup_at: store.meta_time(meta::LAST_BACKUP)?,
             backup_error: rt.backup_error.clone(),
             ssh_agent: rt.ssh.clone(),
+            mcp_http: Some(self.http.status()),
             channels,
         })
     }

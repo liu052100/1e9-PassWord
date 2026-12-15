@@ -216,6 +216,7 @@ fn exchange_once(conn: &mut ActiveConn, request: &Request) -> Result<Response, E
     let req_id = conn.next_id;
     conn.next_id = conn.next_id.saturating_add(1);
     let msg = ClientMessage {
+        mcp_http_client: None,
         id: req_id,
         request: request.clone(),
     };
@@ -254,6 +255,7 @@ fn map_read_err(err: FrameError) -> TransportError {
 fn connect_and_hello(endpoint: &str) -> Result<ActiveConn, TransportError> {
     let mut stream = open_platform_stream(endpoint)?;
     let hello_msg = ClientMessage {
+        mcp_http_client: None,
         id: 1,
         request: Request::Hello(Hello {
             channel: Channel::Desktop,
@@ -534,6 +536,7 @@ mod tests {
                         backup_error: None,
                         ssh_agent: None,
                         channels: Default::default(),
+                        mcp_http: None,
                     }),
                 },
             )
@@ -618,6 +621,7 @@ mod tests {
                         backup_error: None,
                         ssh_agent: None,
                         channels: Default::default(),
+                        mcp_http: None,
                     }),
                 },
             )

@@ -36,6 +36,9 @@ pub const LINUX_SOCKET_RELATIVE: &str = "1e9pw/agent.sock";
 pub struct ClientMessage {
     /// 请求编号（客户端自己递增）
     pub id: u64,
+    /// HTTP 会话自报的客户端名，仅作来源提示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_http_client: Option<String>,
     /// 请求
     pub request: Request,
 }
@@ -175,6 +178,8 @@ pub enum Request {
     SaveAttachment(SaveAttachmentRequest),
     /// 查看 / 修改本机接入开关（命令行、MCP；字段全空 = 只查看；只有桌面程序能改）→ [`Response::ChannelSettings`]
     ChannelConfig(ChannelConfigRequest),
+    /// 查看或修改本机 MCP HTTP 服务（仅桌面程序）。
+    McpHttpConfig(McpHttpConfigRequest),
 }
 
 impl Request {
@@ -226,6 +231,7 @@ impl Request {
             Request::AddAttachment(_) => "add_attachment",
             Request::SaveAttachment(_) => "save_attachment",
             Request::ChannelConfig(_) => "channel_config",
+            Request::McpHttpConfig(_) => "mcp_http_config",
         }
     }
 
@@ -243,6 +249,7 @@ impl Request {
                 | Request::Init(_)
                 | Request::Join(_)
                 | Request::JoinStatus
+                | Request::McpHttpConfig(_)
                 | Request::BackupList
                 | Request::BackupRestore(_)
                 | Request::Log(_)
@@ -732,6 +739,8 @@ pub enum Response {
     BackupSettings(BackupSettings),
     /// 本机接入开关
     ChannelSettings(ChannelSettings),
+    /// 本机 MCP HTTP 服务设置。
+    McpHttpSettings(McpHttpSettings),
     /// 恢复完成
     Restored(RestoreReport),
     /// 初始化完成
@@ -806,6 +815,51 @@ pub struct StatusInfo {
     /// 本机接入开关（旧版 agent 没有这一项 = 都开着）
     #[serde(default)]
     pub channels: ChannelSettings,
+    /// 旧版 agent 不报告 HTTP 状态。
+    #[serde(default)]
+    pub mcp_http: Option<McpHttpStatus>,
+}
+
+/// 本机 MCP HTTP 默认端口。
+pub const MCP_HTTP_PORT: u16 = 7865;
+
+/// 字段全空时仅查询。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpHttpConfigRequest {
+    /// HTTP 开关。
+    pub enabled: Option<bool>,
+    /// 本机端口（1024–65535）。
+    pub port: Option<u16>,
+    /// 立即作废旧令牌。
+    pub rotate_token: Option<bool>,
+}
+
+/// 不含凭据的状态摘要。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpHttpStatus {
+    /// HTTP 开关。
+    pub enabled: bool,
+    /// 已成功监听。
+    pub running: bool,
+    /// 本机端口。
+    pub port: u16,
+}
+
+/// 仅供桌面设置页使用。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpHttpSettings {
+    /// HTTP 开关。
+    pub enabled: bool,
+    /// 本机端口。
+    pub port: u16,
+    /// 已成功监听。
+    pub running: bool,
+    /// 本机接入地址。
+    pub url: String,
+    /// 锁定时不返回。
+    pub token: Option<SecretString>,
+    /// 最近一次失败原因。
+    pub error: Option<String>,
 }
 
 /// 本机接入开关（每台设备各自设置，不同步）。关掉的渠道只能查状态、锁定、唤起桌面。
@@ -1560,6 +1614,7 @@ mod tests {
     #[test]
     fn request_json_shapes() {
         let m = ClientMessage {
+            mcp_http_client: None,
             id: 7,
             request: Request::Hello(Hello {
                 channel: Channel::Mcp,
@@ -1638,6 +1693,33 @@ mod tests {
     }
 
     #[test]
+    fn mcp_http_wire_format() {
+        let req: Request = serde_json::from_value(json!({"type":"mcp_http_config"})).unwrap();
+        assert_eq!(req, Request::McpHttpConfig(Default::default()));
+        assert!(req.works_while_locked());
+        assert_eq!(serde_json::to_value(&req).unwrap()["type"], req.name());
+        let wire = json!({"type":"mcp_http_config","enabled":true,"port":1024,"rotate_token":true});
+        let command: Request = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(command).unwrap(), wire);
+        assert!(
+            serde_json::from_value::<Request>(json!({"type":"mcp_http_config","port":65536}))
+                .is_err()
+        );
+        let reply = Response::McpHttpSettings(McpHttpSettings {
+            enabled: true,
+            running: false,
+            port: 7865,
+            url: "http://127.0.0.1:7865/mcp".into(),
+            token: Some("test-http-secret".into()),
+            error: None,
+        });
+        assert!(!format!("{reply:?}").contains("test-http-secret"));
+        let v = serde_json::to_value(&reply).unwrap();
+        assert_eq!(v["type"], "mcp_http_settings");
+        assert_eq!(serde_json::from_value::<Response>(v).unwrap(), reply);
+    }
+
+    #[test]
     fn status_has_mode_and_times() {
         let s = StatusInfo {
             agent_version: "0.1.0".into(),
@@ -1655,8 +1737,17 @@ mod tests {
             backup_error: None,
             ssh_agent: None,
             channels: Default::default(),
+            mcp_http: Some(McpHttpStatus {
+                enabled: true,
+                port: 7865,
+                running: true,
+            }),
         };
         let v = serde_json::to_value(Response::Status(s.clone())).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Response>(v.clone()).unwrap(),
+            Response::Status(s)
+        );
         assert_eq!(v["type"], "status");
         assert_eq!(v["mode"], "local");
         assert_eq!(v["last_backup_at"], "2026-12-14T08:00:00Z");
@@ -1667,6 +1758,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(min.mode, None);
+        assert_eq!(min.mcp_http, None);
     }
 
     #[test]

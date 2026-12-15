@@ -10,6 +10,7 @@
 mod backup;
 mod import;
 mod local;
+mod mcp_http;
 mod perms;
 mod pipe;
 mod ssh;

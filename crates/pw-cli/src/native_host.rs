@@ -118,6 +118,7 @@ where
     let (mut ard, mut awr) = tokio::io::split(agent);
     // 握手
     let hello = ClientMessage {
+        mcp_http_client: None,
         id: 0,
         request: Request::Hello(Hello {
             channel: Channel::Browser,

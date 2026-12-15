@@ -24,9 +24,11 @@ pub fn check_channel(channel: Channel, req: &Request) -> AgentResult<()> {
         Channel::Browser if matches!(req, Request::Import1pux(_)) => {
             Err(AgentError::channel_not_allowed("导入仅限命令行和桌面"))
         }
-        Channel::Cli if matches!(req, Request::ChannelConfig(_)) => Err(
-            AgentError::channel_not_allowed("本机接入开关只能在桌面程序里改"),
-        ),
+        Channel::Cli if matches!(req, Request::ChannelConfig(_) | Request::McpHttpConfig(_)) => {
+            Err(AgentError::channel_not_allowed(
+                "本机接入开关只能在桌面程序里改",
+            ))
+        }
         Channel::Browser => check_browser(req),
         Channel::Cli | Channel::Desktop => Ok(()),
         Channel::Ssh => Err(AgentError::channel_not_allowed(

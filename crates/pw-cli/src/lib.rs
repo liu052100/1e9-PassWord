@@ -134,7 +134,11 @@ pub fn main_entry() -> i32 {
             })
             .map_err(CliError::from),
         cli::Command::Agent { detach: false, .. } => agent_cmd::run_foreground().map(|_| 0),
-        cli::Command::Mcp => runtime().block_on(mcp::run()).map(|_| 0),
+        cli::Command::Mcp { http, port } => runtime()
+            .block_on(mcp::run(
+                http.then_some(port.unwrap_or(pw_proto::local::MCP_HTTP_PORT)),
+            ))
+            .map(|_| 0),
         cli::Command::NativeHost { args } if !valid_browser_args(&args) => {
             eprintln!("pw native-host：浏览器启动参数格式错误");
             return error::EXIT_USAGE;

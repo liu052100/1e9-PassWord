@@ -192,6 +192,7 @@ async fn handshake_conn(
 ) -> Result<(Conn, HelloReply), ClientError> {
     let (mut rd, mut wr) = tokio::io::split(stream);
     let hello = ClientMessage {
+        mcp_http_client: None,
         id: 0,
         request: Request::Hello(Hello {
             channel,
@@ -367,7 +368,11 @@ impl AgentClient {
             // 读任务已退出：请求没发出去
             None => return Err(SendError::NotSent(ClientError::Closed)),
         }
-        let msg = ClientMessage { id, request };
+        let msg = ClientMessage {
+            mcp_http_client: crate::mcp::HTTP_CLIENT.try_with(Clone::clone).ok(),
+            id,
+            request,
+        };
         {
             let mut w = conn.writer.lock().await;
             if let Err(e) = write_frame_async(&mut *w, &msg).await {

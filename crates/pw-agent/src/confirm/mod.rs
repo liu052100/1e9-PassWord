@@ -31,6 +31,8 @@ pub use self::linux::LinuxConfirmer;
 /// 一次确认请求（只有给人看的说明，不含任何值）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmRequest {
+    /// MCP HTTP 自报来源，仅作提示。
+    pub source: Option<String>,
     /// 要做什么，如“读取「GitHub」的 密码”
     pub action: String,
     /// 渠道
@@ -56,7 +58,9 @@ impl ConfirmRequest {
         format!(
             "1e9-PassWord：{} 通过 {} 请求{}。{}。{}。是否允许？",
             self.who(),
-            channel_name(self.channel),
+            self.source
+                .as_deref()
+                .unwrap_or_else(|| channel_name(self.channel)),
             truncate_end(&sanitize(&self.action), MAX_ACTION_CHARS),
             self.chain(),
             self.terminal_text()
@@ -144,7 +148,7 @@ fn truncate_middle(s: &str, max: usize) -> String {
 }
 
 /// 控制字符、行/段分隔符、隐式方向与零宽格式字符换成空格，防止伪造多行或颠倒说明。
-fn unsafe_char(c: char) -> bool {
+pub(crate) fn unsafe_char(c: char) -> bool {
     c.is_control()
         || (c.is_whitespace() && c != ' ')
         || matches!(
@@ -212,6 +216,7 @@ mod tests {
     #[test]
     fn prompt_mentions_caller_and_action() {
         let r = ConfirmRequest {
+            source: None,
             action: "读取「GitHub」的 密码".into(),
             channel: Channel::Mcp,
             pid: Some(42),
@@ -243,6 +248,7 @@ mod tests {
         // Unicode 行/段分隔符、隐式方向符与超长路径不能换行或把真正的动作/发起链挤出窗口
         let long_dir = "a".repeat(2000);
         let long = ConfirmRequest {
+            source: None,
             action: format!("读取「{}」", "标".repeat(500)),
             channel: Channel::Cli,
             pid: Some(7),

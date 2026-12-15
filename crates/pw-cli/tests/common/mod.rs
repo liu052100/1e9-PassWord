@@ -52,6 +52,7 @@ pub struct State {
     pub initialized: bool,
     /// 本机接入开关（测试 `pw mcp` 被关掉时退出）
     pub channels: ChannelSettings,
+    pub http_clients: Vec<String>,
     pub disable_notice: Arc<tokio::sync::Notify>,
     /// 收到的请求（渠道，请求）
     pub log: Vec<(Channel, Request)>,
@@ -144,6 +145,7 @@ impl State {
             locked: false,
             initialized: true,
             channels: ChannelSettings::default(),
+            http_clients: vec![],
             disable_notice: Arc::default(),
             log: Vec::new(),
             join_polls: 0,
@@ -214,6 +216,7 @@ impl State {
                 error: None,
             }),
             channels: self.channels,
+            mcp_http: None,
         }
     }
 
@@ -272,6 +275,7 @@ impl State {
                 Response::Error(LocalError::new(LocalErrorCode::Protocol, "重复 hello"))
             }
             Request::Status => Response::Status(self.status()),
+            Request::McpHttpConfig(_) => panic!("仅限桌面程序"),
             Request::ChannelConfig(c) => {
                 if let Some(v) = c.cli {
                     self.channels.cli = v;
@@ -814,6 +818,9 @@ where
                 _ => break,
             }
         };
+        if let Some(client) = msg.mcp_http_client {
+            state.lock().unwrap().http_clients.push(client);
+        }
         let resp = state.lock().unwrap().handle(ch, msg.request);
         let out = AgentMessage {
             id: msg.id,

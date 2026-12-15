@@ -1,4 +1,4 @@
-//! `pw mcp`：MCP 服务（stdio），渠道 `mcp`。
+//! `pw mcp`：MCP 服务（stdio 或本机 HTTP），渠道 `mcp`。
 //!
 //! 工具：`list`、`search`、`get_ref`、`run`、`create`、`update`、`get`、`totp`。**没有删除。**
 //! `list` / `search` / `get_ref` 只返回元数据和引用，不返回任何字段值；`get` / `totp` 只对打开了“AI 可读”的条目
@@ -29,13 +29,19 @@ pub const MAX_RUN_TIMEOUT: u64 = 1800;
 /// `run` 两路输出合计最多返回的 UTF-8 字节数。
 pub const MAX_RUN_OUTPUT: usize = 64 * 1024;
 
+mod http;
+
+tokio::task_local! {
+    pub(crate) static HTTP_CLIENT: String;
+}
+
 /// MCP 服务。
 #[derive(Clone)]
 pub struct PwMcp {
     client: Arc<AgentClient>,
     stop_runs: CancellationToken,
     runs: TaskTracker,
-    #[allow(dead_code)]
+    http: bool,
     tool_router: ToolRouter<Self>,
 }
 
@@ -258,6 +264,7 @@ impl PwMcp {
             client: Arc::new(client),
             stop_runs: CancellationToken::new(),
             runs: TaskTracker::new(),
+            http: false,
             tool_router: Self::tool_router(),
         }
     }
@@ -663,6 +670,33 @@ impl PwMcp {
 
 #[tool_handler]
 impl ServerHandler for PwMcp {
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        let name = self.http.then(|| {
+            context
+                .peer
+                .peer_info()
+                .map(|info| {
+                    info.client_info
+                        .name
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(64)
+                        .collect::<String>()
+                })
+                .unwrap_or_default()
+        });
+        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        let result = self.tool_router.call(call);
+        match name {
+            Some(name) => HTTP_CLIENT.scope(name, result).await,
+            None => result.await,
+        }
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
             "1e9-PassWord 密码库（本机）。默认不向 AI 返回任何密钥值：用 list / search 找条目，用 get_ref 拿 pw:// 引用，\
@@ -675,12 +709,12 @@ impl ServerHandler for PwMcp {
     }
 }
 
-/// 运行 MCP 服务（stdio）。
+/// 运行 MCP 服务（stdio 或本机 HTTP）。
 ///
 /// MCP 在桌面程序里被关掉时：启动时直接退出；运行中收到 agent 的通知（或请求被以“已关闭”拒绝）立即退出，
 /// 释放内存。另外每 60 秒查一次状态：agent 会断开空闲 120 秒的连接，断开后收不到通知，靠这次查询补上。
 /// 退出用 `process::exit`：rmcp 的 stdio 读是阻塞读，父进程一直不关 stdin 时运行时没法正常收尾。
-pub async fn run() -> CliResult<()> {
+pub async fn run(port: Option<u16>) -> CliResult<()> {
     let client = connect_or_spawn(Channel::Mcp).await?;
     let initial = client.request(Request::Status).await;
     // 通知可能先于首个 status 回复到达，随后 agent 会直接断开。
@@ -697,6 +731,9 @@ pub async fn run() -> CliResult<()> {
     let stop_runs = server.stop_runs.clone();
     let runs = server.runs.clone();
     let serve = async {
+        if let Some(port) = port {
+            return http::serve(server, port, accept.clone()).await;
+        }
         let service = server
             .serve_with_ct(rmcp::transport::stdio(), accept.clone())
             .await

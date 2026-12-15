@@ -22,6 +22,7 @@ pub mod confirm;
 mod desktop;
 pub mod error;
 pub mod ipc;
+mod mcp_http;
 pub mod memlock;
 pub mod paths;
 pub mod policy;
@@ -59,11 +60,15 @@ pub async fn run_agent(config: AgentConfig) -> AgentResult<()> {
     tracing::info!("pw agent 已启动，本机通道 {}", config.channel_address);
     let bg = agent.clone().spawn_background();
     let ssh = ssh::start(agent.clone(), &config.ssh);
+    let start = agent.clone();
+    let http = tokio::spawn(async move { start.http.start(&start).await });
     let serve = ipc::serve(listener, agent.clone());
     let result = tokio::select! {
         r = serve => r,
         _ = shutdown_signal() => { tracing::info!("收到退出信号"); Ok(()) }
     };
+    http.abort();
+    agent.http.stop().await;
     bg.abort();
     if let Some(h) = ssh {
         h.abort();

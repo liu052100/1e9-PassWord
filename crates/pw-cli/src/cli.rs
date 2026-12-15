@@ -280,8 +280,15 @@ pub enum Command {
         #[arg(long)]
         detach: bool,
     },
-    /// MCP 服务（stdio）
-    Mcp,
+    /// MCP 服务（默认 stdio）
+    Mcp {
+        /// 仅由本机 agent 托管，令牌经标准输入传入
+        #[arg(long)]
+        http: bool,
+        /// 本机监听端口
+        #[arg(long, requires = "http", value_parser = clap::value_parser!(u16).range(1024..))]
+        port: Option<u16>,
+    },
     /// 浏览器原生消息桥（由 Chrome / Edge 启动）
     NativeHost {
         /// Chrome 传进来的参数（扩展来源、窗口句柄）

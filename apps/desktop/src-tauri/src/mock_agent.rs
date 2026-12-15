@@ -76,6 +76,8 @@ pub struct MockAgentCore {
     backup_settings: BackupSettings,
     backups: Vec<BackupInfo>,
     channels: pw_proto::local::ChannelSettings,
+    http: pw_proto::local::McpHttpStatus,
+    http_token: Option<SecretString>,
     groups: Vec<StoredGroup>,
     templates: Vec<Template>,
     items: Vec<StoredMockItem>,
@@ -364,6 +366,12 @@ impl MockAgentCore {
             backup_settings,
             backups,
             channels: Default::default(),
+            http: pw_proto::local::McpHttpStatus {
+                enabled: false,
+                port: pw_proto::local::MCP_HTTP_PORT,
+                running: false,
+            },
+            http_token: None,
             groups,
             templates: builtin_templates(),
             items,
@@ -476,6 +484,7 @@ impl MockAgentCore {
                 error: None,
             }),
             channels: self.channels,
+            mcp_http: Some(self.http),
         })
     }
 
@@ -622,7 +631,12 @@ impl MockAgentCore {
             _ => {}
         }
 
-        if !self.initialized && !matches!(req, Request::BackupList | Request::BackupRestore(_)) {
+        if !self.initialized
+            && !matches!(
+                req,
+                Request::BackupList | Request::BackupRestore(_) | Request::McpHttpConfig(_)
+            )
+        {
             return Response::Error(LocalError::new(
                 LocalErrorCode::NotInitialized,
                 "密码库尚未初始化",
@@ -1403,12 +1417,41 @@ impl MockAgentCore {
                 }
                 Response::BackupSettings(self.backup_settings.clone())
             }
+            Request::McpHttpConfig(cfg) => {
+                if cfg.port.is_some_and(|port| port < 1024) {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::InvalidRequest,
+                        "端口必须在 1024–65535 之间",
+                    ));
+                }
+                self.http.enabled = cfg.enabled.unwrap_or(self.http.enabled);
+                self.http.port = cfg.port.unwrap_or(self.http.port);
+                self.http.running = self.http.enabled && self.channels.mcp;
+                if self.http_token.is_none() || cfg.rotate_token == Some(true) {
+                    let mut bytes = [0; 32];
+                    rng.fill_bytes(&mut bytes);
+                    self.http_token = Some(pw_core::encoding::encode_b64(&bytes).into());
+                }
+                Response::McpHttpSettings(pw_proto::local::McpHttpSettings {
+                    enabled: self.http.enabled,
+                    port: self.http.port,
+                    running: self.http.running,
+                    url: format!("http://127.0.0.1:{}/mcp", self.http.port),
+                    token: if self.locked {
+                        None
+                    } else {
+                        self.http_token.clone()
+                    },
+                    error: None,
+                })
+            }
             Request::ChannelConfig(cfg) => {
                 if let Some(v) = cfg.cli {
                     self.channels.cli = v;
                 }
                 if let Some(v) = cfg.mcp {
                     self.channels.mcp = v;
+                    self.http.running = self.http.enabled && v;
                 }
                 Response::ChannelSettings(self.channels)
             }
@@ -1492,6 +1535,39 @@ mod tests {
         GetItemRequest, InitRequest, ListRequest, RestoreItemRequest, RevealPurpose, RevealRequest,
         UnlockRequest, UpdateItemRequest,
     };
+
+    #[test]
+    fn mock_mcp_http_follows_lock_and_channel() {
+        let clock = ManualClock::from_unix(2_000_000_000);
+        let mut rng = DeterministicRng::from_seed_u64(8);
+        let mut core = MockAgentCore::new_seeded(true, false, &clock);
+        let mut call = |req| core.handle(req, &clock, &mut rng);
+        let Response::McpHttpSettings(s) = call(Request::McpHttpConfig(
+            pw_proto::local::McpHttpConfigRequest {
+                enabled: Some(true),
+                port: Some(8100),
+                rotate_token: None,
+            },
+        )) else {
+            panic!()
+        };
+        assert!(s.running && s.token.is_some());
+        call(Request::ChannelConfig(
+            pw_proto::local::ChannelConfigRequest {
+                cli: None,
+                mcp: Some(false),
+            },
+        ));
+        call(Request::Lock);
+        let Response::McpHttpSettings(s) = call(Request::McpHttpConfig(Default::default())) else {
+            panic!()
+        };
+        assert!(s.enabled && !s.running && s.token.is_none());
+        let Response::Status(st) = call(Request::Status) else {
+            panic!()
+        };
+        assert_eq!(st.mcp_http.unwrap().port, 8100);
+    }
 
     #[test]
     fn mock_agent_end_to_end_wizard_unlock_edit_and_rollback_with_injected_clock_and_rng() {

@@ -138,12 +138,14 @@ async fn end_to_end_over_real_channel() {
     // 进程号重用防护：路径与启动时间都未知（None == None），或同程序路径但启动时间已变（同为 pw 被新进程重用 PID），都不显示新进程的发起链
     for reused in [
         Caller {
+            source: None,
             channel: Channel::Cli,
             pid: Some(std::process::id()),
             exe_path: None,
             started_at: None,
         },
         Caller {
+            source: None,
             channel: Channel::Cli,
             pid: Some(std::process::id()),
             exe_path: crate::sys::process_exe_path(std::process::id()),
@@ -456,6 +458,7 @@ async fn pending_reveals_are_not_delivered_after_channel_is_closed() {
     write_frame_async(
         &mut wr,
         &ClientMessage {
+            mcp_http_client: None,
             id: 1,
             request: Request::Hello(Hello {
                 channel: Channel::Mcp,
@@ -471,6 +474,7 @@ async fn pending_reveals_are_not_delivered_after_channel_is_closed() {
         write_frame_async(
             &mut wr,
             &ClientMessage {
+                mcp_http_client: None,
                 id: 10 + n,
                 request: Request::Reveal(RevealRequest {
                     item_id: id,
@@ -574,6 +578,7 @@ async fn channel_change_does_not_corrupt_half_read_frame() {
     write_frame_async(
         &mut wr,
         &ClientMessage {
+            mcp_http_client: None,
             id: 1,
             request: Request::Hello(Hello {
                 channel: Channel::Cli,
@@ -588,6 +593,7 @@ async fn channel_change_does_not_corrupt_half_read_frame() {
 
     // 先只写长度，再切开关，最后补正文
     let body = serde_json::to_vec(&ClientMessage {
+        mcp_http_client: None,
         id: 7,
         request: Request::Status,
     })
@@ -773,6 +779,7 @@ async fn close_and_reopen_during_hello_retires_the_connection() {
         write_frame_async(
             &mut c,
             &ClientMessage {
+                mcp_http_client: None,
                 id: 1,
                 request: Request::Hello(Hello {
                     channel: Channel::Mcp,
@@ -815,6 +822,7 @@ async fn slow_reader_gets_notice_instead_of_second_queued_value() {
         write_frame_async(
             &mut c,
             &ClientMessage {
+                mcp_http_client: None,
                 id: 0,
                 request: Request::Hello(Hello {
                     channel: Channel::Cli,
@@ -827,6 +835,7 @@ async fn slow_reader_gets_notice_instead_of_second_queued_value() {
         .unwrap();
         let _: AgentMessage = read_frame_async(&mut c).await.unwrap().unwrap();
         let reveal = |id| ClientMessage {
+            mcp_http_client: None,
             id,
             request: Request::Reveal(RevealRequest {
                 item_id,

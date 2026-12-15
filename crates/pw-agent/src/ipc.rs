@@ -295,6 +295,7 @@ where
             Ok(Ok(Some(ClientMessage {
                 id,
                 request: Request::Hello(h),
+                ..
             }))) => (id, h),
             Ok(Ok(Some(m))) => {
                 reject(&mut stream, m.id, "第一条消息必须是 hello").await;
@@ -345,12 +346,13 @@ where
     ) {
         return;
     }
-    let caller = Arc::new(Caller {
+    let caller = Caller {
+        source: None,
         channel,
         pid: peer.pid,
         exe_path: peer.exe_path,
         started_at: peer.started_at,
-    });
+    };
     let (mut rd, mut wr) = tokio::io::split(stream);
     let (tx, mut rx) = mpsc::channel::<AgentMessage>(2);
     let mut requests = tokio::task::JoinSet::new();
@@ -425,10 +427,10 @@ where
                 ev = frames.recv(), if requests.len() < 4 => ev,
             };
             match ev {
-                Some(Incoming::Msg(m)) => {
+                Some(Incoming::Msg(mut m)) => {
                     let agent = agent.clone();
                     let tx = tx.clone();
-                    let caller = caller.clone();
+                    let caller = caller.clone().with_http_client(m.mcp_http_client.take());
                     requests.spawn(async move {
                         let response = agent.handle_on(&caller, m.request, gate).await;
                         let _ = tx.send(AgentMessage { id: m.id, response }).await;
@@ -613,9 +615,16 @@ impl Client {
     pub async fn call(&mut self, request: Request) -> AgentResult<Response> {
         let id = self.next_id;
         self.next_id += 1;
-        write_frame_async(&mut self.wr, &ClientMessage { id, request })
-            .await
-            .map_err(|_| AgentError::new(LocalErrorCode::Io, "写本机通道失败"))?;
+        write_frame_async(
+            &mut self.wr,
+            &ClientMessage {
+                mcp_http_client: None,
+                id,
+                request,
+            },
+        )
+        .await
+        .map_err(|_| AgentError::new(LocalErrorCode::Io, "写本机通道失败"))?;
         loop {
             let m: AgentMessage = read_frame_async(&mut self.rd)
                 .await

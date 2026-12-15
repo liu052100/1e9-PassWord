@@ -143,6 +143,7 @@ impl AgentSshSource {
 
     async fn sign_key(&self, req: &SignRequest) -> Result<SecretString, SourceError> {
         let caller = Caller {
+            source: None,
             channel: Channel::Ssh,
             pid: req.caller.pid,
             exe_path: req
