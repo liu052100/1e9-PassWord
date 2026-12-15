@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ClientMessage, Response } from "@1e9pw/ui-shared";
-import { createNativeHostClient, type NativePortLike } from "../nativeHost";
+import { CAPTURE_TTL_MS, createRouter } from "../router";
+import { createNativeHostClient, type NativeHostClientDeps, type NativePortLike } from "../nativeHost";
 
 class FakeNativePort implements NativePortLike {
   readonly sent: ClientMessage[] = [];
@@ -55,9 +56,169 @@ async function flushIdle() {
   await flushMicrotasks();
 }
 
+function setupClient(overrides: Partial<NativeHostClientDeps> = {}) {
+  const ports: FakeNativePort[] = [];
+  const deps = {
+    connectNative: () => {
+      const port = new FakeNativePort();
+      ports.push(port);
+      return port;
+    },
+    getLastErrorMessage: () => undefined,
+    manifestVersion: "0.1.1",
+    getReloadedFor: async () => undefined,
+    setReloadedFor: vi.fn(async () => {}),
+    reload: vi.fn(),
+    hasPendingLogins: () => false,
+    ...overrides
+  };
+  const client = createNativeHostClient(deps);
+  async function connect() {
+    const response = client.send({ type: "status" });
+    const port = ports.at(-1)!;
+    port.emitResponse(port.sent[0]!.id, {
+      type: "hello", agent_version: "0.2.0", protocol_version: 1, initialized: true, locked: false
+    });
+    await flushMicrotasks();
+    port.emitResponse(port.sent[1]!.id, { type: "ok" });
+    await expect(response).resolves.toEqual({ type: "ok" });
+    return port;
+  }
+  return { client, connect, ports, deps };
+}
+
 describe("原生消息通道：延迟重载与握手健壮性", () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it.each([undefined, "0.1.9"])("写标记时收到登录，恢复旧标记 %s，worker 重建后只重载一次", async (previous) => {
+    let stored = previous;
+    let pending = false;
+    const reload = vi.fn();
+    const deps = {
+      getReloadedFor: async () => stored,
+      setReloadedFor: async (version: string | undefined) => { stored = version; },
+      reload
+    };
+    const first = setupClient({
+      ...deps,
+      hasPendingLogins: () => pending,
+      setReloadedFor: async (version) => {
+        await deps.setReloadedFor(version);
+        pending = true;
+      }
+    });
+    await first.connect();
+    await flushIdle();
+    expect(reload).not.toHaveBeenCalled();
+    expect(first.client.pendingReload()).toBe("0.2.0");
+    expect(stored).toBe(previous);
+
+    await setupClient(deps).connect();
+    await flushIdle();
+    expect(stored).toBe("0.2.0");
+    await setupClient(deps).connect();
+    await flushIdle();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("写标记期间收到新请求，先撤回标记，等请求成功后重试重载", async () => {
+    vi.useFakeTimers();
+    const writes: (string | undefined)[] = [];
+    let request: Promise<Response> | undefined;
+    const { client, connect, deps } = setupClient({
+      setReloadedFor: async (version) => {
+        writes.push(version);
+        if (writes.length === 1) request = client.send({ type: "status" });
+      }
+    });
+    const port = await connect();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(writes).toEqual(["0.2.0", undefined]);
+    expect(deps.reload).not.toHaveBeenCalled();
+    port.emitResponse(port.sent.at(-1)!.id, { type: "ok" });
+    await expect(request).resolves.toEqual({ type: "ok" });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(writes).toEqual(["0.2.0", undefined, "0.2.0"]);
+    expect(deps.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("登录依次自然到期后重新核对在途请求（有请求 %s）", async (busy) => {
+    vi.useFakeTimers();
+    const timers = { setTimeout, clearTimeout };
+    const schedule = vi.spyOn(timers, "setTimeout");
+    const router = createRouter({
+      timers,
+      extensionId: "ext", extensionOrigin: "chrome-extension://ext/", isMockBuild: false,
+      now: () => Date.now(), sendToAgent: async () => ({ type: "ok" }),
+      copySecret: async () => 30, wakeDesktop: async () => ({ ok: true })
+    });
+    const capture = (id: number) => router.handle(
+      { type: "pw:login-submitted", username: "user", password: "FakePw" },
+      { id: "ext", frameId: 0, tab: { id }, url: "https://example.com/login" }
+    );
+    await capture(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    await capture(2);
+    const { client, connect, deps } = setupClient({ hasPendingLogins: router.hasPendingLogins });
+    const port = await connect();
+    await vi.advanceTimersByTimeAsync(CAPTURE_TTL_MS - 999);
+    expect(schedule).toHaveBeenNthCalledWith(1, expect.any(Function), CAPTURE_TTL_MS - 1000);
+    expect(router.pendingCount()).toBe(1);
+    expect(deps.reload).not.toHaveBeenCalled();
+    const request = busy ? client.send({ type: "status" }) : null;
+    await vi.advanceTimersByTimeAsync(1000);
+    if (request) {
+      expect(deps.reload).not.toHaveBeenCalled();
+      port.emitResponse(port.sent.at(-1)!.id, { type: "ok" });
+      await request;
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(deps.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("读取重载标记失败时业务正常，不写标记也不重载", async () => {
+    const { connect, deps } = setupClient({
+      getReloadedFor: async () => { throw new Error("storage unavailable"); }
+    });
+    await connect();
+    await flushIdle();
+    expect(deps.setReloadedFor).not.toHaveBeenCalled();
+    expect(deps.reload).not.toHaveBeenCalled();
+  });
+
+  it("同一端口发送异常立即结束所有请求，释放在途计数", async () => {
+    vi.useFakeTimers();
+    const { client, connect, deps } = setupClient();
+    const port = await connect();
+    const first = client.send({ type: "status" });
+    await flushMicrotasks();
+    port.disconnect();
+    const results = vi.fn();
+    void Promise.allSettled([first, client.send({ type: "status" })]).then(results);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(results).toHaveBeenCalledWith([
+      { status: "rejected", reason: expect.any(Error) },
+      { status: "rejected", reason: expect.any(Error) }
+    ]);
+    expect(deps.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("旧端口延迟的回复和断线事件不会影响新端口", async () => {
+    const { client, connect, ports } = setupClient({ hasPendingLogins: () => true });
+    const old = await connect();
+    old.triggerDisconnect();
+    const response = client.send({ type: "status" });
+    const current = ports[1]!;
+    old.triggerDisconnect();
+    old.emitResponse(current.sent[0]!.id, { type: "ok" });
+    current.emitResponse(current.sent[0]!.id, {
+      type: "hello", agent_version: "0.2.0", protocol_version: 1, initialized: true, locked: false
+    });
+    await flushMicrotasks();
+    current.emitResponse(current.sent.at(-1)!.id, { type: "ok" });
+    await expect(response).resolves.toEqual({ type: "ok" });
   });
 
   it("首次请求是保存登录时，握手发现新版先完成 save_login，结束后才写 reloadedFor 并重载", async () => {

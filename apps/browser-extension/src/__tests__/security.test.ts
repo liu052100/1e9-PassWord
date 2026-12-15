@@ -7,7 +7,7 @@ import { CLEAR_AFTER_MS, createClipboardWriter } from "../clipboardWriter";
 const EXT_ID = "pdmljikbkcbfnojgfmoadbkeegnnpgjp";
 const EXT_ORIGIN = `chrome-extension://${EXT_ID}/`;
 
-function setup() {
+function setup(failSave = false) {
   let now = 1_000_000;
   const sent: Request[] = [];
   const router = createRouter({
@@ -18,6 +18,7 @@ function setup() {
     async sendToAgent(req: Request): Promise<Response> {
       sent.push(req);
       if (req.type === "save_login") {
+        if (failSave) throw new Error("disconnected");
         return { type: "item_saved", item_id: "i", group_id: "g", version: 1 };
       }
       return { type: "ok" };
@@ -118,6 +119,28 @@ describe("Service Worker 消息来源校验", () => {
       password: "FakePw-1"
     });
     expect(router.pendingCount()).toBe(0);
+  });
+
+  it("原生连接中断时确认保存会收到失败回复，待保存登录仍保留", async () => {
+    const { router } = setup(true);
+    await router.handle({ type: "pw:login-submitted", username: "user", password: "FakePw" }, bankTab);
+    await expect(router.handle({ type: "pw:confirm-save-login" }, bankTab)).resolves.toMatchObject({
+      ok: false, error: expect.any(String)
+    });
+    expect(router.pendingCount()).toBe(1);
+  });
+
+  it("同一标签页保存 A 期间提交 B，A 的成功回复不会清掉 B", async () => {
+    const { router } = setup();
+    const submit = (username: string) =>
+      router.handle({ type: "pw:login-submitted", username, password: "FakePw" }, bankTab);
+    await submit("A");
+    const saving = router.handle({ type: "pw:confirm-save-login" }, bankTab);
+    await submit("B");
+    await expect(saving).resolves.toMatchObject({ ok: true });
+    await expect(router.handle({ type: "pw:get-pending-login" }, bankTab)).resolves.toMatchObject({
+      pending: { username: "B" }
+    });
   });
 
   it("捕获的凭据 120 秒后过期", async () => {

@@ -38,6 +38,7 @@ export interface RouterDeps {
   extensionOrigin: string;
   isMockBuild: boolean;
   now(): number;
+  timers?: Pick<typeof globalThis, "setTimeout" | "clearTimeout">;
   sendToAgent(req: Request): Promise<Response>;
   copySecret(text: string): Promise<number>;
   wakeDesktop(): Promise<WakeResult>;
@@ -72,6 +73,8 @@ function originOf(url: string | undefined): string | null {
 
 export function createRouter(deps: RouterDeps) {
   const pendingLoginsByTab = new Map<number, PendingLoginCapture>();
+  const timers = deps.timers ?? globalThis;
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
 
   function classify(sender: SenderLike): SenderKind {
     if (!sender || sender.id !== deps.extensionId) return "reject";
@@ -88,10 +91,10 @@ export function createRouter(deps: RouterDeps) {
     return "reject";
   }
 
-  function fresh(tabId: number): PendingLoginCapture | null {
+  function fresh(tabId: number, now = deps.now()): PendingLoginCapture | null {
     const rec = pendingLoginsByTab.get(tabId);
     if (!rec) return null;
-    if (deps.now() - rec.capturedAt > CAPTURE_TTL_MS) {
+    if (now - rec.capturedAt >= CAPTURE_TTL_MS) {
       pendingLoginsByTab.delete(tabId);
       return null;
     }
@@ -114,8 +117,11 @@ export function createRouter(deps: RouterDeps) {
       username: rec.username,
       password: rec.password,
       title: typeof title === "string" ? title.slice(0, 200) : undefined
-    });
-    if (response.type === "item_saved") pendingLoginsByTab.delete(rec.tabId);
+    }).catch(() => null);
+    if (!response) return { ok: false, error: "本机连接中断，请先检查登录是否已保存" };
+    if (response.type === "item_saved" && pendingLoginsByTab.get(rec.tabId) === rec) {
+      pendingLoginsByTab.delete(rec.tabId);
+    }
     return { ok: response.type === "item_saved", response };
   }
 
@@ -219,12 +225,18 @@ export function createRouter(deps: RouterDeps) {
     onTabRemoved(tabId: number) {
       pendingLoginsByTab.delete(tabId);
     },
-    /** 是否仍有未过期的待保存登录凭据（用于决定是否推迟扩展自动重载）。 */
-    hasPendingLogins() {
-      for (const tabId of [...pendingLoginsByTab.keys()]) {
-        if (fresh(tabId)) return true;
+    /** 只在等待重载时计时，最近一条登录过期后重新核对所有条件。 */
+    hasPendingLogins(onExpiry: () => void) {
+      timers.clearTimeout(expiryTimer);
+      const now = deps.now();
+      let nextExpiry = Infinity;
+      for (const tabId of pendingLoginsByTab.keys()) {
+        const rec = fresh(tabId, now);
+        if (rec) nextExpiry = Math.min(nextExpiry, rec.capturedAt + CAPTURE_TTL_MS);
       }
-      return false;
+      if (nextExpiry === Infinity) return false;
+      expiryTimer = timers.setTimeout(onExpiry, nextExpiry - now);
+      return true;
     },
     /** 仅供测试：当前暂存的条数 */
     pendingCount() {

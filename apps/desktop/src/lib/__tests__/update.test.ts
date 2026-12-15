@@ -19,7 +19,60 @@ import {
   writeLastCheckedAt,
   type UpdateProgress
 } from "../update";
+import { UpdateState } from "../updateState.svelte";
 import { createMockUpdateDriver, parseMockUpdateScene } from "../mockUpdate";
+
+describe("安装前重新检查版本", () => {
+  beforeEach(() => {
+    // Vitest 不编译 Svelte runes，单测只验证状态转换，响应式绑定由桌面 E2E 覆盖。
+    vi.stubGlobal("$state", (value: unknown) => value);
+    vi.stubGlobal("__PW_DESKTOP_MOCK__", false);
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["version_changed", "已刷新更新说明，请重新确认", "0.2.1"],
+    ["latest", "已是最新版本", null],
+    ["check_fail", "检查更新失败", null],
+    ["throw", "检查更新失败", null]
+  ] as const)("版本变化后重查 %s，根据实际结果提示并更新可安装版本", async (scene, message, version) => {
+    const driver = createMockUpdateDriver({ scene: "version_changed" });
+    const state = new UpdateState({
+      ...driver,
+      appVersion: async () => "0.1.1",
+      updateCheck: async () => {
+        if (!driver.checkCount()) return driver.updateCheck();
+        if (scene === "throw") throw new Error("调用失败");
+        if (scene !== "version_changed") driver.setScene(scene);
+        return driver.updateCheck();
+      }
+    }, null);
+    await state.check();
+    expect(state.availableVersion).toBe("0.2.0");
+    const result = await state.install("0.2.0");
+    expect(state.availableVersion).toBe(version);
+    expect(result.message).toContain(message);
+    if (scene === "throw" || scene === "check_fail") expect(state.checkError).toBeTruthy();
+    state.destroy();
+  });
+
+  it("正在检查时不能安装上一次查到的版本", async () => {
+    const driver = createMockUpdateDriver({ scene: "available" });
+    const updateInstall = vi.fn(async () => {});
+    const state = new UpdateState({ ...driver, appVersion: async () => "0.1.1", updateInstall }, null);
+    await state.check();
+    const checking = state.check();
+    await state.install("0.2.0");
+    expect(updateInstall).not.toHaveBeenCalled();
+    await checking;
+    state.destroy();
+  });
+});
 
 describe("自动更新偏好与文本辅助", () => {
   it("自动检查默认开启，可写入关闭并重新读取；存储异常时返回保存失败且退回默认", () => {
