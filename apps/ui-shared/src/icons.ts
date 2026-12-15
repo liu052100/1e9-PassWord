@@ -90,6 +90,7 @@ export const ICONS: Record<string, IconDef> = {
   dice: { tone: "current", paths: [rect(4, 4, 16, 16, 3), "M8.5 8.5h.01", "M15.5 8.5h.01", "M12 12h.01", "M8.5 15.5h.01", "M15.5 15.5h.01"] },
   download: { tone: "current", paths: ["M12 4v11", "M7.5 10.5 12 15l4.5-4.5", "M5 20h14"] },
   upload: { tone: "current", paths: ["M12 15V4", "M7.5 8.5 12 4l4.5 4.5", "M5 20h14"] },
+  info: { tone: "blue", paths: [circle(12, 12, 8.5), "M12 16v-4", "M12 8h.01"] },
   logo: { tone: "orange", paths: [rect(4.5, 10, 15, 11, 2), "M8 10V7a4 4 0 0 1 8 0v3", "M12 14v3"] }
 };
 

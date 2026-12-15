@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import AppearanceCard from "../components/AppearanceCard.svelte";
+  import SettingsAboutSection from "../components/SettingsAboutSection.svelte";
   import SettingsAiSection from "../components/SettingsAiSection.svelte";
   import SettingsCliSection from "../components/SettingsCliSection.svelte";
   import Icon from "@1e9pw/ui-shared/components/Icon.svelte";
@@ -25,9 +26,19 @@
   } from "@1e9pw/ui-shared";
   import type { DesktopBridge } from "../lib/transport";
   import type { ChannelState } from "../lib/channelState.svelte";
+  import type { UpdateState } from "../lib/updateState.svelte";
   import { LOG_LIMIT } from "../lib/limits";
 
   export type AdminTab = "trash" | "groups" | "templates" | "devices" | "logs" | "settings";
+  export type SettingsSection =
+    | "appearance"
+    | "ai"
+    | "cli"
+    | "backup"
+    | "migration"
+    | "sync"
+    | "security"
+    | "about";
 
   interface Props {
     tab: AdminTab;
@@ -55,6 +66,13 @@
     onToast: (msg: string, countdownSecs?: number) => void;
     /** 本机接入开关状态（App 持有，跨页面保留） */
     channel: ChannelState;
+    /** 自动更新状态（App 持有，跨页面保留） */
+    update: UpdateState;
+    /** 当前是否有未保存的编辑内容（供更新确认框额外提示） */
+    hasUnsavedChanges?: boolean;
+    /** 外部跳入设置页时指定分类（如点击状态行「有新版本」），消费后通知父级清空 */
+    requestedSettingsSection?: SettingsSection | null;
+    onSettingsSectionHandled?: () => void;
     /** 日志页读到的条数，同步给侧栏 */
     onLogCount?: (count: number) => void;
   }
@@ -76,10 +94,13 @@
     onPrintEmergencyKit,
     onToast,
     channel,
+    update,
+    hasUnsavedChanges = false,
+    requestedSettingsSection = null,
+    onSettingsSectionHandled,
     onLogCount
   }: Props = $props();
 
-  type SettingsSection = "appearance" | "ai" | "cli" | "backup" | "migration" | "sync" | "security";
   const SETTINGS_SECTION_KEY = "pw.settings.section";
   const SETTINGS_SECTIONS: { id: SettingsSection; label: string; icon: string }[] = [
     { id: "appearance", label: "外观", icon: "grid_view" },
@@ -88,7 +109,8 @@
     { id: "backup", label: "备份与恢复", icon: "backup" },
     { id: "migration", label: "迁移", icon: "import" },
     { id: "sync", label: "运行模式与同步", icon: "sync" },
-    { id: "security", label: "安全维护", icon: "shield" }
+    { id: "security", label: "安全维护", icon: "shield" },
+    { id: "about", label: "关于与更新", icon: "info" }
   ];
 
   function loadSavedSettingsSection(): SettingsSection {
@@ -102,6 +124,13 @@
   }
 
   let settingsSection = $state<SettingsSection>(loadSavedSettingsSection());
+  $effect(() => {
+    const req = requestedSettingsSection;
+    if (req) {
+      selectSettingsSection(req);
+      onSettingsSectionHandled?.();
+    }
+  });
   let narrowSettings = $state(
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia("(max-width: 960px)").matches
@@ -1162,6 +1191,14 @@
               </button>
             </div>
           </div>
+
+        {:else if settingsSection === "about"}
+          <SettingsAboutSection
+            {update}
+            {hasUnsavedChanges}
+            {askConfirm}
+            {onToast}
+          />
         {/if}
       </div>
     </div>

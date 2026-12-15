@@ -1,4 +1,5 @@
 import { invoke as invokeTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   createMockAgent,
   defaultEndpointLabel,
@@ -11,6 +12,10 @@ import {
   type Request,
   type Response
 } from "@1e9pw/ui-shared";
+import { createMockUpdateDriver, parseMockUpdateScene } from "./mockUpdate";
+import type { UpdateInfo, UpdateProgress, UpdateStage } from "./update";
+
+export type { UpdateInfo, UpdateProgress, UpdateStage };
 
 /** 只有测试 / 开发构建（vite --mode mock 或 vite dev）才带假 agent 和假数据；正式构建里是 false，相关代码整个被摇掉。 */
 declare const __PW_DESKTOP_MOCK__: boolean;
@@ -88,6 +93,8 @@ export interface DesktopBridge {
   pwCliInfo(): Promise<PwCliInfo>;
   mcpClients(): Promise<McpClientInfo[]>;
   mcpClientInstall(id: McpClientId): Promise<McpClientInstallResult>;
+  updateCheck(): Promise<UpdateInfo>;
+  updateInstall(onProgress?: (progress: UpdateProgress) => void): Promise<void>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -137,7 +144,22 @@ export function createDesktopBridge(
       pickFolder: (title) => invokeTauri<string | null>("pick_folder", { title }),
       pwCliInfo: () => invokeTauri<PwCliInfo>("pw_cli_info"),
       mcpClients: () => invokeTauri<McpClientInfo[]>("mcp_clients"),
-      mcpClientInstall: (id) => invokeTauri<McpClientInstallResult>("mcp_client_install", { id })
+      mcpClientInstall: (id) => invokeTauri<McpClientInstallResult>("mcp_client_install", { id }),
+      updateCheck: () => invokeTauri<UpdateInfo>("update_check"),
+      async updateInstall(onProgress?: (progress: UpdateProgress) => void): Promise<void> {
+        const unlisten = onProgress
+          ? await listen<UpdateProgress>("update-progress", (event) => {
+              onProgress(event.payload);
+            })
+          : null;
+        try {
+          await invokeTauri<void>("update_install");
+        } catch (err: unknown) {
+          throw err instanceof Error ? err : new Error(String(err));
+        } finally {
+          unlisten?.();
+        }
+      }
     };
   }
 
@@ -151,6 +173,9 @@ export function createDesktopBridge(
 function createUnavailableBridge(): DesktopBridge {
   const fail = async (): Promise<never> => {
     throw new AgentOfflineError(defaultEndpointLabel(), "请在 1e9-PassWord 桌面程序中打开");
+  };
+  const updateUnavailable = async (): Promise<never> => {
+    throw new Error("自动更新仅在 1e9-PassWord 桌面程序中可用");
   };
   return {
     isTauri: false,
@@ -167,7 +192,9 @@ function createUnavailableBridge(): DesktopBridge {
     pickFolder: async () => null,
     pwCliInfo: fail,
     mcpClients: fail,
-    mcpClientInstall: fail
+    mcpClientInstall: fail,
+    updateCheck: updateUnavailable,
+    updateInstall: updateUnavailable
   };
 }
 
@@ -184,6 +211,11 @@ function createMockBridge(
   // fail_channel=all 让所有 channel_config 请求都抛异常（模拟查不到状态）
   const failChannel = params.get("fail_channel");
   let channelFailArmed = failChannel === "set";
+  const parsedStepMs = Number(params.get("update_step_ms"));
+  const updateDriver = createMockUpdateDriver({
+    scene: parseMockUpdateScene(params.get("update")),
+    stepDelayMs: params.has("update_step_ms") && Number.isFinite(parsedStepMs) && parsedStepMs >= 0 ? parsedStepMs : 80
+  });
 
   const mock = createMockAgent({
     initialized: scene === "setup" ? false : true,
@@ -280,7 +312,8 @@ function createMockBridge(
     requests: (key?: string) =>
       JSON.parse(JSON.stringify(key ? requestLog.filter((r) => r.key === key) : requestLog)),
     /** 绕过界面直接问 agent（改假数据或核对 agent 状态用） */
-    peek: async (req: Request) => mock.request(req, "desktop")
+    peek: async (req: Request) => mock.request(req, "desktop"),
+    setUpdateScene: (next: string) => updateDriver.setScene(parseMockUpdateScene(next))
   };
   if (typeof window !== "undefined") {
     (window as unknown as { __pwMockCtl: typeof ctl }).__pwMockCtl = ctl;
@@ -432,6 +465,34 @@ function createMockBridge(
         backup_path: hadFile ? `${target.config_path}.pw-backup-20261215080000` : null,
         method: target.id === "claude_code" ? "cli" : "file"
       };
+    },
+    async updateCheck(): Promise<UpdateInfo> {
+      requestLog.push({ key: "update_check", req: {} });
+      const hold = holds.find((h) => h.key === "update_check" && !h.arrived);
+      if (hold?.phase === "before") {
+        await new Promise<void>((resolve, reject) => {
+          hold.arrived = true;
+          hold.release = (fail) => (fail ? reject(lostReply()) : resolve());
+        });
+      }
+      return updateDriver.updateCheck();
+    },
+    async updateInstall(onProgress?: (progress: UpdateProgress) => void): Promise<void> {
+      requestLog.push({ key: "update_install", req: {} });
+      const hold = holds.find((h) => h.key === "update_install" && !h.arrived);
+      if (hold?.phase === "before") {
+        await new Promise<void>((resolve, reject) => {
+          hold.arrived = true;
+          hold.release = (fail) => (fail ? reject(lostReply()) : resolve());
+        });
+      }
+      await updateDriver.updateInstall(onProgress);
+      if (hold?.phase === "after") {
+        await new Promise<void>((resolve, reject) => {
+          hold.arrived = true;
+          hold.release = (fail) => (fail ? reject(lostReply()) : resolve());
+        });
+      }
     }
   };
 }

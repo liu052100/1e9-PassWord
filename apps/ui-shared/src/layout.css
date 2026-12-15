@@ -291,6 +291,55 @@ button.pw-crumb:hover { background: var(--pw-surface-3); }
 }
 .pw-statusbar-group span + span::before { content: " · "; color: var(--pw-ink-3); }
 .pw-statusbar .pw-dot { margin-right: 6px; }
+.pw-statusbar-update {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--pw-radius-sm);
+  border: 1px solid var(--pw-primary-border);
+  background: var(--pw-signal-wash);
+  color: var(--pw-primary-text);
+  font: inherit;
+  font-size: var(--pw-text-xs);
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.pw-statusbar-update:hover {
+  border-color: var(--pw-signal);
+  background: var(--pw-wash-strong);
+}
+.pw-statusbar-update-label {
+  color: var(--pw-primary-text);
+  font-size: var(--pw-text-xs);
+  font-weight: 600;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.pw-progress-track {
+  position: relative;
+  height: 6px;
+  border-radius: var(--pw-radius-full);
+  background: var(--pw-wash-strong);
+  overflow: hidden;
+}
+.pw-progress-fill {
+  height: 100%;
+  border-radius: var(--pw-radius-full);
+  background: var(--pw-signal);
+  transition: width var(--pw-dur-base) var(--pw-ease-out);
+}
+.pw-progress-fill.is-indeterminate {
+  animation: pw-progress-slide 1.2s var(--pw-ease-panel) infinite;
+}
+@keyframes pw-progress-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
 
 /* 右键菜单 */
 .pw-item-menu {

@@ -25,6 +25,7 @@
   } from "@1e9pw/ui-shared";
   import { AgentOfflineError, createDesktopBridge } from "./lib/transport";
   import { ChannelState } from "./lib/channelState.svelte";
+  import { UpdateState } from "./lib/updateState.svelte";
   import { LOG_LIMIT } from "./lib/limits";
   import { collapsed, columns, compareValues, loadSort, menuKey, rowIndex, toggleCollapsed, toggleSort } from "./lib/vaultList";
   import ItemMenu from "./components/ItemMenu.svelte";
@@ -33,7 +34,7 @@
   import SetupWizardView from "./views/SetupWizardView.svelte";
   import UnlockView from "./views/UnlockView.svelte";
   import DetailEditView from "./views/DetailEditView.svelte";
-  import ManagementPanel, { type AdminTab } from "./views/ManagementPanel.svelte";
+  import ManagementPanel, { type AdminTab, type SettingsSection } from "./views/ManagementPanel.svelte";
 
   type ScreenMode = "offline" | "setup" | "unlock" | "vault";
   type VaultWorkspace = "list" | "detail" | AdminTab;
@@ -75,6 +76,10 @@
   onDestroy(appearance.destroy);
   // 本机接入开关状态放在这里，切换页面后写入中的状态不丢
   const channel = new ChannelState((req) => bridge.request(req));
+  // 自动更新状态（启动 10 秒后与每 24 小时检查一次，跨页面保留结果和安装进度）
+  const update = new UpdateState(bridge);
+  onDestroy(() => update.destroy());
+  let requestedSettingsSection = $state<SettingsSection | null>(null);
 
   // Toast 提示条与 30s 剪贴板倒计时
   let toastMessage = $state("");
@@ -548,6 +553,13 @@
     });
   }
 
+  function openSettingsSection(section: SettingsSection) {
+    guardLeave(() => {
+      requestedSettingsSection = section;
+      workspace = "settings";
+    }, "查看更新");
+  }
+
   function openItemDetail(id: string) {
     if (workspace === "detail" && detailItemId === id) return;
     guardLeave(() => {
@@ -915,7 +927,12 @@
         {:else if screen === "unlock"}
           <UnlockView {status} onUnlock={handleUnlock} />
         {/if}
-        <StatusBar {status} {agentOnline} pipeHint={pipePath} />
+        <StatusBar
+          {status}
+          {agentOnline}
+          pipeHint={pipePath}
+          updateVersion={update.availableVersion}
+        />
       </section>
     {:else}
       <div class="pw-body" class:is-compact={compact}>
@@ -1262,6 +1279,10 @@
                 refreshKey={adminRefreshKey}
                 onBackupNow={handleBackupNowQuick}
                 {channel}
+                {update}
+                hasUnsavedChanges={draftDirty}
+                {requestedSettingsSection}
+                onSettingsSectionHandled={() => (requestedSettingsSection = null)}
                 onLogCount={(n) => (logCount = n)}
                 {bridge}
                 {status}
@@ -1288,7 +1309,15 @@
               />
             </div>
           {/if}
-          <StatusBar {status} {agentOnline} pipeHint={pipePath} count={workspace === "list" ? items.length : undefined} selected={!!selectedItem} />
+          <StatusBar
+            {status}
+            {agentOnline}
+            pipeHint={pipePath}
+            count={workspace === "list" ? items.length : undefined}
+            selected={!!selectedItem}
+            updateVersion={update.availableVersion}
+            onOpenUpdate={() => openSettingsSection("about")}
+          />
         </section>
       </div>
     {/if}

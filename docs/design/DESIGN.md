@@ -200,7 +200,7 @@
 - **纸**（`.pw-main`）：四周离框架 4px，圆角 8px，1px 细边。从上到下：
   - 工具条（`.pw-context`）：“上一级”、面包屑、选中条目的快捷操作（复制密钥 / 复制引用 / 打开详情）、列表 / 卡片视图切换、检视栏开关。
   - 内容区。
-  - **状态行**（`.pw-statusbar`）在纸的最底部，不再是独立的窗口状态栏：左边条目数和选中数，右边运行模式、备份 / 同步时间、`pw agent`、SSH 代理、HTTP 服务运行时显示 `MCP HTTP :端口`、MCP 保护。
+  - **状态行**（`.pw-statusbar`）在纸的最底部，不再是独立的窗口状态栏：左边条目数和选中数，查到新版本时紧随其后显示可点击按钮「有新版本 x.y.z」（`.pw-statusbar-update`，高 `20px`、圆角 `4px`、`--pw-signal-wash` 底 + `--pw-primary-border` 边 + `--pw-primary-text` 字、`flex-shrink: 0` 不被截断，点它跳到「设置 → 关于与更新」；锁定或离线页仅显示文字），右边运行模式、备份 / 同步时间、`pw agent`、SSH 代理、HTTP 服务运行时显示 `MCP HTTP :端口`、MCP 保护。
 - **列表页**：
   - **默认列表视图**（`.pw-item-rows`）：带列头“名称 / 分组 / 类型 / 修改时间”。点列头排序，再点倒序，排序存在 `pw.sort`；默认按修改时间倒序。
   - 卡片视图（`.pw-item-grid`，最小宽 232px）是第二种视图。
@@ -216,7 +216,7 @@
 
 ### 6.2 设置页
 
-设置页采用**左侧分类导航 + 右侧内容**两栏布局（`.pw-settings-layout`），共 7 个分类：外观、AI 接入、命令行、备份与恢复、迁移、运行模式与同步、安全维护。上次所选分类记在 `localStorage` 的 `pw.settings.section`，默认「外观」。
+设置页采用**左侧分类导航 + 右侧内容**两栏布局（`.pw-settings-layout`），共 8 个分类：外观、AI 接入、命令行、备份与恢复、迁移、运行模式与同步、安全维护、关于与更新。上次所选分类记在 `localStorage` 的 `pw.settings.section`，默认「外观」。
 
 - **分类导航**（`.pw-settings-nav` / `.pw-settings-nav-btn`）：
   - 宽窗口固定 `184px` 宽、`position: sticky; top: 0`，与右侧内容间隔 `20px`（`--pw-space-5`）。
@@ -243,6 +243,19 @@
 - **主题**：三张预览小图横排，分别是“浅色 / 深色 / 跟随系统”。选中的一张描橙边，键盘可左右切换（单选组）。
 - **字体**：下拉框，下面一行用所选字体预览“1e9-PassWord 密码库 Aa 123”。改过时出现“↺”恢复默认。
 - 改过的行左侧有 2px 橙色细线（`inset 2px 0 var(--pw-signal)`），和 Arke 一样。
+
+### 6.4 设置 → 关于与更新
+
+- **版本与自动检查卡片**（`.pw-settings-card`）：
+  - 第一行：程序名、当前版本号徽标（`.pw-tabular`）、状态徽标（已是最新 `--ai` / 有新版本 `--primary` / 检查失败 `--danger` / 检查中 `--neutral`）、上次检查时间（存在 `localStorage` 的 `pw.update.lastCheckedAt`）和「检查更新」按钮。
+  - 第二行：「自动检查更新」开关（存在 `localStorage` 的 `pw.update.autoCheck`，默认开启；开着时启动 10 秒后查一次，之后每 24 小时一次），说明只连 GitHub 查版本、不上传任何密码库数据，但 GitHub 会看到本机 IP 和当前版本号。
+  - 检查失败或已是最新时在卡内以 `.pw-banner--danger`（含「重试」按钮）或 `.pw-banner--ai` 反馈结果。
+- **可用更新卡片**（查到新版时显示）：
+  - 顶行展示新版本号、发布时间（`.pw-tabular`）和橙色「更新」主按钮。
+  - 更新说明按空行分段落以纯文本显示（`white-space: pre-line`，禁止作为 HTML 渲染）。
+  - 点「更新」先弹程序内 `ConfirmModal`，说明会下载新版、验证签名、安装并重启后台代理（完成后需重新解锁）；有未保存的编辑内容时额外提醒继续更新会丢失。
+  - 安装中显示阶段文案（`下载中 x%` / `验证签名…` / `正在安装…`）与 6px 圆角进度条（`.pw-progress-track` `--pw-wash-strong` 槽 + `.pw-progress-fill` `--pw-signal` 橙色填充）；安装失败以 `.pw-banner--danger` 显示中文原因与「重试」按钮，验签失败明确提示「签名验证失败，已停止安装」，不提供跳过验签选项。
+- **签名与校验说明卡片**：简要说明安装包来自 GitHub Releases 并用内置公钥校验 minisign 签名。
 
 ---
 

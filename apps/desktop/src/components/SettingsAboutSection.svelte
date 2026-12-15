@@ -1,0 +1,320 @@
+<script lang="ts">
+  import Icon from "@1e9pw/ui-shared/components/Icon.svelte";
+  import { formatTimeShort } from "@1e9pw/ui-shared";
+  import {
+    APP_VERSION,
+    buildUpdateConfirmOptions,
+    formatUpdateProgress,
+    splitNotesParagraphs
+  } from "../lib/update";
+  import type { UpdateState } from "../lib/updateState.svelte";
+
+  interface Props {
+    update: UpdateState;
+    hasUnsavedChanges?: boolean;
+    askConfirm: (opts: {
+      title: string;
+      message: string;
+      confirmLabel: string;
+      cancelLabel?: string;
+      danger?: boolean;
+    }) => Promise<boolean>;
+    onToast: (msg: string, countdownSecs?: number) => void;
+  }
+
+  let { update, hasUnsavedChanges = false, askConfirm, onToast }: Props = $props();
+
+  const currentVersion = $derived(update.info?.current ?? APP_VERSION);
+  const notesParagraphs = $derived(splitNotesParagraphs(update.info?.notes));
+  const formattedProgress = $derived(formatUpdateProgress(update.progress));
+  const progressPercent = $derived(
+    update.installStage === "done" ? 100 : formattedProgress.percent
+  );
+
+  async function handleCheck() {
+    const res = await update.check(false);
+    if (!res) return;
+    if (res.error) {
+      onToast(`检查更新失败：${res.error}`);
+    } else if (res.available && res.latest) {
+      onToast(`发现新版本 v${res.latest}`);
+    } else {
+      onToast(`当前已是最新版本 v${res.current}`);
+    }
+  }
+
+  function handleToggleAutoCheck(enabled: boolean) {
+    update.setAutoCheck(enabled);
+    onToast(enabled ? "已开启自动检查更新" : "已关闭自动检查更新，仅手动点击时检查");
+  }
+
+  async function runInstall() {
+    const ok = await update.install();
+    if (ok) {
+      onToast("更新安装程序已启动，完成后请重新解锁密码库");
+    }
+  }
+
+  async function handleInstallClick() {
+    const version = update.availableVersion;
+    if (!version || update.installing) return;
+    const confirmed = await askConfirm(buildUpdateConfirmOptions(version, hasUnsavedChanges));
+    if (!confirmed) return;
+    await runInstall();
+  }
+
+  async function handleRetryInstall() {
+    if (hasUnsavedChanges) {
+      await handleInstallClick();
+      return;
+    }
+    await runInstall();
+  }
+</script>
+
+<h2 class="pw-card-title">关于与更新</h2>
+<div class="pw-card pw-settings-card" data-testid="about-update-card">
+  <div class="pw-setting-row">
+    <div class="pw-about-head-info">
+      <Icon name="logo" size={18} />
+      <div style="min-width:0">
+        <div class="pw-setting-label">
+          <span>1e9-PassWord</span>
+          <span class="pw-badge pw-badge--neutral pw-tabular" data-testid="update-current-version">
+            v{currentVersion}
+          </span>
+          {#if update.checking}
+            <span class="pw-badge pw-badge--neutral" data-testid="update-status-badge">检查中…</span>
+          {:else if update.availableVersion}
+            <span class="pw-badge pw-badge--primary pw-tabular" data-testid="update-status-badge">
+              有新版本 v{update.availableVersion}
+            </span>
+          {:else if update.checkError}
+            <span class="pw-badge pw-badge--danger" data-testid="update-status-badge">检查失败</span>
+          {:else if update.info}
+            <span class="pw-badge pw-badge--ai" data-testid="update-status-badge">已是最新</span>
+          {/if}
+        </div>
+        <div class="pw-setting-description pw-tabular" data-testid="update-last-checked">
+          上次检查：{update.lastCheckedAt ? formatTimeShort(update.lastCheckedAt) : "尚未检查"}
+        </div>
+      </div>
+    </div>
+    <button
+      type="button"
+      class="pw-btn pw-btn--outline pw-btn--sm"
+      data-testid="update-check-btn"
+      disabled={update.checking || update.installing}
+      onclick={handleCheck}
+    >
+      <Icon name="refresh" size={13} tone="current" />
+      {update.checking ? "检查中…" : "检查更新"}
+    </button>
+  </div>
+
+  {#if update.checkError}
+    <div class="pw-about-block">
+      <div class="pw-banner pw-banner--danger pw-about-error-row" role="alert" data-testid="update-check-error">
+        <span>检查更新失败：{update.checkError}</span>
+        <button
+          type="button"
+          class="pw-btn pw-btn--danger-outline pw-btn--sm"
+          data-testid="update-check-retry-btn"
+          disabled={update.checking || update.installing}
+          onclick={handleCheck}
+        >
+          重试
+        </button>
+      </div>
+    </div>
+  {:else if update.info && !update.info.available}
+    <div class="pw-about-block">
+      <div class="pw-banner pw-banner--ai" data-testid="update-up-to-date">
+        当前已是最新版本（v{currentVersion}）。
+      </div>
+    </div>
+  {/if}
+
+  <div class="pw-setting-row">
+    <div class="pw-about-head-info">
+      <Icon name="cloud" size={16} />
+      <div style="min-width:0">
+        <div class="pw-setting-label">
+          <span>自动检查更新</span>
+          <span
+            class="pw-badge {update.autoCheck ? 'pw-badge--ai' : 'pw-badge--neutral'}"
+            data-testid="update-auto-state"
+          >
+            {update.autoCheck ? "已开启" : "已关闭"}
+          </span>
+        </div>
+        <div class="pw-setting-description">
+          启动 10 秒后与之后每 24 小时自动检查。只连 GitHub 查版本，不上传任何密码库数据；GitHub 会看到本机 IP 和当前版本号。
+        </div>
+      </div>
+    </div>
+    <label class="pw-switch" aria-label="自动检查更新开关">
+      <input
+        type="checkbox"
+        data-testid="update-auto-switch"
+        checked={update.autoCheck}
+        onchange={(e) => handleToggleAutoCheck(e.currentTarget.checked)}
+      />
+      <span class="pw-switch-track"></span>
+    </label>
+  </div>
+</div>
+
+{#if update.availableVersion}
+  <h3 class="pw-card-title">可用更新</h3>
+  <div class="pw-card pw-settings-card" data-testid="update-available-card">
+    <div class="pw-setting-row">
+      <div class="pw-about-head-info">
+        <Icon name="download" size={16} />
+        <div style="min-width:0">
+          <div class="pw-setting-label">
+            <span class="pw-tabular" data-testid="update-latest-version">新版本 v{update.availableVersion}</span>
+            <span class="pw-badge pw-badge--primary">可安装</span>
+          </div>
+          <div class="pw-setting-description pw-tabular" data-testid="update-pub-date">
+            发布时间：{update.info?.pub_date ? formatTimeShort(update.info.pub_date) : "未知"}
+          </div>
+        </div>
+      </div>
+      <button
+        type="button"
+        class="pw-btn pw-btn--primary pw-btn--sm"
+        data-testid="update-install-btn"
+        disabled={update.installing || update.installStage === "done"}
+        onclick={handleInstallClick}
+      >
+        <Icon name="download" size={13} tone="current" />
+        {update.installing ? "更新中…" : update.installStage === "done" ? "安装已启动" : "更新"}
+      </button>
+    </div>
+
+    {#if notesParagraphs.length > 0}
+      <div class="pw-about-notes" data-testid="update-notes">
+        <div class="pw-about-notes-title">更新说明</div>
+        {#each notesParagraphs as para}
+          <p class="pw-about-notes-para">{para}</p>
+        {/each}
+      </div>
+    {/if}
+
+    {#if update.installing || update.installStage === "done"}
+      <div class="pw-about-progress" data-testid="update-progress-section">
+        <div class="pw-about-progress-head">
+          <span data-testid="update-install-stage">
+            {update.installStage === "done" ? "安装程序已启动，正在完成更新…" : formattedProgress.label}
+          </span>
+          {#if update.installStage !== "done" && formattedProgress.detail}
+            <span class="pw-tabular pw-about-progress-detail">{formattedProgress.detail}</span>
+          {/if}
+        </div>
+        <div
+          class="pw-progress-track"
+          role="progressbar"
+          aria-label="更新进度"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={progressPercent ?? undefined}
+          data-testid="update-progress-bar"
+        >
+          <div
+            class="pw-progress-fill"
+            class:is-indeterminate={progressPercent === null}
+            style:width={progressPercent !== null ? `${progressPercent}%` : "35%"}
+          ></div>
+        </div>
+      </div>
+    {/if}
+
+    {#if update.installError}
+      <div class="pw-about-block">
+        <div class="pw-banner pw-banner--danger pw-about-error-row" role="alert" data-testid="update-install-error">
+          <span>{update.installError}</span>
+          <button
+            type="button"
+            class="pw-btn pw-btn--danger-outline pw-btn--sm"
+            data-testid="update-install-retry-btn"
+            disabled={update.installing}
+            onclick={handleRetryInstall}
+          >
+            重试
+          </button>
+        </div>
+      </div>
+    {/if}
+  </div>
+{/if}
+
+<h3 class="pw-card-title">签名与校验</h3>
+<div class="pw-card pw-about-note-card">
+  <p class="pw-about-note">
+    更新安装包来自 GitHub Releases，安装前会使用内置公钥校验 minisign 数字签名。签名验证失败、清单格式异常或版本号低于当前版本时将自动停止安装，不提供跳过验签的选项。
+  </p>
+</div>
+
+<style>
+  .pw-about-head-info {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    min-width: 0;
+  }
+  .pw-about-block {
+    padding: 10px 16px;
+  }
+  .pw-about-error-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .pw-about-notes {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .pw-about-notes-title {
+    font-size: var(--pw-text-sm);
+    font-weight: 600;
+    color: var(--pw-subtle);
+  }
+  .pw-about-notes-para {
+    margin: 0;
+    font-size: var(--pw-text-sm);
+    color: var(--pw-ink);
+    line-height: 1.65;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+  }
+  .pw-about-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .pw-about-progress-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: var(--pw-text-sm);
+    color: var(--pw-ink);
+  }
+  .pw-about-progress-detail {
+    color: var(--pw-subtle);
+    font-size: var(--pw-text-xs);
+  }
+  .pw-about-note-card {
+    padding: 12px 16px;
+  }
+  .pw-about-note {
+    margin: 0;
+    font-size: var(--pw-text-sm);
+    color: var(--pw-muted);
+    line-height: 1.6;
+  }
+</style>

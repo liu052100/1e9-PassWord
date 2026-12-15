@@ -1,4 +1,5 @@
 import {
+  PROTOCOL_VERSION,
   createMockAgent,
   translateErrorMessage,
   type AgentMessage,
@@ -8,6 +9,7 @@ import {
   type Response
 } from "@1e9pw/ui-shared";
 import { createRouter, type WakeResult } from "./router";
+import { maybeReloadForAgentVersion, RELOADED_FOR_KEY } from "./versionReload";
 
 declare const __PW_EXT_MOCK__: boolean;
 
@@ -30,6 +32,8 @@ let mockAgent: MockAgent | null = __PW_EXT_MOCK__
 let mockWakeSupported = true;
 
 let nativePort: chrome.runtime.Port | null = null;
+let portHandshake: Promise<void> | null = null;
+let lastDisconnectError: string | null = null;
 let nextMsgId = 1;
 const pendingCalls = new Map<
   number,
@@ -40,9 +44,37 @@ const pendingCalls = new Map<
   }
 >();
 
+function postRawMessage(port: chrome.runtime.Port, payload: ClientMessage): Promise<Response> {
+  return new Promise<Response>((resolve, reject) => {
+    const id = payload.id;
+    const timer = setTimeout(() => {
+      pendingCalls.delete(id);
+      resolve({
+        type: "denied",
+        reason: "timeout",
+        message: "等待本机响应超时（60 秒无确认或代理繁忙）"
+      });
+    }, 65_000);
+
+    pendingCalls.set(id, { resolve, reject, timer });
+    try {
+      port.postMessage(payload);
+    } catch (e: unknown) {
+      clearTimeout(timer);
+      pendingCalls.delete(id);
+      if (nativePort === port) {
+        nativePort = null;
+        portHandshake = null;
+      }
+      reject(e instanceof Error ? e : new Error(String(e)));
+    }
+  });
+}
+
 function ensureNativePort(): chrome.runtime.Port {
   if (nativePort) return nativePort;
   const port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
+  lastDisconnectError = null;
   port.onMessage.addListener((raw: unknown) => {
     if (!raw || typeof raw !== "object") return;
     // 标准 pw-proto 本机通道帧 JSON：{ id, response }
@@ -74,7 +106,11 @@ function ensureNativePort(): chrome.runtime.Port {
     const errMsg =
       chrome.runtime.lastError?.message ||
       "未能连接本机 pw native-host（uno.1e9.pw），请确认已注册原生消息主机且 pw agent 已安装";
-    nativePort = null;
+    lastDisconnectError = errMsg;
+    if (nativePort === port) {
+      nativePort = null;
+      portHandshake = null;
+    }
     for (const [, slot] of pendingCalls) {
       clearTimeout(slot.timer);
       slot.reject(new Error(errMsg));
@@ -83,6 +119,37 @@ function ensureNativePort(): chrome.runtime.Port {
   });
 
   nativePort = port;
+  // 连上 native host 后先完成一次 hello 握手，对比 agent_version 与插件版本（docs/自动更新.md §8）
+  const manifestVersion = chrome.runtime.getManifest().version;
+  portHandshake = postRawMessage(port, {
+    id: nextMsgId++,
+    request: {
+      type: "hello",
+      channel: "browser",
+      client_version: manifestVersion,
+      protocol_version: PROTOCOL_VERSION
+    }
+  })
+    .then(async (res) => {
+      if (res.type !== "hello") return;
+      await maybeReloadForAgentVersion(res.agent_version, {
+        manifestVersion,
+        async getReloadedFor() {
+          const data = await chrome.storage.local.get(RELOADED_FOR_KEY);
+          const val = data[RELOADED_FOR_KEY];
+          return typeof val === "string" ? val : undefined;
+        },
+        async setReloadedFor(version: string) {
+          await chrome.storage.local.set({ [RELOADED_FOR_KEY]: version });
+        },
+        reload() {
+          chrome.runtime.reload();
+        }
+      });
+    })
+    .catch(() => {
+      // 握手异常不阻塞后续请求；若端口已断开将在发送前抛出断开原因
+    });
   return port;
 }
 
@@ -93,35 +160,19 @@ async function sendToAgent(request: Request): Promise<Response> {
   return sendRawToNativeHost({ id: nextMsgId++, request });
 }
 
-function sendRawToNativeHost(payload: ClientMessage): Promise<Response> {
-  return new Promise<Response>((resolve, reject) => {
-    let port: chrome.runtime.Port;
-    try {
-      port = ensureNativePort();
-    } catch (e: unknown) {
-      reject(e instanceof Error ? e : new Error(String(e)));
-      return;
-    }
-    const id = payload.id;
-    const timer = setTimeout(() => {
-      pendingCalls.delete(id);
-      resolve({
-        type: "denied",
-        reason: "timeout",
-        message: "等待本机响应超时（60 秒无确认或代理繁忙）"
-      });
-    }, 65_000);
-
-    pendingCalls.set(id, { resolve, reject, timer });
-    try {
-      port.postMessage(payload);
-    } catch (e: unknown) {
-      clearTimeout(timer);
-      pendingCalls.delete(id);
-      nativePort = null;
-      reject(e instanceof Error ? e : new Error(String(e)));
-    }
-  });
+async function sendRawToNativeHost(payload: ClientMessage): Promise<Response> {
+  const port = ensureNativePort();
+  const handshake = portHandshake;
+  if (handshake) {
+    await handshake;
+  }
+  if (nativePort !== port) {
+    throw new Error(
+      lastDisconnectError ||
+        "未能连接本机 pw native-host（uno.1e9.pw），请确认已注册原生消息主机且 pw agent 已安装"
+    );
+  }
+  return postRawMessage(port, payload);
 }
 
 // ---------------------------------------------------------------------------
