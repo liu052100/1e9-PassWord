@@ -68,6 +68,23 @@ jobs:
         if: matrix.name == 'linux'
         run: bash scripts/build-release.sh
 
+      - name: 签名更新安装包
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [[ -z "$TAURI_SIGNING_PRIVATE_KEY" || -z "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]]; then
+            echo "::notice::缺少签名配置，跳过签名和更新清单"
+            exit 0
+          fi
+          shopt -s nullglob
+          files=(dist/*.exe dist/*.deb)
+          [[ ${#files[@]} == 1 ]]
+          node node_modules/@tauri-apps/cli/tauri.js signer sign --app-version "${GITHUB_REF_NAME#v}" "${files[0]}"
+          test -s "${files[0]}.sig"
+
       - uses: actions/upload-artifact@v4
         with:
           name: 1e9-PassWord-${{ matrix.name }}
@@ -75,27 +92,42 @@ jobs:
           path: |
             dist/*.exe
             dist/*.deb
+            dist/*.sig
             dist/browser-extension.zip
 
   publish:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - uses: actions/download-artifact@v4
         with:
           path: out
           merge-multiple: true
 
+      - name: 生成更新清单和校验值
+        working-directory: out
+        run: |
+          printf '%s' 'Windows 安装器（.exe）、Linux 安装包（.deb）和浏览器插件（browser-extension.zip）。校验值见 SHA256SUMS.txt。' > ../notes.md
+          if compgen -G '*.sig' > /dev/null; then
+            node ../scripts/make-latest-json.mjs "${GITHUB_REF_NAME#v}" "$GITHUB_REF_NAME" ../notes.md \
+              *.exe *.exe.sig *.deb *.deb.sig
+          fi
+          sha256sum * > SHA256SUMS.txt
+
       - name: 发布到 GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          ls -l out
-          (cd out && sha256sum *.exe *.deb browser-extension.zip > SHA256SUMS.txt)
           gh release create "$GITHUB_REF_NAME" out/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "1e9-PassWord $GITHUB_REF_NAME" \
-            --notes "Windows 安装器（.exe）、Linux 安装包（.deb）和浏览器插件（browser-extension.zip）。校验值见 SHA256SUMS.txt。"
+            --notes-file notes.md

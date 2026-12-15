@@ -12,11 +12,38 @@ function Update-PwUserPath([string]$PathValue, [string]$Directory, [bool]$Remove
     return "$PathValue;$Directory"
 }
 
+function Start-PwAgent([string]$Executable) {
+    try {
+        & $Executable agent --detach
+        if ($LASTEXITCODE) { throw "exit code $LASTEXITCODE" }
+    } catch {
+        Write-Warning 'Could not start pw agent. Run pw agent --detach to retry.'
+    }
+}
+
 if ($Mode -eq 'SelfTest') {
     $old = '%USERPROFILE%\bin;C:\App Old;'
     $new = Update-PwUserPath $old 'C:\App' $false
     if ($new -ne "$old;C:\App" -or (Update-PwUserPath $new 'c:\app' $false) -ne $new -or
         (Update-PwUserPath $new 'C:\App' $true) -ne $old) { throw 'PATH round trip failed' }
+    $temp = Join-Path $env:TEMP "pw test $([guid]::NewGuid())"
+    New-Item -ItemType Directory -Path $temp | Out-Null
+    try {
+        $fake = Join-Path $temp 'pw.exe'
+        @'
+class Fake {
+    static void Main(string[] args) {
+        System.IO.File.WriteAllText(System.AppDomain.CurrentDomain.BaseDirectory + "args", string.Join(" ", args));
+    }
+}
+'@ | Set-Content -LiteralPath "$temp\fake.cs"
+        & "$env:windir/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo "/out:$fake" "$temp\fake.cs"
+        if ($LASTEXITCODE) { throw 'Failed to compile fake pw.exe' }
+        Start-PwAgent $fake
+        if ((Get-Content -Raw -LiteralPath "$temp\args") -ne 'agent --detach') { throw 'Agent start failed' }
+    } finally {
+        Remove-Item -LiteralPath $temp -Recurse -Force
+    }
     return
 }
 
@@ -66,3 +93,4 @@ if ($original -ne $updated) {
     }
 }
 if ($removing) { Remove-Item -LiteralPath $marker }
+else { Start-PwAgent $pw }
