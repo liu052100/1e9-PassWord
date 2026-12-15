@@ -1,9 +1,5 @@
-import {
-  extractLoginCredentialsFromForm,
-  fillCredentialsInDocument,
-  fillTotpInDocument,
-  originAllowsFill
-} from "./formLogic";
+import { extractLoginCredentialsFromForm } from "./formLogic";
+import { claimContentScriptGuard, handleContentFillMessage } from "./tabFill";
 import { getPalette, type PaletteTheme } from "@1e9pw/ui-shared/palette";
 import {
   buildSaveBannerCss,
@@ -12,14 +8,15 @@ import {
 } from "./bannerTheme";
 
 (() => {
-  // 铁律：任何子框架 / 跨域 iframe 中一律不执行自动填充也不监听表单提交
+  // 铁律：任何子框架 / 跨域 iframe 中一律不执行自动填充也不监听表单提交；
+  // 同时用全局标记防止弹窗重注 content.js 时重复注册 submit / onMessage 监听器。
   let isTop = false;
   try {
     isTop = window.top === window.self;
   } catch {
     isTop = false;
   }
-  if (!isTop) return;
+  if (!claimContentScriptGuard(globalThis as unknown as Record<string, unknown>, isTop)) return;
 
   const BANNER_HOST_ID = "__1e9pw_save_banner_host__";
   let stopThemeWatch: (() => void) | null = null;
@@ -129,17 +126,22 @@ import {
       const creds = extractLoginCredentialsFromForm(form);
       if (!creds) return;
       const pageUrl = window.location.href;
-      chrome.runtime.sendMessage(
-        {
-          type: "pw:login-submitted",
-          username: creds.username,
-          password: creds.password
-        },
-        () => {
-          // 若是单页应用阻止了页面跳转，立即在当前页弹出保存提示
-          renderSaveLoginBanner({ url: pageUrl, username: creds.username });
-        }
-      );
+      try {
+        chrome.runtime.sendMessage(
+          {
+            type: "pw:login-submitted",
+            username: creds.username,
+            password: creds.password
+          },
+          () => {
+            if (chrome.runtime.lastError) return;
+            // 若是单页应用阻止了页面跳转，立即在当前页弹出保存提示
+            renderSaveLoginBanner({ url: pageUrl, username: creds.username });
+          }
+        );
+      } catch {
+        // 扩展已重载使旧内容脚本上下文失效时静默忽略
+      }
     },
     true
   );
@@ -155,43 +157,14 @@ import {
   // 响应来自扩展弹窗的查询与自动填充指令
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || typeof msg !== "object") return undefined;
-
-    if (msg.type === "pw:get-page-info") {
-      sendResponse({
-        url: window.location.href,
-        title: document.title,
-        isTopFrame: true
-      });
-      return false;
-    }
-
-    if (msg.type === "pw:fill-credentials") {
-      // 弹窗查匹配之后标签页可能已经跳到别的网站：当前文档的来源必须就是弹窗匹配时的来源
-      if (!originAllowsFill(window.location, msg.expectedOrigin)) {
-        sendResponse({ filled: false, filledFields: 0, reason: "origin_mismatch" });
-        return false;
-      }
-      const res = fillCredentialsInDocument(
-        document,
-        { username: msg.username, password: msg.password },
-        { isTopFrame: window.top === window.self }
-      );
-      sendResponse(res);
-      return false;
-    }
-
-    if (msg.type === "pw:fill-totp") {
-      if (!originAllowsFill(window.location, msg.expectedOrigin)) {
-        sendResponse({ filled: false, filledFields: 0, reason: "origin_mismatch" });
-        return false;
-      }
-      const res = fillTotpInDocument(document, String(msg.code ?? ""), {
-        isTopFrame: window.top === window.self
-      });
-      sendResponse(res);
-      return false;
-    }
-
-    return undefined;
+    const result = handleContentFillMessage(
+      msg as Record<string, unknown>,
+      document,
+      window.location,
+      window.top === window.self
+    );
+    if (result === undefined) return undefined;
+    sendResponse(result);
+    return false;
   });
 })();

@@ -25,6 +25,7 @@
   } from "@1e9pw/ui-shared";
   import { AgentOfflineError, createDesktopBridge } from "./lib/transport";
   import { ChannelState } from "./lib/channelState.svelte";
+  import { UPDATE_EDIT_BLOCKED_MSG } from "./lib/update";
   import { UpdateState } from "./lib/updateState.svelte";
   import { LOG_LIMIT } from "./lib/limits";
   import { collapsed, columns, compareValues, loadSort, menuKey, rowIndex, toggleCollapsed, toggleSort } from "./lib/vaultList";
@@ -570,6 +571,10 @@
   }
 
   function openCreateItem(tplId = "login") {
+    if (update.editingBlocked) {
+      showToast(UPDATE_EDIT_BLOCKED_MSG);
+      return;
+    }
     if (!vaultDataReady) return;
     // 已经在新建同一类条目：直接沿用当前草稿，不清空
     if (workspace === "detail" && detailItemId === null && tplId === newItemTemplateId && draftDirty) return;
@@ -860,8 +865,8 @@
             type="button"
             class="pw-btn pw-btn--primary pw-btn--sm"
             data-testid="new-item-btn"
-            title={vaultDataReady ? "快捷键 Ctrl+N" : "正在读取分组和模板…"}
-            disabled={!vaultDataReady}
+            title={update.editingBlocked ? UPDATE_EDIT_BLOCKED_MSG : vaultDataReady ? "快捷键 Ctrl+N" : "正在读取分组和模板…"}
+            disabled={!vaultDataReady || update.editingBlocked}
             onclick={() => openCreateItem("login")}
           >
             <Icon name="plus" size={13} />
@@ -1121,6 +1126,7 @@
                 initialGroupId={activeGroupId === "all" ? null : activeGroupId}
                 initialTemplateId={newItemTemplateId}
                 {draftKey}
+                editingBlocked={update.editingBlocked}
                 bind:dirty={draftDirty}
                 {groups}
                 {templates}
@@ -1141,7 +1147,12 @@
                   <div class="pw-empty">
                     <Icon name="folder" tone="current" size={32} />
                     <div>没有匹配当前筛选条件的条目。</div>
-                    <button class="pw-btn pw-btn--outline" disabled={!vaultDataReady} onclick={() => openCreateItem("login")}>
+                    <button
+                      class="pw-btn pw-btn--outline"
+                      disabled={!vaultDataReady || update.editingBlocked}
+                      title={update.editingBlocked ? UPDATE_EDIT_BLOCKED_MSG : undefined}
+                      onclick={() => openCreateItem("login")}
+                    >
                       <Icon name="plus" /> 新建条目 <span class="pw-kbd">Ctrl+N</span>
                     </button>
                   </div>

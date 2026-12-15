@@ -1,19 +1,15 @@
 import {
-  PROTOCOL_VERSION,
   createMockAgent,
   translateErrorMessage,
-  type AgentMessage,
-  type ClientMessage,
   type MockAgent,
   type Request,
   type Response
 } from "@1e9pw/ui-shared";
+import { createNativeHostClient } from "./nativeHost";
 import { createRouter, type WakeResult } from "./router";
-import { maybeReloadForAgentVersion, RELOADED_FOR_KEY } from "./versionReload";
+import { RELOADED_FOR_KEY } from "./versionReload";
 
 declare const __PW_EXT_MOCK__: boolean;
-
-const NATIVE_HOST_NAME = "uno.1e9.pw";
 
 function normalizeError(res: Response): Response {
   if (res.type === "error") {
@@ -31,148 +27,31 @@ let mockAgent: MockAgent | null = __PW_EXT_MOCK__
   : null;
 let mockWakeSupported = true;
 
-let nativePort: chrome.runtime.Port | null = null;
-let portHandshake: Promise<void> | null = null;
-let lastDisconnectError: string | null = null;
-let nextMsgId = 1;
-const pendingCalls = new Map<
-  number,
-  {
-    resolve: (res: Response) => void;
-    reject: (err: Error) => void;
-    timer: ReturnType<typeof setTimeout>;
-  }
->();
+let routerRef: ReturnType<typeof createRouter> | null = null;
 
-function postRawMessage(port: chrome.runtime.Port, payload: ClientMessage): Promise<Response> {
-  return new Promise<Response>((resolve, reject) => {
-    const id = payload.id;
-    const timer = setTimeout(() => {
-      pendingCalls.delete(id);
-      resolve({
-        type: "denied",
-        reason: "timeout",
-        message: "等待本机响应超时（60 秒无确认或代理繁忙）"
-      });
-    }, 65_000);
-
-    pendingCalls.set(id, { resolve, reject, timer });
-    try {
-      port.postMessage(payload);
-    } catch (e: unknown) {
-      clearTimeout(timer);
-      pendingCalls.delete(id);
-      if (nativePort === port) {
-        nativePort = null;
-        portHandshake = null;
-      }
-      reject(e instanceof Error ? e : new Error(String(e)));
-    }
-  });
-}
-
-function ensureNativePort(): chrome.runtime.Port {
-  if (nativePort) return nativePort;
-  const port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
-  lastDisconnectError = null;
-  port.onMessage.addListener((raw: unknown) => {
-    if (!raw || typeof raw !== "object") return;
-    // 标准 pw-proto 本机通道帧 JSON：{ id, response }
-    if ("id" in raw && "response" in raw) {
-      const msg = raw as AgentMessage;
-      const slot = pendingCalls.get(msg.id);
-      if (slot) {
-        clearTimeout(slot.timer);
-        pendingCalls.delete(msg.id);
-        slot.resolve(normalizeError(msg.response));
-      }
-      return;
-    }
-    // 兼容无 id 裸 Response JSON：只有正好一个请求在等时才能确定是谁的，否则丢弃，避免把一个请求的结果交给另一个
-    if ("type" in raw && pendingCalls.size === 1) {
-      const firstEntry = pendingCalls.entries().next().value as
-        | [number, { resolve: (r: Response) => void; timer: ReturnType<typeof setTimeout> }]
-        | undefined;
-      if (firstEntry) {
-        const [id, slot] = firstEntry;
-        clearTimeout(slot.timer);
-        pendingCalls.delete(id);
-        slot.resolve(normalizeError(raw as Response));
-      }
-    }
-  });
-
-  port.onDisconnect.addListener(() => {
-    const errMsg =
-      chrome.runtime.lastError?.message ||
-      "未能连接本机 pw native-host（uno.1e9.pw），请确认已注册原生消息主机且 pw agent 已安装";
-    lastDisconnectError = errMsg;
-    if (nativePort === port) {
-      nativePort = null;
-      portHandshake = null;
-    }
-    for (const [, slot] of pendingCalls) {
-      clearTimeout(slot.timer);
-      slot.reject(new Error(errMsg));
-    }
-    pendingCalls.clear();
-  });
-
-  nativePort = port;
-  // 连上 native host 后先完成一次 hello 握手，对比 agent_version 与插件版本（docs/自动更新.md §8）
-  const manifestVersion = chrome.runtime.getManifest().version;
-  portHandshake = postRawMessage(port, {
-    id: nextMsgId++,
-    request: {
-      type: "hello",
-      channel: "browser",
-      client_version: manifestVersion,
-      protocol_version: PROTOCOL_VERSION
-    }
-  })
-    .then(async (res) => {
-      if (res.type !== "hello") return;
-      await maybeReloadForAgentVersion(res.agent_version, {
-        manifestVersion,
-        async getReloadedFor() {
-          const data = await chrome.storage.local.get(RELOADED_FOR_KEY);
-          const val = data[RELOADED_FOR_KEY];
-          return typeof val === "string" ? val : undefined;
-        },
-        async setReloadedFor(version: string) {
-          await chrome.storage.local.set({ [RELOADED_FOR_KEY]: version });
-        },
-        reload() {
-          chrome.runtime.reload();
-        }
-      });
-    })
-    .catch(() => {
-      // 握手异常不阻塞后续请求；若端口已断开将在发送前抛出断开原因
-    });
-  return port;
-}
+const nativeClient = createNativeHostClient({
+  connectNative: (name) => chrome.runtime.connectNative(name),
+  getLastErrorMessage: () => chrome.runtime.lastError?.message,
+  manifestVersion: chrome.runtime.getManifest().version,
+  async getReloadedFor() {
+    const data = await chrome.storage.local.get(RELOADED_FOR_KEY);
+    const val = data[RELOADED_FOR_KEY];
+    return typeof val === "string" ? val : undefined;
+  },
+  async setReloadedFor(version: string) {
+    await chrome.storage.local.set({ [RELOADED_FOR_KEY]: version });
+  },
+  reload() {
+    chrome.runtime.reload();
+  },
+  hasPendingLogins: () => routerRef?.hasPendingLogins() ?? false
+});
 
 async function sendToAgent(request: Request): Promise<Response> {
   if (mockAgent) {
     return normalizeError(await mockAgent.request(request, "browser"));
   }
-  return sendRawToNativeHost({ id: nextMsgId++, request });
-}
-
-async function sendRawToNativeHost(payload: ClientMessage): Promise<Response> {
-  const port = ensureNativePort();
-  const handshake = portHandshake;
-  if (handshake) {
-    await handshake;
-  }
-  if (nativePort !== port) {
-    throw new Error(
-      lastDisconnectError ||
-        "未能连接本机 pw native-host（uno.1e9.pw），请确认已注册原生消息主机且 pw agent 已安装"
-    );
-  }
-  return postRawMessage(port, payload);
+  return nativeClient.send(request);
 }
 
 // ---------------------------------------------------------------------------
@@ -261,8 +140,12 @@ const router = createRouter({
       }
     : undefined
 });
+routerRef = router;
 
-chrome.tabs?.onRemoved?.addListener((tabId) => router.onTabRemoved(tabId));
+chrome.tabs?.onRemoved?.addListener((tabId) => {
+  router.onTabRemoved(tabId);
+  nativeClient.notifyIdleCheck();
+});
 
 chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse): boolean | undefined => {
   if (!msg || typeof msg !== "object") return undefined;
@@ -274,6 +157,9 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse): boole
   const result = router.handle(msg, sender);
   void result.then((value) => {
     if (value !== undefined) sendResponse(value);
+    if (m.type === "pw:confirm-save-login" || m.type === "pw:dismiss-save-login") {
+      nativeClient.notifyIdleCheck();
+    }
   });
   return true;
 });

@@ -2,8 +2,9 @@
   import Icon from "@1e9pw/ui-shared/components/Icon.svelte";
   import { formatTimeShort } from "@1e9pw/ui-shared";
   import {
-    APP_VERSION,
     buildUpdateConfirmOptions,
+    formatProgressValueText,
+    formatStageAnnouncement,
     formatUpdateProgress,
     splitNotesParagraphs
   } from "../lib/update";
@@ -24,12 +25,16 @@
 
   let { update, hasUnsavedChanges = false, askConfirm, onToast }: Props = $props();
 
-  const currentVersion = $derived(update.info?.current ?? APP_VERSION);
+  const currentVersion = $derived(update.info?.current ?? update.currentVersion);
   const notesParagraphs = $derived(splitNotesParagraphs(update.info?.notes));
   const formattedProgress = $derived(formatUpdateProgress(update.progress));
   const progressPercent = $derived(
     update.installStage === "done" ? 100 : formattedProgress.percent
   );
+  const progressValueText = $derived(
+    formatProgressValueText(update.installStage, progressPercent)
+  );
+  const stageAnnouncement = $derived(formatStageAnnouncement(update.installStage));
 
   async function handleCheck() {
     const res = await update.check(false);
@@ -44,14 +49,17 @@
   }
 
   function handleToggleAutoCheck(enabled: boolean) {
-    update.setAutoCheck(enabled);
-    onToast(enabled ? "已开启自动检查更新" : "已关闭自动检查更新，仅手动点击时检查");
+    const saved = update.setAutoCheck(enabled);
+    const base = enabled ? "已开启自动检查更新" : "已关闭自动检查更新，仅手动点击时检查";
+    onToast(saved ? base : `${base}（设置只在本次有效）`);
   }
 
-  async function runInstall() {
-    const ok = await update.install();
-    if (ok) {
+  async function runInstall(expectedVersion: string) {
+    const res = await update.install(expectedVersion);
+    if (res.ok) {
       onToast("更新安装程序已启动，完成后请重新解锁密码库");
+    } else if (res.versionChanged) {
+      onToast("发现的新版本已变化，已刷新更新说明，请重新确认后再更新");
     }
   }
 
@@ -60,15 +68,17 @@
     if (!version || update.installing) return;
     const confirmed = await askConfirm(buildUpdateConfirmOptions(version, hasUnsavedChanges));
     if (!confirmed) return;
-    await runInstall();
+    await runInstall(version);
   }
 
   async function handleRetryInstall() {
+    const version = update.availableVersion;
+    if (!version || update.installing) return;
     if (hasUnsavedChanges) {
       await handleInstallClick();
       return;
     }
-    await runInstall();
+    await runInstall(version);
   }
 </script>
 
@@ -81,7 +91,7 @@
         <div class="pw-setting-label">
           <span>1e9-PassWord</span>
           <span class="pw-badge pw-badge--neutral pw-tabular" data-testid="update-current-version">
-            v{currentVersion}
+            {currentVersion ? `v${currentVersion}` : "—"}
           </span>
           {#if update.checking}
             <span class="pw-badge pw-badge--neutral" data-testid="update-status-badge">检查中…</span>
@@ -130,7 +140,7 @@
   {:else if update.info && !update.info.available}
     <div class="pw-about-block">
       <div class="pw-banner pw-banner--ai" data-testid="update-up-to-date">
-        当前已是最新版本（v{currentVersion}）。
+        当前已是最新版本{currentVersion ? `（v${currentVersion}）` : ""}。
       </div>
     </div>
   {/if}
@@ -212,6 +222,9 @@
             <span class="pw-tabular pw-about-progress-detail">{formattedProgress.detail}</span>
           {/if}
         </div>
+        <span class="pw-sr-only" aria-live="polite" aria-atomic="true" data-testid="update-stage-live">
+          {stageAnnouncement}
+        </span>
         <div
           class="pw-progress-track"
           role="progressbar"
@@ -219,6 +232,7 @@
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={progressPercent ?? undefined}
+          aria-valuetext={progressValueText}
           data-testid="update-progress-bar"
         >
           <div
@@ -316,5 +330,16 @@
     font-size: var(--pw-text-sm);
     color: var(--pw-muted);
     line-height: 1.6;
+  }
+  .pw-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
 </style>

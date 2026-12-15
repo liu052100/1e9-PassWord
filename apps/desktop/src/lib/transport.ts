@@ -1,3 +1,4 @@
+import { getVersion as getAppVersion } from "@tauri-apps/api/app";
 import { invoke as invokeTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -12,7 +13,7 @@ import {
   type Request,
   type Response
 } from "@1e9pw/ui-shared";
-import { createMockUpdateDriver, parseMockUpdateScene } from "./mockUpdate";
+import { MOCK_APP_VERSION, createMockUpdateDriver, parseMockUpdateScene } from "./mockUpdate";
 import type { UpdateInfo, UpdateProgress, UpdateStage } from "./update";
 
 export type { UpdateInfo, UpdateProgress, UpdateStage };
@@ -93,8 +94,9 @@ export interface DesktopBridge {
   pwCliInfo(): Promise<PwCliInfo>;
   mcpClients(): Promise<McpClientInfo[]>;
   mcpClientInstall(id: McpClientId): Promise<McpClientInstallResult>;
+  appVersion(): Promise<string | null>;
   updateCheck(): Promise<UpdateInfo>;
-  updateInstall(onProgress?: (progress: UpdateProgress) => void): Promise<void>;
+  updateInstall(expectedVersion: string, onProgress?: (progress: UpdateProgress) => void): Promise<void>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -145,15 +147,19 @@ export function createDesktopBridge(
       pwCliInfo: () => invokeTauri<PwCliInfo>("pw_cli_info"),
       mcpClients: () => invokeTauri<McpClientInfo[]>("mcp_clients"),
       mcpClientInstall: (id) => invokeTauri<McpClientInstallResult>("mcp_client_install", { id }),
+      appVersion: () => getAppVersion().catch(() => null),
       updateCheck: () => invokeTauri<UpdateInfo>("update_check"),
-      async updateInstall(onProgress?: (progress: UpdateProgress) => void): Promise<void> {
+      async updateInstall(
+        expectedVersion: string,
+        onProgress?: (progress: UpdateProgress) => void
+      ): Promise<void> {
         const unlisten = onProgress
           ? await listen<UpdateProgress>("update-progress", (event) => {
               onProgress(event.payload);
             })
           : null;
         try {
-          await invokeTauri<void>("update_install");
+          await invokeTauri<void>("update_install", { expectedVersion });
         } catch (err: unknown) {
           throw err instanceof Error ? err : new Error(String(err));
         } finally {
@@ -193,6 +199,7 @@ function createUnavailableBridge(): DesktopBridge {
     pwCliInfo: fail,
     mcpClients: fail,
     mcpClientInstall: fail,
+    appVersion: async () => null,
     updateCheck: updateUnavailable,
     updateInstall: updateUnavailable
   };
@@ -466,6 +473,9 @@ function createMockBridge(
         method: target.id === "claude_code" ? "cli" : "file"
       };
     },
+    async appVersion(): Promise<string | null> {
+      return MOCK_APP_VERSION;
+    },
     async updateCheck(): Promise<UpdateInfo> {
       requestLog.push({ key: "update_check", req: {} });
       const hold = holds.find((h) => h.key === "update_check" && !h.arrived);
@@ -477,8 +487,11 @@ function createMockBridge(
       }
       return updateDriver.updateCheck();
     },
-    async updateInstall(onProgress?: (progress: UpdateProgress) => void): Promise<void> {
-      requestLog.push({ key: "update_install", req: {} });
+    async updateInstall(
+      expectedVersion: string,
+      onProgress?: (progress: UpdateProgress) => void
+    ): Promise<void> {
+      requestLog.push({ key: "update_install", req: { expectedVersion } });
       const hold = holds.find((h) => h.key === "update_install" && !h.arrived);
       if (hold?.phase === "before") {
         await new Promise<void>((resolve, reject) => {
@@ -486,7 +499,7 @@ function createMockBridge(
           hold.release = (fail) => (fail ? reject(lostReply()) : resolve());
         });
       }
-      await updateDriver.updateInstall(onProgress);
+      await updateDriver.updateInstall(expectedVersion, onProgress);
       if (hold?.phase === "after") {
         await new Promise<void>((resolve, reject) => {
           hold.arrived = true;

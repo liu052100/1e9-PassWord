@@ -20,13 +20,22 @@ export interface UpdateProgress {
   total: number | null;
 }
 
-export const APP_VERSION = "0.1.1";
 export const AUTO_CHECK_STORAGE_KEY = "pw.update.autoCheck";
 export const LAST_CHECKED_STORAGE_KEY = "pw.update.lastCheckedAt";
 export const AUTO_CHECK_INITIAL_DELAY_MS = 10_000;
 export const AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+export const VERSION_CHANGED_PREFIX = "发现的新版本已变化";
+export const UPDATE_EDIT_BLOCKED_MSG = "正在更新，暂时不能编辑";
 
 export type StorageLike = Pick<Storage, "getItem" | "setItem">;
+
+export function safeLocalStorage(): StorageLike | null {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage : null;
+  } catch {
+    return null;
+  }
+}
 
 export function readAutoCheck(storage: StorageLike | null | undefined): boolean {
   if (!storage) return true;
@@ -39,12 +48,14 @@ export function readAutoCheck(storage: StorageLike | null | undefined): boolean 
   return true;
 }
 
-export function writeAutoCheck(storage: StorageLike | null | undefined, enabled: boolean): void {
-  if (!storage) return;
+/** 返回 true 表示已持久化到本地存储，false 表示写入失败（仅本次会话有效）。 */
+export function writeAutoCheck(storage: StorageLike | null | undefined, enabled: boolean): boolean {
+  if (!storage) return false;
   try {
     storage.setItem(AUTO_CHECK_STORAGE_KEY, enabled ? "true" : "false");
+    return true;
   } catch {
-    // 忽略存储写入异常
+    return false;
   }
 }
 
@@ -58,12 +69,13 @@ export function readLastCheckedAt(storage: StorageLike | null | undefined): stri
   }
 }
 
-export function writeLastCheckedAt(storage: StorageLike | null | undefined, iso: string): void {
-  if (!storage) return;
+export function writeLastCheckedAt(storage: StorageLike | null | undefined, iso: string): boolean {
+  if (!storage) return false;
   try {
     storage.setItem(LAST_CHECKED_STORAGE_KEY, iso);
+    return true;
   } catch {
-    // 忽略存储写入异常
+    return false;
   }
 }
 
@@ -193,12 +205,47 @@ export function formatUpdateProgress(progress: UpdateProgress | null): Formatted
   return { label: "正在安装…", percent: 100, detail: null };
 }
 
+/** 进度条 aria-valuetext：明确区分下载中、验证签名、安装中。 */
+export function formatProgressValueText(
+  stage: UpdateStage | "done" | null,
+  percent: number | null
+): string {
+  if (stage === "done") return "安装已启动";
+  if (stage === "install") return "安装中";
+  if (stage === "verify") return "验证签名";
+  if (stage === "download") {
+    return percent !== null ? `下载中 ${percent}%` : "下载中";
+  }
+  return "准备更新";
+}
+
+/** 读屏礼貌播报：只在阶段变化时变化，不包含实时百分比。 */
+export function formatStageAnnouncement(stage: UpdateStage | "done" | null): string {
+  switch (stage) {
+    case "download":
+      return "正在下载更新安装包";
+    case "verify":
+      return "正在验证安装包签名";
+    case "install":
+      return "正在安装更新";
+    case "done":
+      return "安装程序已启动，正在完成更新";
+    default:
+      return "";
+  }
+}
+
+export function isVersionChangedError(err: unknown): boolean {
+  const raw = (err instanceof Error ? err.message : typeof err === "string" ? err : "").trim();
+  return raw.startsWith(VERSION_CHANGED_PREFIX);
+}
+
+/** 验签失败统一文案且不拼接重复描述；其他错误保留原中文原因。 */
 export function normalizeInstallError(err: unknown): string {
   const raw = (err instanceof Error ? err.message : typeof err === "string" ? err : "").trim();
   if (!raw) return "更新安装失败，请重试";
-  if (raw.includes("签名验证失败，已停止安装")) return raw;
   if (/签名|验签|minisign|signature/i.test(raw)) {
-    return `签名验证失败，已停止安装（${raw}）`;
+    return "签名验证失败，已停止安装";
   }
   return raw;
 }

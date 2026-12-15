@@ -8,6 +8,19 @@ export interface VersionReloadDeps {
   reload(): void;
 }
 
+/** 仅判断是否需要为该 agent_version 触发重载，不做任何写入或重载动作。 */
+export function shouldReloadForAgentVersion(
+  agentVersion: string | null | undefined,
+  manifestVersion: string | null | undefined,
+  reloadedFor: string | undefined
+): string | null {
+  const remote = typeof agentVersion === "string" ? agentVersion.trim() : "";
+  const local = typeof manifestVersion === "string" ? manifestVersion.trim() : "";
+  if (!remote || !local || remote === local) return null;
+  if (reloadedFor === remote) return null;
+  return remote;
+}
+
 /**
  * 对比握手拿到的 agent_version 与扩展自身的 manifest 版本：
  * - 版本相同：不重载
@@ -18,14 +31,11 @@ export async function maybeReloadForAgentVersion(
   agentVersion: string | null | undefined,
   deps: VersionReloadDeps
 ): Promise<boolean> {
-  const remote = typeof agentVersion === "string" ? agentVersion.trim() : "";
-  const local = typeof deps.manifestVersion === "string" ? deps.manifestVersion.trim() : "";
-  if (!remote || !local || remote === local) return false;
-
   const seen = await deps.getReloadedFor();
-  if (seen === remote) return false;
+  const target = shouldReloadForAgentVersion(agentVersion, deps.manifestVersion, seen);
+  if (!target) return false;
 
-  await deps.setReloadedFor(remote);
+  await deps.setReloadedFor(target);
   deps.reload();
   return true;
 }

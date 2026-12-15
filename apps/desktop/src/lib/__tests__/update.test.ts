@@ -6,7 +6,10 @@ import {
   LAST_CHECKED_STORAGE_KEY,
   buildUpdateConfirmOptions,
   createUpdateScheduler,
+  formatProgressValueText,
+  formatStageAnnouncement,
   formatUpdateProgress,
+  isVersionChangedError,
   normalizeInstallError,
   readAutoCheck,
   readLastCheckedAt,
@@ -18,7 +21,7 @@ import {
 import { createMockUpdateDriver, parseMockUpdateScene } from "../mockUpdate";
 
 describe("自动更新偏好与文本辅助", () => {
-  it("自动检查默认开启，可写入关闭并重新读取；存储异常时退回默认", () => {
+  it("自动检查默认开启，可写入关闭并重新读取；存储异常时返回保存失败且退回默认", () => {
     const store = new Map<string, string>();
     const storage = {
       getItem: (k: string) => store.get(k) ?? null,
@@ -29,15 +32,15 @@ describe("自动更新偏好与文本辅助", () => {
     expect(readAutoCheck(storage)).toBe(true);
     expect(readLastCheckedAt(storage)).toBeNull();
 
-    writeAutoCheck(storage, false);
+    expect(writeAutoCheck(storage, false)).toBe(true);
     expect(store.get(AUTO_CHECK_STORAGE_KEY)).toBe("false");
     expect(readAutoCheck(storage)).toBe(false);
 
-    writeAutoCheck(storage, true);
+    expect(writeAutoCheck(storage, true)).toBe(true);
     expect(store.get(AUTO_CHECK_STORAGE_KEY)).toBe("true");
     expect(readAutoCheck(storage)).toBe(true);
 
-    writeLastCheckedAt(storage, "2026-12-20T08:00:00Z");
+    expect(writeLastCheckedAt(storage, "2026-12-20T08:00:00Z")).toBe(true);
     expect(store.get(LAST_CHECKED_STORAGE_KEY)).toBe("2026-12-20T08:00:00Z");
     expect(readLastCheckedAt(storage)).toBe("2026-12-20T08:00:00Z");
 
@@ -51,8 +54,9 @@ describe("自动更新偏好与文本辅助", () => {
     };
     expect(readAutoCheck(broken)).toBe(true);
     expect(readLastCheckedAt(broken)).toBeNull();
-    expect(() => writeAutoCheck(broken, false)).not.toThrow();
-    expect(() => writeLastCheckedAt(broken, "2026-12-20T08:00:00Z")).not.toThrow();
+    expect(writeAutoCheck(broken, false)).toBe(false);
+    expect(writeLastCheckedAt(broken, "2026-12-20T08:00:00Z")).toBe(false);
+    expect(writeAutoCheck(null, false)).toBe(false);
   });
 
   it("更新说明按空行分段落，保留纯文本原文不转 HTML", () => {
@@ -65,7 +69,7 @@ describe("自动更新偏好与文本辅助", () => {
     ]);
   });
 
-  it("进度格式化覆盖下载百分比、未知总大小、验证签名与正在安装", () => {
+  it("进度格式化与无障碍阶段文案区分下载、验证签名、安装", () => {
     expect(formatUpdateProgress(null)).toEqual({ label: "准备下载…", percent: null, detail: null });
     expect(
       formatUpdateProgress({ stage: "download", downloaded: 3_500_000, total: 10_000_000 })
@@ -95,6 +99,19 @@ describe("自动更新偏好与文本辅助", () => {
       percent: 100,
       detail: null
     });
+
+    expect(formatProgressValueText("download", 42)).toBe("下载中 42%");
+    expect(formatProgressValueText("download", null)).toBe("下载中");
+    expect(formatProgressValueText("verify", 100)).toBe("验证签名");
+    expect(formatProgressValueText("install", 100)).toBe("安装中");
+    expect(formatProgressValueText("done", 100)).toBe("安装已启动");
+
+    // 阶段播报不含百分比，避免 aria-live 频繁播报
+    expect(formatStageAnnouncement("download")).toBe("正在下载更新安装包");
+    expect(formatStageAnnouncement("verify")).toBe("正在验证安装包签名");
+    expect(formatStageAnnouncement("install")).toBe("正在安装更新");
+    expect(formatStageAnnouncement("done")).toBe("安装程序已启动，正在完成更新");
+    expect(formatStageAnnouncement(null)).toBe("");
   });
 
   it("确认框文案说明下载/验签/安装/代理重启/重新解锁，有未保存内容时额外提醒会丢失", () => {
@@ -114,10 +131,17 @@ describe("自动更新偏好与文本辅助", () => {
     expect(dirty.danger).toBe(true);
   });
 
-  it("验签失败错误统一给出“签名验证失败，已停止安装”", () => {
+  it("验签失败错误统一显示“签名验证失败，已停止安装”且不拼接重复文案；其他错误保留原文", () => {
     expect(normalizeInstallError(new Error("签名验证失败，已停止安装"))).toBe("签名验证失败，已停止安装");
-    expect(normalizeInstallError("minisign signature mismatch")).toContain("签名验证失败，已停止安装");
+    expect(normalizeInstallError(new Error("安装包签名验证失败：公钥不匹配"))).toBe("签名验证失败，已停止安装");
+    expect(normalizeInstallError("minisign signature mismatch")).toBe("签名验证失败，已停止安装");
     expect(normalizeInstallError(new Error("下载超时，请重试"))).toBe("下载超时，请重试");
+  });
+
+  it("识别“发现的新版本已变化”错误前缀", () => {
+    expect(isVersionChangedError(new Error("发现的新版本已变化：当前最新为 0.2.1"))).toBe(true);
+    expect(isVersionChangedError("发现的新版本已变化")).toBe(true);
+    expect(isVersionChangedError(new Error("签名验证失败，已停止安装"))).toBe(false);
   });
 });
 
@@ -161,7 +185,6 @@ describe("自动检查更新计时器", () => {
     vi.advanceTimersByTime(AUTO_CHECK_INTERVAL_MS * 2);
     expect(onCheck).toHaveBeenCalledTimes(0);
 
-    // 重新打开：10 秒后查一次，再关掉则不再查
     scheduler.setEnabled(true);
     vi.advanceTimersByTime(AUTO_CHECK_INITIAL_DELAY_MS);
     expect(onCheck).toHaveBeenCalledTimes(1);
@@ -212,6 +235,7 @@ describe("假数据更新驱动 (createMockUpdateDriver)", () => {
     expect(parseMockUpdateScene("check_fail")).toBe("check_fail");
     expect(parseMockUpdateScene("verify_fail")).toBe("verify_fail");
     expect(parseMockUpdateScene("install_fail")).toBe("verify_fail");
+    expect(parseMockUpdateScene("version_changed")).toBe("version_changed");
   });
 
   it("默认场景返回已是最新", async () => {
@@ -231,10 +255,10 @@ describe("假数据更新驱动 (createMockUpdateDriver)", () => {
       error: null
     });
     expect(driver.checkCount()).toBe(1);
-    await expect(driver.updateInstall()).rejects.toThrow("没有可安装");
+    await expect(driver.updateInstall("0.2.0")).rejects.toThrow("没有可安装");
   });
 
-  it("有新版 0.2.0 场景返回更新说明，安装时依次推送下载、验签、安装进度", async () => {
+  it("有新版 0.2.0 场景校验 expectedVersion 一致，安装时依次推送下载、验签、安装进度", async () => {
     const driver = createMockUpdateDriver({
       scene: "available",
       now: () => "2026-12-20T09:00:00Z",
@@ -247,11 +271,34 @@ describe("假数据更新驱动 (createMockUpdateDriver)", () => {
     expect(info.pub_date).toBeTruthy();
     expect(info.error).toBeNull();
 
+    // 传入不一致的版本号时拒绝安装
+    await expect(driver.updateInstall("0.1.9")).rejects.toThrow(/^发现的新版本已变化/);
+
     const events: UpdateProgress[] = [];
-    await driver.updateInstall((p) => events.push({ ...p }));
+    await driver.updateInstall("0.2.0", (p) => events.push({ ...p }));
     expect(events.some((e) => e.stage === "download" && e.downloaded > 0)).toBe(true);
     expect(events.some((e) => e.stage === "verify")).toBe(true);
     expect(events.at(-1)?.stage).toBe("install");
+  });
+
+  it("version_changed 场景：首次检查为 0.2.0，安装 0.2.0 报版本已变化，重查后切到 0.2.1 可正常安装", async () => {
+    const driver = createMockUpdateDriver({
+      scene: "version_changed",
+      now: () => "2026-12-20T09:00:00Z",
+      stepDelayMs: 0
+    });
+    const first = await driver.updateCheck();
+    expect(first.latest).toBe("0.2.0");
+
+    await expect(driver.updateInstall("0.2.0")).rejects.toThrow(/^发现的新版本已变化/);
+
+    const second = await driver.updateCheck();
+    expect(second.latest).toBe("0.2.1");
+    expect(second.notes).toContain("0.2.1");
+
+    const stages: string[] = [];
+    await driver.updateInstall("0.2.1", (p) => stages.push(p.stage));
+    expect(stages.at(-1)).toBe("install");
   });
 
   it("检查失败场景返回 available=false 和中文断网原因", async () => {
@@ -277,7 +324,7 @@ describe("假数据更新驱动 (createMockUpdateDriver)", () => {
     expect(info.latest).toBe("0.2.0");
 
     const stages: string[] = [];
-    await expect(driver.updateInstall((p) => stages.push(p.stage))).rejects.toThrow(
+    await expect(driver.updateInstall("0.2.0", (p) => stages.push(p.stage))).rejects.toThrow(
       "签名验证失败，已停止安装"
     );
     expect(stages).toContain("download");

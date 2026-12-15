@@ -26,6 +26,7 @@
   } from "@1e9pw/ui-shared";
   import type { DesktopBridge } from "../lib/transport";
   import type { ChannelState } from "../lib/channelState.svelte";
+  import { UPDATE_EDIT_BLOCKED_MSG } from "../lib/update";
   import type { UpdateState } from "../lib/updateState.svelte";
   import { LOG_LIMIT } from "../lib/limits";
 
@@ -286,6 +287,10 @@
 
   // --- 分组操作 ---
   async function handleCreateGroup() {
+    if (update.editingBlocked) {
+      onToast(UPDATE_EDIT_BLOCKED_MSG);
+      return;
+    }
     if (!newGroupName.trim()) {
       onToast("请输入新分组名称");
       return;
@@ -306,6 +311,10 @@
   }
 
   function startEditGroup(g: GroupSummary) {
+    if (update.editingBlocked) {
+      onToast(UPDATE_EDIT_BLOCKED_MSG);
+      return;
+    }
     editingGroupId = g.id;
     editGroupName = g.name;
     editGroupIcon = g.icon || "◇";
@@ -362,11 +371,19 @@
 
   // --- 导入 / 备份 / 同步 / 改主密码 / 应急卡 ---
   async function handlePick1pux() {
+    if (update.editingBlocked) {
+      onToast(UPDATE_EDIT_BLOCKED_MSG);
+      return;
+    }
     const picked = await bridge.pickOpenFile("选择 1Password 导出的 .1pux 文件", ["1pux"]);
     if (picked) importPath = picked;
   }
 
   async function handleRunImport() {
+    if (update.editingBlocked) {
+      onToast(UPDATE_EDIT_BLOCKED_MSG);
+      return;
+    }
     if (!importPath.trim()) {
       onToast("请先选择或填写 .1pux 文件路径");
       return;
@@ -452,6 +469,10 @@
   }
 
   async function handleRestoreBackup() {
+    if (update.editingBlocked) {
+      onToast(UPDATE_EDIT_BLOCKED_MSG);
+      return;
+    }
     if (!restorePath.trim()) {
       const picked = await bridge.pickOpenFile("选择 .1e9pw 加密备份文件", ["1e9pw"]);
       if (picked) restorePath = picked;
@@ -747,6 +768,8 @@
           <button
             type="button"
             class="pw-btn pw-btn--glass pw-btn--sm"
+            disabled={update.editingBlocked}
+            title={update.editingBlocked ? UPDATE_EDIT_BLOCKED_MSG : undefined}
             onclick={() => onCreateWithTemplate(t.id)}
           >
             <Icon name="plus" size={14} /> 新建条目
@@ -1095,10 +1118,17 @@
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <div class="pw-input-group" style="flex:1;min-width:220px">
-                <input type="text" class="pw-input pw-mono" bind:value={importPath} placeholder="选择或输入 .1pux 文件路径…" />
-                <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" onclick={handlePick1pux}>选择文件</button>
+                <input type="text" class="pw-input pw-mono" disabled={update.editingBlocked} bind:value={importPath} placeholder="选择或输入 .1pux 文件路径…" />
+                <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" disabled={update.editingBlocked} onclick={handlePick1pux}>选择文件</button>
               </div>
-              <button type="button" class="pw-btn pw-btn--primary" onclick={handleRunImport}>
+              <button
+                type="button"
+                class="pw-btn pw-btn--primary"
+                data-testid="run-import-btn"
+                disabled={update.editingBlocked}
+                title={update.editingBlocked ? UPDATE_EDIT_BLOCKED_MSG : undefined}
+                onclick={handleRunImport}
+              >
                 执行导入
               </button>
             </div>

@@ -25,6 +25,7 @@
     type TotpValue
   } from "@1e9pw/ui-shared";
   import type { DesktopBridge } from "../lib/transport";
+  import { UPDATE_EDIT_BLOCKED_MSG } from "../lib/update";
 
   interface Props {
     bridge: DesktopBridge;
@@ -33,6 +34,8 @@
     initialTemplateId?: string;
     /** 每次点“新建”加一，用来重新初始化新建草稿 */
     draftKey?: number;
+    /** 更新安装进行中时禁止进入编辑或改动条目 */
+    editingBlocked?: boolean;
     /** 有没有未保存的输入（给 App 判断再次新建时要不要确认） */
     dirty?: boolean;
     groups: GroupSummary[];
@@ -58,6 +61,7 @@
     initialGroupId = null,
     initialTemplateId = "login",
     draftKey = 0,
+    editingBlocked = false,
     dirty = $bindable(false),
     groups,
     templates,
@@ -300,6 +304,10 @@
   });
 
   function enterEditMode() {
+    if (editingBlocked) {
+      onToast(UPDATE_EDIT_BLOCKED_MSG);
+      return;
+    }
     if (!detail) return;
     editTitle = detail.title;
     editGroupId = detail.group_id;
@@ -691,6 +699,10 @@
   }
 
   async function handleRollback(ver: number) {
+    if (editingBlocked) {
+      onToast(UPDATE_EDIT_BLOCKED_MSG);
+      return;
+    }
     if (!detail) return;
     const res = await bridge.request({
       type: "restore_item",
@@ -720,6 +732,10 @@
   }
 
   async function handleUploadAttachment() {
+    if (editingBlocked) {
+      onToast(UPDATE_EDIT_BLOCKED_MSG);
+      return;
+    }
     if (!detail) return;
     const picked = await bridge.pickOpenFile("选择要加密上传的附件（≤ 100 MB）", []);
     if (picked) {
@@ -883,6 +899,8 @@
             type="button"
             class="pw-btn pw-btn--primary pw-btn--sm"
             data-testid="enter-edit-btn"
+            disabled={editingBlocked}
+            title={editingBlocked ? UPDATE_EDIT_BLOCKED_MSG : undefined}
             onclick={enterEditMode}
           >
             编辑条目
