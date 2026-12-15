@@ -685,13 +685,13 @@ impl ServerHandler for PwMcp {
                 "HTTP 方式未开启 run，请在 设置 → AI 接入 → HTTP 服务 里打开",
             ));
         }
-        let Ok(_permit) = self
-            .http
-            .as_ref()
-            .map(|limit| limit.try_acquire())
-            .transpose()
-        else {
-            return Ok(error("当前 HTTP 会话繁忙，请稍后重试"));
+        // 每个 HTTP 会话最多 2 个调用同时进行，多出的排队（取消请求时随 future 一起放弃排队）。
+        let _permit = match &self.http {
+            Some(limit) => match limit.acquire().await {
+                Ok(permit) => Some(permit),
+                Err(_) => return Ok(error("HTTP 服务正在关闭")),
+            },
+            None => None,
         };
         let name = self.http.as_ref().map(|_| {
             context

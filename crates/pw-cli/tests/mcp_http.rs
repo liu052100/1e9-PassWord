@@ -191,7 +191,7 @@ async fn http_auth_and_tools() {
     let mut clients = fake.state.lock().unwrap().http_clients.clone();
     clients.sort();
     assert_eq!(clients, ["另一个客户端", "测试客户端", "测试客户端"]);
-    // 让第一条会话的两个调用都停在 agent，应只拒绝它的第三个调用。
+    // 让第一条会话的两个调用都停在 agent：它的第三个调用排队等名额（不报错），另一会话不受影响。
     let hold = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
     fake.state.lock().unwrap().hold_lists = Some(hold.clone());
     let pressure = async {
@@ -199,14 +199,17 @@ async fn http_auth_and_tools() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         fake.state.lock().unwrap().hold_lists = None;
-        let busy = client.call_tool(list()).await.unwrap();
-        assert_eq!(busy.is_error, Some(true));
-        assert!(busy
-            .content
-            .iter()
-            .any(|c| c.as_text().is_some_and(|t| t.text.contains("繁忙"))));
+        let third = client.call_tool(list());
+        tokio::pin!(third);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), &mut third)
+                .await
+                .is_err(),
+            "第三个调用应排队等待"
+        );
         assert_ne!(second.call_tool(list()).await.unwrap().is_error, Some(true));
         hold.add_permits(2);
+        assert_ne!(third.await.unwrap().is_error, Some(true));
     };
     let (one, two, ()) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(client.call_tool(list()), client.call_tool(list()), pressure)
