@@ -121,6 +121,7 @@ where
         mcp_http_client: None,
         id: 0,
         request: Request::Hello(Hello {
+            mcp_http_credential: None,
             channel: Channel::Browser,
             client_version: env!("CARGO_PKG_VERSION").to_string(),
             protocol_version: PROTOCOL_VERSION,

@@ -11,7 +11,7 @@ use rmcp::{
     ServiceExt,
 };
 use std::{process::Stdio, time::Duration};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 
 fn free_port() -> u16 {
     std::net::TcpListener::bind(("127.0.0.1", 0))
@@ -30,11 +30,10 @@ fn http(url: &str) -> reqwest::RequestBuilder {
         .post(url)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn http_auth_and_tools() {
-    let fake = FakeAgent::start();
-    let port = free_port();
-    let url = format!("http://127.0.0.1:{port}/mcp");
+async fn start(
+    fake: &FakeAgent,
+    port: u16,
+) -> (tokio::process::Child, tokio::process::ChildStdin, String) {
     let mut child = tokio::process::Command::from(fake.command(&[
         "mcp",
         "--http",
@@ -48,17 +47,71 @@ async fn http_auth_and_tools() {
     .unwrap();
     let token = pw_core::encoding::encode_b64(&[7; 32]);
     let mut stdin = child.stdin.take().unwrap();
-    stdin
-        .write_all(format!("{token}\n").as_bytes())
-        .await
-        .unwrap();
+    pw_proto::codec::write_frame_async(
+        &mut stdin,
+        &McpHttpStartup {
+            token: token.clone().into(),
+            credential: pw_core::encoding::encode_b64(&[9; 32]).into(),
+            allow_run: false,
+        },
+    )
+    .await
+    .unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let ready = tokio::time::timeout(Duration::from_secs(15), lines.next_line())
         .await
         .unwrap()
         .unwrap();
     assert!(ready.as_deref() == Some("READY"));
+    (child, stdin, token)
+}
+
+#[tokio::test]
+async fn http_exits_on_parent_eof() {
+    let fake = FakeAgent::start();
+    let (mut child, stdin, _) = start(&fake, free_port()).await;
+    drop(stdin);
+    assert!(tokio::time::timeout(Duration::from_secs(5), child.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_auth_and_tools() {
+    let fake = FakeAgent::start();
+    let port = free_port();
+    let url = format!("http://127.0.0.1:{port}/mcp");
+    let (mut child, _stdin, token) = start(&fake, port).await;
+    let host = format!("localhost:{port}");
+    let origin = format!("http://{host}");
+    let local = http(&url)
+        .header("Host", &host)
+        .header("Origin", &origin)
+        .bearer_auth(&token)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .json(&serde_json::json!({
+            "jsonrpc":"2.0", "id":1, "method":"initialize",
+            "params":{"protocolVersion":"2025-11-25","capabilities":{},
+                      "clientInfo":{"name":"demo","version":"1"}}
+        }));
     for (request, code) in [
+        (local, 200),
+        (http(&url).header("Host", &host).header("Host", &host), 403),
+        (
+            http(&url)
+                .header("Origin", &origin)
+                .header("Origin", &origin),
+            403,
+        ),
+        (http(&url).bearer_auth(&token).bearer_auth(&token), 401),
+        (
+            http(&url).header("Host", format!("localhost:{}", port - 1)),
+            403,
+        ),
+        (http(&url).header("Origin", "null"), 403),
         (http(&url).header("Host", "example.invalid"), 403),
         (http(&url).header("Origin", "https://example.invalid"), 403),
         (
@@ -78,14 +131,23 @@ async fn http_auth_and_tools() {
     ] {
         let reply = request.send().await.unwrap();
         assert_eq!(reply.status().as_u16(), code);
-        assert!(!reply.text().await.unwrap().contains(&token));
+        if code == 401 {
+            assert_eq!(reply.headers().get("www-authenticate").unwrap(), "Bearer");
+        }
+        if code != 200 {
+            assert!(!reply.text().await.unwrap().contains(&token));
+        }
     }
     let transport = StreamableHttpClientTransport::from_config(
         StreamableHttpClientTransportConfig::with_uri(url.clone()).auth_header(token.clone()),
     );
     let mut info = rmcp::model::ClientConfig::default();
-    info.client_info.name = "测试\r\n客户端".into();
+    info.client_info.name = "测试！()《》\r\n客户端".into();
     let client = info.serve(transport).await.unwrap();
+    assert!(client
+        .peer_info()
+        .and_then(|i| i.instructions.clone())
+        .is_some_and(|s| s.contains("HTTP 方式未开启 run")));
     let mut names: Vec<_> = client
         .list_all_tools()
         .await
@@ -96,8 +158,16 @@ async fn http_auth_and_tools() {
     names.sort();
     assert_eq!(
         names,
-        ["create", "get", "get_ref", "list", "run", "search", "totp", "update"]
+        ["create", "get", "get_ref", "list", "search", "totp", "update"]
     );
+    let denied = client
+        .call_tool(CallToolRequestParams::new("run").with_arguments(Default::default()))
+        .await
+        .unwrap();
+    assert_eq!(denied.is_error, Some(true));
+    assert!(denied.content.iter().any(|c| c
+        .as_text()
+        .is_some_and(|t| t.text == "HTTP 方式未开启 run，请在 设置 → AI 接入 → HTTP 服务 里打开")));
     let result = client
         .call_tool(CallToolRequestParams::new("list").with_arguments(Default::default()))
         .await
@@ -121,6 +191,30 @@ async fn http_auth_and_tools() {
     let mut clients = fake.state.lock().unwrap().http_clients.clone();
     clients.sort();
     assert_eq!(clients, ["另一个客户端", "测试客户端", "测试客户端"]);
+    // 让第一条会话的两个调用都停在 agent，应只拒绝它的第三个调用。
+    let hold = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    fake.state.lock().unwrap().hold_lists = Some(hold.clone());
+    let pressure = async {
+        while fake.state.lock().unwrap().http_clients.len() < 5 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        fake.state.lock().unwrap().hold_lists = None;
+        let busy = client.call_tool(list()).await.unwrap();
+        assert_eq!(busy.is_error, Some(true));
+        assert!(busy
+            .content
+            .iter()
+            .any(|c| c.as_text().is_some_and(|t| t.text.contains("繁忙"))));
+        assert_ne!(second.call_tool(list()).await.unwrap().is_error, Some(true));
+        hold.add_permits(2);
+    };
+    let (one, two, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(client.call_tool(list()), client.call_tool(list()), pressure)
+    })
+    .await
+    .unwrap();
+    assert_ne!(one.unwrap().is_error, Some(true));
+    assert_ne!(two.unwrap().is_error, Some(true));
     assert_eq!(fake.hellos(), [Channel::Mcp]);
     fake.state.lock().unwrap().disable_notice.notify_one();
     assert_eq!(
@@ -151,8 +245,7 @@ async fn managed_http_switches_rotate_and_busy_port() {
     cfg.mcp_http_exe = Some(env!("CARGO_BIN_EXE_pw").into());
     cfg.default_backup_dir = tmp.path().join("backups");
     let agent = Agent::open(cfg).unwrap();
-    let listener = ipc::Listener::bind(&addr).unwrap();
-    let server = tokio::spawn(ipc::serve(listener, agent.clone()));
+    let mut listener = ipc::Listener::bind(&addr).unwrap();
     let desktop = Caller::channel(Channel::Desktop);
     assert!(matches!(
         agent
@@ -175,6 +268,7 @@ async fn managed_http_switches_rotate_and_busy_port() {
                     enabled,
                     port,
                     rotate_token,
+                    allow_run: None,
                 }),
             )
             .await
@@ -184,10 +278,55 @@ async fn managed_http_switches_rotate_and_busy_port() {
         s
     };
     let busy = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let err = configure(Some(true), Some(busy.local_addr().unwrap().port()), None).await;
+    // 托管进程停在 hello，桌面仍能修改命令行入口。
+    let waiting = async {
+        let (stream, peer) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let reply = tokio::time::timeout(
+            Duration::from_secs(1),
+            agent.handle(
+                &desktop,
+                Request::ChannelConfig(ChannelConfigRequest {
+                    cli: Some(false),
+                    mcp: None,
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(reply,Response::ChannelSettings(s) if !s.cli));
+        tokio::spawn(ipc::handle_connection(stream, peer, agent.clone()));
+    };
+    let (err, ()) = tokio::join!(
+        configure(Some(true), Some(busy.local_addr().unwrap().port()), None),
+        waiting
+    );
+    let server = tokio::spawn(ipc::serve(listener, agent.clone()));
     assert!(!err.running && err.error.unwrap().contains("占用"));
     let first = configure(None, Some(free_port()), None).await;
-    assert!(first.running && first.error.is_none());
+    assert!(first.running && first.error.is_none() && !first.allow_run);
+    let Response::McpHttpSettings(changed) = agent
+        .handle(
+            &desktop,
+            Request::McpHttpConfig(McpHttpConfigRequest {
+                allow_run: Some(true),
+                ..Default::default()
+            }),
+        )
+        .await
+    else {
+        panic!()
+    };
+    assert!(changed.running && changed.allow_run);
+    let before = StreamableHttpClientTransport::from_config(
+        StreamableHttpClientTransportConfig::with_uri(changed.url)
+            .auth_header(first.token.as_ref().unwrap().expose()),
+    );
+    let session = ().serve(before).await.unwrap();
+    assert_eq!(session.list_all_tools().await.unwrap().len(), 8);
+    session.cancel().await.unwrap();
     let old = first.token.unwrap();
     let next = configure(None, None, Some(true)).await;
     assert!(next.running);

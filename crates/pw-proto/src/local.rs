@@ -43,6 +43,15 @@ pub struct ClientMessage {
     pub request: Request,
 }
 
+/// 净化 HTTP 客户端自报名称，限制确认框内的文字长度和标点。
+pub fn mcp_client_name(input: &str) -> String {
+    input
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+        .take(32)
+        .collect()
+}
+
 /// agent → 客户端。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentMessage {
@@ -260,6 +269,9 @@ impl Request {
 /// `hello`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
+    /// 托管 HTTP 子进程的一次性凭据。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_http_credential: Option<SecretString>,
     /// 渠道（cli / mcp / browser / desktop）
     pub channel: Channel,
     /// 客户端版本
@@ -826,6 +838,8 @@ pub const MCP_HTTP_PORT: u16 = 7865;
 /// 字段全空时仅查询。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpHttpConfigRequest {
+    /// 显式允许 HTTP 调用 run。
+    pub allow_run: Option<bool>,
     /// HTTP 开关。
     pub enabled: Option<bool>,
     /// 本机端口（1024–65535）。
@@ -834,9 +848,23 @@ pub struct McpHttpConfigRequest {
     pub rotate_token: Option<bool>,
 }
 
+/// agent 经标准输入传给托管子进程的首帧，仅供这两个进程使用。
+#[derive(Serialize, Deserialize)]
+pub struct McpHttpStartup {
+    /// 客户端访问令牌。
+    pub token: SecretString,
+    /// 本次启动的握手凭据。
+    pub credential: SecretString,
+    /// 是否注册 run。
+    pub allow_run: bool,
+}
+
 /// 不含凭据的状态摘要。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpHttpStatus {
+    /// HTTP 能否执行命令，默认关闭。
+    #[serde(default)]
+    pub allow_run: bool,
     /// HTTP 开关。
     pub enabled: bool,
     /// 已成功监听。
@@ -848,6 +876,9 @@ pub struct McpHttpStatus {
 /// 仅供桌面设置页使用。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpHttpSettings {
+    /// HTTP 能否执行命令，默认关闭。
+    #[serde(default)]
+    pub allow_run: bool,
     /// HTTP 开关。
     pub enabled: bool,
     /// 本机端口。
@@ -1617,6 +1648,7 @@ mod tests {
             mcp_http_client: None,
             id: 7,
             request: Request::Hello(Hello {
+                mcp_http_credential: None,
                 channel: Channel::Mcp,
                 client_version: "0.1.0".into(),
                 protocol_version: 1,
@@ -1694,11 +1726,20 @@ mod tests {
 
     #[test]
     fn mcp_http_wire_format() {
+        let hello: Request = serde_json::from_value(json!({"type":"hello","channel":"mcp","client_version":"test","mcp_http_credential":"fake-once"})).unwrap();
+        assert!(!format!("{hello:?}").contains("fake-once"));
+        assert!(matches!(
+            hello,
+            Request::Hello(Hello {
+                mcp_http_credential: Some(_),
+                ..
+            })
+        ));
         let req: Request = serde_json::from_value(json!({"type":"mcp_http_config"})).unwrap();
         assert_eq!(req, Request::McpHttpConfig(Default::default()));
         assert!(req.works_while_locked());
         assert_eq!(serde_json::to_value(&req).unwrap()["type"], req.name());
-        let wire = json!({"type":"mcp_http_config","enabled":true,"port":1024,"rotate_token":true});
+        let wire = json!({"type":"mcp_http_config","enabled":true,"port":1024,"rotate_token":true,"allow_run":true});
         let command: Request = serde_json::from_value(wire.clone()).unwrap();
         assert_eq!(serde_json::to_value(command).unwrap(), wire);
         assert!(
@@ -1706,6 +1747,7 @@ mod tests {
                 .is_err()
         );
         let reply = Response::McpHttpSettings(McpHttpSettings {
+            allow_run: true,
             enabled: true,
             running: false,
             port: 7865,
@@ -1716,6 +1758,12 @@ mod tests {
         assert!(!format!("{reply:?}").contains("test-http-secret"));
         let v = serde_json::to_value(&reply).unwrap();
         assert_eq!(v["type"], "mcp_http_settings");
+        assert_eq!(v["allow_run"], true);
+        let mut legacy = v.clone();
+        legacy.as_object_mut().unwrap().remove("allow_run");
+        assert!(
+            matches!(serde_json::from_value::<Response>(legacy).unwrap(),Response::McpHttpSettings(s) if !s.allow_run)
+        );
         assert_eq!(serde_json::from_value::<Response>(v).unwrap(), reply);
     }
 
@@ -1738,6 +1786,7 @@ mod tests {
             ssh_agent: None,
             channels: Default::default(),
             mcp_http: Some(McpHttpStatus {
+                allow_run: false,
                 enabled: true,
                 port: 7865,
                 running: true,

@@ -53,6 +53,7 @@ pub struct State {
     /// 本机接入开关（测试 `pw mcp` 被关掉时退出）
     pub channels: ChannelSettings,
     pub http_clients: Vec<String>,
+    pub hold_lists: Option<Arc<tokio::sync::Semaphore>>,
     pub disable_notice: Arc<tokio::sync::Notify>,
     /// 收到的请求（渠道，请求）
     pub log: Vec<(Channel, Request)>,
@@ -146,6 +147,7 @@ impl State {
             initialized: true,
             channels: ChannelSettings::default(),
             http_clients: vec![],
+            hold_lists: None,
             disable_notice: Arc::default(),
             log: Vec::new(),
             join_polls: 0,
@@ -818,6 +820,11 @@ where
                 _ => break,
             }
         };
+        let hold = if matches!(msg.request, Request::List(_)) {
+            state.lock().unwrap().hold_lists.clone()
+        } else {
+            None
+        };
         if let Some(client) = msg.mcp_http_client {
             state.lock().unwrap().http_clients.push(client);
         }
@@ -826,6 +833,14 @@ where
             id: msg.id,
             response: resp,
         };
+        if let Some(hold) = hold {
+            let writer = wr.clone();
+            tokio::spawn(async move {
+                let _permit = hold.acquire().await.unwrap();
+                let _ = write_frame_async(&mut *writer.lock().await, &out).await;
+            });
+            continue;
+        }
         if write_frame_async(&mut *wr.lock().await, &out)
             .await
             .is_err()

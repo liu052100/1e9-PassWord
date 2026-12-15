@@ -71,14 +71,14 @@ pub fn disabled_after_error(channel: Channel) -> AgentError {
 
 /// 渠道被关掉时的拒绝（请求被拦，或连接被断开前发给对方的通知）。
 pub fn disabled_error(channel: Channel) -> AgentError {
-    let what = match channel {
-        Channel::Mcp => "MCP",
-        _ => "命令行",
+    let (what, page) = match channel {
+        Channel::Mcp => ("MCP", "AI 接入"),
+        _ => ("命令行", "命令行"),
     };
     AgentError::denied(
         DeniedReason::ChannelDisabled,
         format!(
-            "{what}已在 1e9-PassWord 桌面程序里关闭；要用请在桌面程序「设置 → 本机接入」里打开（AI 智能体请告诉用户，不要绕过）"
+            "{what}已在 1e9-PassWord 桌面程序里关闭；要用请在桌面程序「设置 → {page}」里打开（AI 智能体请告诉用户，不要绕过）"
         ),
     )
 }

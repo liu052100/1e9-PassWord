@@ -2,6 +2,7 @@
 //!
 //! 一条连接上可以并发多个请求（MCP 会并发调用工具）：写入串行，读由后台任务按 `id` 分发。
 
+use pw_core::model::SecretString;
 use pw_proto::codec::{read_frame_async, write_frame_async, FrameError};
 use pw_proto::local::{
     AgentMessage, Channel, ClientMessage, DeniedReason, Hello, HelloReply, LocalError,
@@ -13,6 +14,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, WriteHalf};
 use tokio::sync::{oneshot, Mutex, Notify};
+use tokio_util::sync::CancellationToken;
 
 /// 覆盖本机通道地址（两个平台都认；和 pw-agent 一致）。
 pub const ENV_PIPE: &str = "PW_PIPE_NAME";
@@ -189,18 +191,22 @@ async fn handshake_conn(
     stream: Box<dyn Stream>,
     channel: Channel,
     disabled: Arc<DisabledSignal>,
+    managed: Option<(SecretString, CancellationToken)>,
 ) -> Result<(Conn, HelloReply), ClientError> {
     let (mut rd, mut wr) = tokio::io::split(stream);
+    let (credential, closed) = managed.unzip();
     let hello = ClientMessage {
         mcp_http_client: None,
         id: 0,
         request: Request::Hello(Hello {
+            mcp_http_credential: credential,
             channel,
             client_version: env!("CARGO_PKG_VERSION").to_string(),
             protocol_version: PROTOCOL_VERSION,
         }),
     };
     write_frame_async(&mut wr, &hello).await?;
+    drop(hello);
     let reply = read_frame_async::<_, AgentMessage>(&mut rd)
         .await?
         .ok_or(ClientError::Closed)?;
@@ -235,6 +241,9 @@ async fn handshake_conn(
         }
         // 断开：丢掉所有等待者（request() 会得到 Closed），并标记之后不能再登记
         *p2.lock().unwrap() = None;
+        if let Some(closed) = closed {
+            closed.cancel();
+        }
     });
     Ok((
         Conn {
@@ -253,7 +262,7 @@ async fn open_conn(
     disabled: Arc<DisabledSignal>,
 ) -> Result<(Conn, HelloReply), ClientError> {
     let stream = connect_raw(addr).await?;
-    handshake_conn(stream, channel, disabled).await
+    handshake_conn(stream, channel, disabled, None).await
 }
 
 /// 同一个计时器覆盖等锁、建连、拉起和最后一次握手。
@@ -327,11 +336,31 @@ impl AgentClient {
         ))
     }
 
+    /// 托管进程的一次性凭据不可重放，断线后由 agent 重新启动。
+    pub(crate) async fn managed_http(
+        credential: SecretString,
+        closed: CancellationToken,
+    ) -> Result<Self, ClientError> {
+        let disabled = Arc::<DisabledSignal>::default();
+        let (conn, hello) = connect_timeout(async {
+            let stream = connect_raw(&channel_address()).await?;
+            handshake_conn(
+                stream,
+                Channel::Mcp,
+                disabled.clone(),
+                Some((credential, closed)),
+            )
+            .await
+        })
+        .await?;
+        Ok(Self::from_parts(None, Channel::Mcp, conn, hello, disabled))
+    }
+
     /// 在已有连接上握手（这条连接断了就不再重连）。
     pub async fn handshake(stream: Box<dyn Stream>, channel: Channel) -> Result<Self, ClientError> {
         let disabled = Arc::<DisabledSignal>::default();
         let (conn, hello) =
-            connect_timeout(handshake_conn(stream, channel, disabled.clone())).await?;
+            connect_timeout(handshake_conn(stream, channel, disabled.clone(), None)).await?;
         Ok(Self::from_parts(None, channel, conn, hello, disabled))
     }
 

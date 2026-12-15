@@ -220,6 +220,7 @@ mod tests {
                 mcp_http_client: None,
                 id: 1,
                 request: Request::Hello(Hello {
+                    mcp_http_credential: None,
                     channel: Channel::Cli,
                     client_version: "0.1.0".into(),
                     protocol_version: PROTOCOL_VERSION,

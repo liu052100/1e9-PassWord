@@ -286,6 +286,16 @@ where
     serve_stream(stream, peer, agent, &Slots::new()).await;
 }
 
+pub(crate) fn connection_access(
+    agent: &Agent,
+    channel: Channel,
+    credential: Option<&pw_core::model::SecretString>,
+) -> (bool, usize) {
+    let managed =
+        channel == Channel::Mcp && credential.is_some_and(|value| agent.http.pending.claim(value));
+    (managed, if managed { 16 } else { 4 })
+}
+
 async fn serve_stream<S>(mut stream: S, peer: Peer, agent: Arc<Agent>, slots: &Slots)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -334,6 +344,8 @@ where
         reject(&mut stream, id, &pool.full_message).await;
         return;
     };
+    let (managed, limit) = connection_access(&agent, channel, hello.mcp_http_credential.as_ref());
+    drop(hello);
     let mut switches = agent.subscribe_channels();
     let gate = ChannelGate::new(channel, &switches.borrow_and_update());
     let reply = AgentMessage {
@@ -423,14 +435,18 @@ where
                     requests.detach_all();
                     break;
                 }
-                _ = requests.join_next(), if requests.len() >= 4 => continue,
-                ev = frames.recv(), if requests.len() < 4 => ev,
+                _ = requests.join_next(), if requests.len() >= limit => continue,
+                ev = frames.recv(), if requests.len() < limit => ev,
             };
             match ev {
                 Some(Incoming::Msg(mut m)) => {
                     let agent = agent.clone();
                     let tx = tx.clone();
-                    let caller = caller.clone().with_http_client(m.mcp_http_client.take());
+                    let caller = if managed {
+                        caller.clone().with_http_client(m.mcp_http_client.take())
+                    } else {
+                        caller.clone()
+                    };
                     requests.spawn(async move {
                         let response = agent.handle_on(&caller, m.request, gate).await;
                         let _ = tx.send(AgentMessage { id: m.id, response }).await;
@@ -603,6 +619,7 @@ impl Client {
         let mut c = Self { rd, wr, next_id: 1 };
         let hello = c
             .call(Request::Hello(Hello {
+                mcp_http_credential: None,
                 channel,
                 client_version: crate::VERSION.into(),
                 protocol_version: PROTOCOL_VERSION,

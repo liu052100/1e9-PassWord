@@ -148,7 +148,7 @@ fn truncate_middle(s: &str, max: usize) -> String {
 }
 
 /// 控制字符、行/段分隔符、隐式方向与零宽格式字符换成空格，防止伪造多行或颠倒说明。
-pub(crate) fn unsafe_char(c: char) -> bool {
+fn unsafe_char(c: char) -> bool {
     c.is_control()
         || (c.is_whitespace() && c != ' ')
         || matches!(

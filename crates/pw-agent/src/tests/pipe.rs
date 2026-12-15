@@ -461,6 +461,7 @@ async fn pending_reveals_are_not_delivered_after_channel_is_closed() {
             mcp_http_client: None,
             id: 1,
             request: Request::Hello(Hello {
+                mcp_http_credential: None,
                 channel: Channel::Mcp,
                 client_version: "test".into(),
                 protocol_version: PROTOCOL_VERSION,
@@ -581,6 +582,7 @@ async fn channel_change_does_not_corrupt_half_read_frame() {
             mcp_http_client: None,
             id: 1,
             request: Request::Hello(Hello {
+                mcp_http_credential: None,
                 channel: Channel::Cli,
                 client_version: "test".into(),
                 protocol_version: PROTOCOL_VERSION,
@@ -782,6 +784,7 @@ async fn close_and_reopen_during_hello_retires_the_connection() {
                 mcp_http_client: None,
                 id: 1,
                 request: Request::Hello(Hello {
+                    mcp_http_credential: None,
                     channel: Channel::Mcp,
                     client_version: "test".into(),
                     protocol_version: PROTOCOL_VERSION,
@@ -825,6 +828,7 @@ async fn slow_reader_gets_notice_instead_of_second_queued_value() {
                 mcp_http_client: None,
                 id: 0,
                 request: Request::Hello(Hello {
+                    mcp_http_credential: None,
                     channel: Channel::Cli,
                     client_version: "test".into(),
                     protocol_version: PROTOCOL_VERSION,

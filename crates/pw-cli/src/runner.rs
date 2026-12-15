@@ -6,9 +6,7 @@ use crate::lookup::Requester;
 use crate::mask::Masker;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use pw_core::model::SecretString;
-use pw_proto::local::{
-    Channel, Denied, DeniedReason, Request, ResolveRefsRequest, Response, RevealPurpose,
-};
+use pw_proto::local::{Channel, Request, ResolveRefsRequest, Response, RevealPurpose};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -156,17 +154,9 @@ pub async fn resolve_env<R: Requester>(
     if refs.is_empty() {
         let st = expect!(r.call(Request::Status).await?, Response::Status)?;
         if !st.channels.allows(channel) {
-            let what = if channel == Channel::Mcp {
-                "MCP"
-            } else {
-                "命令行"
-            };
-            return Err(CliError::Denied(Denied {
-                reason: DeniedReason::ChannelDisabled,
-                message: format!(
-                    "{what}已在 1e9-PassWord 桌面程序里关闭；要用请在桌面程序「设置 → 本机接入」里打开（AI 智能体请告诉用户，不要绕过）"
-                ),
-            }));
+            return Err(crate::error::fail(
+                pw_agent::policy::disabled_error(channel).into_response(),
+            ));
         }
     } else {
         let resolved = expect!(

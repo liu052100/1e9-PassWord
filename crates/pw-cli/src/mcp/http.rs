@@ -2,20 +2,21 @@ use super::{CliError, CliResult, PwMcp};
 use axum::{
     extract::{Request, State},
     http::{
-        header::{AUTHORIZATION, HOST, ORIGIN},
+        header::{AUTHORIZATION, HOST, ORIGIN, WWW_AUTHENTICATE},
         StatusCode,
     },
     middleware::{self, Next},
-    response::Response,
+    response::{IntoResponse, Response},
     Router,
 };
 use pw_core::model::SecretString;
+use pw_proto::local::McpHttpStartup;
 use rmcp::transport::streamable_http_server::{
     session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
 };
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
@@ -51,10 +52,11 @@ async fn authorize(
     let mut auth = headers.get_all(AUTHORIZATION).iter();
     let token = auth
         .next()
-        .and_then(|h| h.as_bytes().strip_prefix(b"Bearer "))
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-    if auth.next().is_some() || !bool::from(token.ct_eq(access.token.expose().as_bytes())) {
-        return Err(StatusCode::UNAUTHORIZED);
+        .and_then(|h| h.as_bytes().strip_prefix(b"Bearer "));
+    if auth.next().is_some()
+        || !token.is_some_and(|t| bool::from(t.ct_eq(access.token.expose().as_bytes())))
+    {
+        return Ok((StatusCode::UNAUTHORIZED, [(WWW_AUTHENTICATE, "Bearer")]).into_response());
     }
     if access.cancel.is_cancelled() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
@@ -63,35 +65,44 @@ async fn authorize(
     Ok(next.run(req).await)
 }
 
+pub(super) async fn read_startup(
+    input: &mut (impl AsyncRead + Unpin),
+) -> CliResult<McpHttpStartup> {
+    let invalid = || CliError::Other("MCP HTTP 启动信息无效".into());
+    // 帧编解码器在释放前清零原始 JSON，校验用的解码副本也必须擦除。
+    let frame: McpHttpStartup = pw_proto::codec::read_frame_async(input)
+        .await
+        .map_err(|_| invalid())?
+        .ok_or_else(invalid)?;
+    for value in [&frame.token, &frame.credential] {
+        let bytes =
+            Zeroizing::new(pw_core::encoding::decode_b64(value.expose()).map_err(|_| invalid())?);
+        if bytes.len() != 32 {
+            return Err(invalid());
+        }
+    }
+    Ok(frame)
+}
+
+fn session_limit() -> Arc<tokio::sync::Semaphore> {
+    Arc::new(tokio::sync::Semaphore::new(2))
+}
+
 pub(super) async fn serve(
     mut server: PwMcp,
     port: u16,
     cancel: CancellationToken,
+    mut input: tokio::io::Stdin,
+    token: SecretString,
+    allow_run: bool,
 ) -> CliResult<()> {
-    // 第一行是令牌，后续 EOF 表示 agent 要求停止或已经退出。
-    let mut input = BufReader::new(tokio::io::stdin());
-    let mut line = Zeroizing::new(String::new());
-    let invalid = || CliError::Other("MCP HTTP 缺少有效的本机令牌".into());
-    (&mut input)
-        .take(128)
-        .read_line(&mut line)
-        .await
-        .map_err(|_| invalid())?;
-    let token = line
-        .strip_suffix('\n')
-        .ok_or_else(invalid)?
-        .trim_end_matches('\r');
-    if !pw_core::encoding::decode_b64(token).is_ok_and(|v| v.len() == 32) {
-        return Err(invalid());
-    }
     let hosts = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
     let access = Arc::new(Access {
         origins: hosts.each_ref().map(|h| format!("http://{h}")),
         hosts,
-        token: token.into(),
+        token,
         cancel: cancel.clone(),
     });
-    drop(line);
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|e| {
@@ -102,12 +113,18 @@ pub(super) async fn serve(
                 CliError::Other("MCP HTTP 无法监听本机端口".into())
             }
         })?;
-    server.http = true;
+    if !allow_run {
+        server.tool_router.disable_route("run");
+    }
     let mut config = StreamableHttpServerConfig::default();
     config.cancellation_token = cancel;
     config.max_request_body_bytes = 1024 * 1024;
     let service = StreamableHttpService::new(
-        move || Ok(server.clone()),
+        move || {
+            let mut session = server.clone();
+            session.http = Some(session_limit());
+            Ok(session)
+        },
         Arc::new(LocalSessionManager::default()),
         config,
     );
@@ -121,5 +138,33 @@ pub(super) async fn serve(
             _ => Ok(()),
         },
         result = axum::serve(listener,app) => result.map_err(|_| CliError::Other("MCP HTTP 服务中断".into())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn startup_rejects_malformed_secrets_without_echo() {
+        let bytes = pw_proto::codec::encode_frame(&pw_proto::local::McpHttpStartup {
+            token: "bad-test-token".into(),
+            credential: "bad-test-proof".into(),
+            allow_run: true,
+        })
+        .unwrap();
+        let result = read_startup(&mut &bytes[..]).await;
+        assert!(result.is_err());
+        let message = result.err().unwrap().to_string();
+        assert!(!message.contains("bad-test"));
+    }
+
+    #[tokio::test]
+    async fn sessions_have_two_independent_permits() {
+        let a = session_limit();
+        let b = session_limit();
+        let (_one, _two) = (a.acquire().await.unwrap(), a.acquire().await.unwrap());
+        assert!(a.try_acquire().is_err());
+        assert!(b.try_acquire().is_ok());
     }
 }

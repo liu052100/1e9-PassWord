@@ -41,7 +41,7 @@ pub struct PwMcp {
     client: Arc<AgentClient>,
     stop_runs: CancellationToken,
     runs: TaskTracker,
-    http: bool,
+    http: Option<Arc<tokio::sync::Semaphore>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -264,7 +264,7 @@ impl PwMcp {
             client: Arc::new(client),
             stop_runs: CancellationToken::new(),
             runs: TaskTracker::new(),
-            http: false,
+            http: None,
             tool_router: Self::tool_router(),
         }
     }
@@ -668,25 +668,36 @@ impl PwMcp {
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for PwMcp {
     async fn call_tool(
         &self,
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
-        let name = self.http.then(|| {
+        let error = |message: &'static str| {
+            rmcp::model::CallToolResponse::Complete(CallToolResult::error(vec![
+                ContentBlock::text(message),
+            ]))
+        };
+        if request.name == "run" && self.tool_router.is_disabled("run") {
+            return Ok(error(
+                "HTTP 方式未开启 run，请在 设置 → AI 接入 → HTTP 服务 里打开",
+            ));
+        }
+        let Ok(_permit) = self
+            .http
+            .as_ref()
+            .map(|limit| limit.try_acquire())
+            .transpose()
+        else {
+            return Ok(error("当前 HTTP 会话繁忙，请稍后重试"));
+        };
+        let name = self.http.as_ref().map(|_| {
             context
                 .peer
                 .peer_info()
-                .map(|info| {
-                    info.client_info
-                        .name
-                        .chars()
-                        .filter(|c| !c.is_control())
-                        .take(64)
-                        .collect::<String>()
-                })
+                .map(|info| mcp_client_name(&info.client_info.name))
                 .unwrap_or_default()
         });
         let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
@@ -698,7 +709,11 @@ impl ServerHandler for PwMcp {
     }
 
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
+        let config = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
+        if self.tool_router.is_disabled("run") {
+            return config.with_instructions("本机密码库。HTTP 方式未开启 run。用 list / search 找条目，用 get_ref 拿引用。只有标为“AI 可读”的条目才能通过 get / totp 返回明文。高敏感读取前先告知用户，被拒或超时不要重试。请勿索要主密码。");
+        }
+        config.with_instructions(
             "1e9-PassWord 密码库（本机）。默认不向 AI 返回任何密钥值：用 list / search 找条目，用 get_ref 拿 pw:// 引用，\
              用 run 把引用注入环境变量执行命令（输出里的密钥会被遮成 ***）。项目要长期用的密钥，把引用写进项目根目录 \
              .pw.toml 的 [env]（只有引用、没有明文，可以提交），run 和命令行 pw run -- <命令> 都会读它。\
@@ -715,7 +730,19 @@ impl ServerHandler for PwMcp {
 /// 释放内存。另外每 60 秒查一次状态：agent 会断开空闲 120 秒的连接，断开后收不到通知，靠这次查询补上。
 /// 退出用 `process::exit`：rmcp 的 stdio 读是阻塞读，父进程一直不关 stdin 时运行时没法正常收尾。
 pub async fn run(port: Option<u16>) -> CliResult<()> {
-    let client = connect_or_spawn(Channel::Mcp).await?;
+    let closed = CancellationToken::new();
+    let (client, http) = if let Some(port) = port {
+        let mut input = tokio::io::stdin();
+        let McpHttpStartup {
+            credential,
+            token,
+            allow_run,
+        } = http::read_startup(&mut input).await?;
+        let client = AgentClient::managed_http(credential, closed.clone()).await?;
+        (client, Some((port, input, token, allow_run)))
+    } else {
+        (connect_or_spawn(Channel::Mcp).await?, None)
+    };
     let initial = client.request(Request::Status).await;
     // 通知可能先于首个 status 回复到达，随后 agent 会直接断开。
     if client.disabled() {
@@ -731,8 +758,8 @@ pub async fn run(port: Option<u16>) -> CliResult<()> {
     let stop_runs = server.stop_runs.clone();
     let runs = server.runs.clone();
     let serve = async {
-        if let Some(port) = port {
-            return http::serve(server, port, accept.clone()).await;
+        if let Some((port, input, token, allow_run)) = http {
+            return http::serve(server, port, accept.clone(), input, token, allow_run).await;
         }
         let service = server
             .serve_with_ct(rmcp::transport::stdio(), accept.clone())
@@ -747,13 +774,19 @@ pub async fn run(port: Option<u16>) -> CliResult<()> {
     let result = tokio::select! {
         biased;
         _ = wait_for_disabled(&client) => None,
+        _ = closed.cancelled() => None,
         r = serve => Some(r),
     };
     accept.cancel();
     stop_runs.cancel();
     runs.close();
     let _ = tokio::time::timeout(Duration::from_secs(2), runs.wait()).await;
-    result.unwrap_or_else(|| exit_disabled())
+    match result {
+        Some(result) => result,
+        None if client.disabled() => exit_disabled(),
+        // 本机连接断开时标准输入可能仍在阻塞。
+        None => std::process::exit(crate::error::EXIT_NO_AGENT),
+    }
 }
 
 /// 掉线时可能漏掉通知。轮询过程中收到通知也要立即结束等待。
@@ -781,4 +814,4 @@ fn exit_disabled() -> ! {
 
 /// MCP 被关掉时的退出说明（写到标准错误，MCP 客户端的日志里能看到）。
 const MCP_DISABLED: &str =
-    "MCP 已在 1e9-PassWord 桌面程序里关闭（设置 → 本机接入），pw mcp 退出；重新打开后在 AI 客户端里重连 MCP";
+    "MCP 已在 1e9-PassWord 桌面程序里关闭（设置 → AI 接入），pw mcp 退出；重新打开后在 AI 客户端里重连 MCP";

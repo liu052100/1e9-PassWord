@@ -72,17 +72,13 @@ impl Caller {
     pub(crate) fn with_http_client(mut self, name: Option<String>) -> Self {
         if self.channel == Channel::Mcp {
             self.source = name.map(|s| {
-                let clean: String = s
-                    .chars()
-                    .filter(|c| !crate::confirm::unsafe_char(*c))
-                    .take(64)
-                    .collect();
+                let clean = mcp_client_name(&s);
                 let name = if clean.trim().is_empty() {
                     "未知客户端"
                 } else {
                     clean.trim()
                 };
-                format!("MCP · HTTP · {name}")
+                format!("MCP · HTTP · 「{name}」（自报）")
             });
         }
         self
@@ -126,7 +122,7 @@ pub struct Agent {
     pub(crate) store: Mutex<Store>,
     pub(crate) log: Mutex<AccessLog>,
     pub(crate) state: Mutex<Option<Unlocked>>,
-    pub(crate) rng: Mutex<AgentRng>,
+    pub(crate) rng: Arc<Mutex<AgentRng>>,
     pub(crate) confirm_gate: Arc<tokio::sync::Mutex<()>>,
     lock_epoch: AtomicU64,
     pub(crate) sync_gate: tokio::sync::Mutex<()>,
@@ -282,7 +278,7 @@ impl Agent {
             store: Mutex::new(store),
             log: Mutex::new(log),
             state: Mutex::new(None),
-            rng: Mutex::new(rng),
+            rng: Arc::new(Mutex::new(rng)),
             confirm_gate: Arc::default(),
             lock_epoch: AtomicU64::default(),
             sync_gate: tokio::sync::Mutex::new(()),

@@ -306,7 +306,7 @@ fn mcp_exits_when_disabled_in_desktop() {
     assert_eq!(out.status.code(), Some(3));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.contains("MCP 已在 1e9-PassWord 桌面程序里关闭"),
+        err.contains("MCP 已在 1e9-PassWord 桌面程序里关闭") && err.contains("设置 → AI 接入"),
         "{err}"
     );
 }

@@ -446,9 +446,8 @@ async fn status(s: &Session) -> Result<()> {
         if let Some(e) = &st.backup_error {
             println!("备份错误：{e}");
         }
-                let onoff = |b: bool| if b { "开" } else { "关（在桌面程序「设置 → 本机接入」里打开）" };
-        println!("命令行：{}", onoff(st.channels.cli));
-        println!("MCP：{}", onoff(st.channels.mcp));
+        println!("命令行：{}", if st.channels.cli { "开" } else { "关（在桌面程序「设置 → 命令行」里打开）" });
+        println!("MCP：{}", if st.channels.mcp { "开" } else { "关（在桌面程序「设置 → AI 接入」里打开）" });
         if let Some(ssh) = &st.ssh_agent {
             if ssh.running {
                 println!("SSH 代理：运行中（SSH_AUTH_SOCK={}）", ssh.address);
