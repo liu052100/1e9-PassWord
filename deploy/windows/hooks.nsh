@@ -3,9 +3,12 @@
 !macro PwIntegration Mode
   InitPluginsDir
   File /oname=$PLUGINSDIR\pw-integration.ps1 "${PW_INTEGRATION}"
-  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\pw-integration.ps1" -Mode ${Mode} -Directory "$INSTDIR"'
+  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\pw-integration.ps1" -Mode ${Mode} -Directory "$INSTDIR"'
   Pop $0
   Pop $1
+  ${If} $1 != ""
+    DetailPrint "$1"
+  ${EndIf}
   ${If} $0 != 0
     MessageBox MB_ICONSTOP|MB_OK "1e9-PassWord ${Mode} failed ($0) $1" /SD IDOK
     Abort
