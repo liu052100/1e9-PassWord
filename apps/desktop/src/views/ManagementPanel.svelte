@@ -1,7 +1,8 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import AppearanceCard from "../components/AppearanceCard.svelte";
-  import AccessGuide from "../components/AccessGuide.svelte";
+  import SettingsAiSection from "../components/SettingsAiSection.svelte";
+  import SettingsCliSection from "../components/SettingsCliSection.svelte";
   import Icon from "@1e9pw/ui-shared/components/Icon.svelte";
   import {
     fieldKindLabel,
@@ -42,6 +43,14 @@
     onRefreshGlobal: () => Promise<void>;
     onCreateWithTemplate: (templateId: string) => void;
     onSwitchTab: (tab: AdminTab) => void;
+    onOpenItem: (itemId: string) => void;
+    askConfirm: (opts: {
+      title: string;
+      message: string;
+      confirmLabel: string;
+      cancelLabel?: string;
+      danger?: boolean;
+    }) => Promise<boolean>;
     onPrintEmergencyKit: (kit: EmergencyKitInfo) => void;
     onToast: (msg: string, countdownSecs?: number) => void;
     /** 本机接入开关状态（App 持有，跨页面保留） */
@@ -62,11 +71,64 @@
     onRefreshGlobal,
     onCreateWithTemplate,
     onSwitchTab,
+    onOpenItem,
+    askConfirm,
     onPrintEmergencyKit,
     onToast,
     channel,
     onLogCount
   }: Props = $props();
+
+  type SettingsSection = "appearance" | "ai" | "cli" | "backup" | "migration" | "sync" | "security";
+  const SETTINGS_SECTION_KEY = "pw.settings.section";
+  const SETTINGS_SECTIONS: { id: SettingsSection; label: string; icon: string }[] = [
+    { id: "appearance", label: "外观", icon: "grid_view" },
+    { id: "ai", label: "AI 接入", icon: "ai" },
+    { id: "cli", label: "命令行", icon: "ssh_key" },
+    { id: "backup", label: "备份与恢复", icon: "backup" },
+    { id: "migration", label: "迁移", icon: "import" },
+    { id: "sync", label: "运行模式与同步", icon: "sync" },
+    { id: "security", label: "安全维护", icon: "shield" }
+  ];
+
+  function loadSavedSettingsSection(): SettingsSection {
+    try {
+      const raw = localStorage.getItem(SETTINGS_SECTION_KEY);
+      if (raw && SETTINGS_SECTIONS.some((s) => s.id === raw)) return raw as SettingsSection;
+    } catch {
+      // ignore storage errors
+    }
+    return "appearance";
+  }
+
+  let settingsSection = $state<SettingsSection>(loadSavedSettingsSection());
+
+  function selectSettingsSection(id: SettingsSection) {
+    settingsSection = id;
+    try {
+      localStorage.setItem(SETTINGS_SECTION_KEY, id);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function handleSettingsNavKeydown(e: KeyboardEvent, idx: number) {
+    let next = -1;
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") next = (idx + 1) % SETTINGS_SECTIONS.length;
+    else if (e.key === "ArrowUp" || e.key === "ArrowLeft") next = (idx - 1 + SETTINGS_SECTIONS.length) % SETTINGS_SECTIONS.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = SETTINGS_SECTIONS.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    selectSettingsSection(SETTINGS_SECTIONS[next]!.id);
+    const parent = (e.currentTarget as HTMLElement).parentElement;
+    parent?.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus();
+  }
+
+  function openMcpLogs() {
+    logChannelFilter = "mcp";
+    onSwitchTab("logs");
+  }
 
   // 1. 回收站状态
   let trashedItems = $state<ItemSummary[]>([]);
@@ -668,7 +730,14 @@
         <p style="margin:0;font-size:var(--pw-text-base);color:var(--pw-ink-2)">
           本地模式下数据仅存本机，不涉及多设备令牌与在线配对。换电脑可使用本地自动加密备份（<code class="pw-mono">.1e9pw</code>）恢复，或在设置中连接自建同步服务器。
         </p>
-        <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" onclick={() => onSwitchTab("settings")}>
+        <button
+          type="button"
+          class="pw-btn pw-btn--primary pw-btn--sm"
+          onclick={() => {
+            selectSettingsSection("sync");
+            onSwitchTab("settings");
+          }}
+        >
           前往连接同步服务器 →
         </button>
       </div>
@@ -829,254 +898,256 @@
       <h1 class="pw-section-title">
         <Icon name="settings" size={24} />
         <span>设置</span>
-        <span class="pw-badge pw-badge--primary">迁移 · 自动备份 · 同步切换 · 安全维护</span>
       </h1>
     </div>
 
-    <AppearanceCard />
-
-    <!-- 0. 本机接入：命令行 / MCP 开关 -->
-    <h2 class="pw-card-title">本机接入</h2>
-    <div class="pw-setting-description">只对这台电脑生效。关闭的入口只能查状态和锁定，只能在桌面程序里重新打开。</div>
-    <div class="pw-card pw-settings-card">
-      {#if channel.unknown}
-        <div class="pw-card" role="alert" data-testid="channel-unknown" style="padding:6px 10px;font-size:var(--pw-text-sm);color:var(--pw-amber-text);border-color:var(--pw-amber-border)">
-          状态未知：没能从 pw agent 读到当前开关状态，下面显示的是最后一次确认的值。可点顶部刷新重试。
-        </div>
-      {/if}
-      {#if channel.settings}
-        <div class="pw-setting-row">
-          <div style="display:flex;align-items:flex-start;gap:10px;min-width:0">
-            <Icon name="ssh_key" size={16} />
-            <div style="min-width:0">
-              <div style="font-size:14px;display:flex;align-items:center;gap:6px">
-                命令行（pw 命令）
-                <span class="pw-badge {channel.unknown ? 'pw-badge--amber' : channel.settings.cli ? 'pw-badge--ai' : 'pw-badge--neutral'}" data-testid="channel-cli-state">{channel.unknown ? "状态未知" : channel.settings.cli ? "已开启" : "已关闭"}</span>
-              </div>
-              <div class="pw-setting-description">
-                关闭后 pw run、pw get 等命令都不能用（pw status、pw lock 仍可用），AI 也不能借命令行读密码。
-              </div>
-            </div>
-          </div>
-          <label class="pw-switch" aria-label="命令行开关">
-            <input
-              type="checkbox"
-              checked={channel.settings.cli}
-              disabled={channel.busy}
-              onchange={(e) => handleToggleChannel("cli", e.currentTarget)}
-            />
-            <span class="pw-switch-track"></span>
-          </label>
-        </div>
-        <AccessGuide kind="cli" copy={(t) => bridge.copyPlain(t)} {onToast} />
-        <div class="pw-setting-row">
-          <div style="display:flex;align-items:flex-start;gap:10px;min-width:0">
-            <Icon name="ai" size={16} />
-            <div style="min-width:0">
-              <div style="font-size:14px;display:flex;align-items:center;gap:6px">
-                MCP（给 AI 智能体用）
-                <span class="pw-badge {channel.unknown ? 'pw-badge--amber' : channel.settings.mcp ? 'pw-badge--ai' : 'pw-badge--neutral'}" data-testid="channel-mcp-state">{channel.unknown ? "状态未知" : channel.settings.mcp ? "已开启" : "已关闭"}</span>
-              </div>
-              <div class="pw-setting-description">
-                关闭后正在运行的 pw mcp 会随之退出、释放内存，新开的会话也连不上；重新打开后已开着的会话要重连 MCP。
-              </div>
-            </div>
-          </div>
-          <label class="pw-switch" aria-label="MCP 开关">
-            <input
-              type="checkbox"
-              checked={channel.settings.mcp}
-              disabled={channel.busy}
-              onchange={(e) => handleToggleChannel("mcp", e.currentTarget)}
-            />
-            <span class="pw-switch-track"></span>
-          </label>
-        </div>
-        <AccessGuide kind="mcp" copy={(t) => bridge.copyPlain(t)} {onToast} />
-      {/if}
-    </div>
-
-    <!-- 1. 本地自动加密备份与导出 -->
-    <h2 class="pw-card-title">备份与恢复</h2>
-    <div class="pw-card pw-settings-card">
-      <div class="pw-setting-row">
-        <Icon name="backup" />
-        <div style="flex:1">
-          <div>本地自动加密备份</div>
-          <div class="pw-setting-description pw-tabular">
-            .1e9pw · HMAC 防删改校验 · 上次备份：{formatTimeShort(backupSettings?.last_backup_at ?? status?.last_backup_at)}
-          </div>
-        </div>
-        <div style="display:flex;gap:8px;align-items:center">
-          {#if backupSettings}
-            <label class="pw-switch" aria-label="自动加密备份开关">
-              <input type="checkbox" bind:checked={backupSettings.enabled} onchange={handleSaveBackupConfig} />
-              <span class="pw-switch-track"></span>
-            </label>
-          {/if}
-          <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" data-testid="settings-backup-btn" onclick={handleBackupNow}>
-            立即备份
+    <div class="pw-settings-layout">
+      <div
+        class="pw-settings-nav"
+        role="tablist"
+        aria-label="设置分类"
+        data-testid="settings-nav"
+      >
+        {#each SETTINGS_SECTIONS as sec, i (sec.id)}
+          <button
+            type="button"
+            role="tab"
+            id="settings-tab-{sec.id}"
+            aria-selected={settingsSection === sec.id}
+            aria-controls="settings-panel-{sec.id}"
+            tabindex={settingsSection === sec.id ? 0 : -1}
+            class="pw-settings-nav-btn"
+            class:is-active={settingsSection === sec.id}
+            data-testid="settings-nav-{sec.id}"
+            onclick={() => selectSettingsSection(sec.id)}
+            onkeydown={(e) => handleSettingsNavKeydown(e, i)}
+          >
+            <Icon name={sec.icon} size={15} />
+            <span>{sec.label}</span>
           </button>
-        </div>
+        {/each}
       </div>
 
-      {#if backupSettings}
-        <div style="display:grid;grid-template-columns:1fr 120px auto;gap:10px;align-items:end">
-          <div>
-            <label for="bk-dir" style="font-size:var(--pw-text-sm);font-weight:600;color:var(--pw-ink-3)">备份存放目录（可指向网盘同步盘）</label>
-            <div class="pw-input-group" style="margin-top:4px">
-              <input id="bk-dir" type="text" class="pw-input pw-mono" bind:value={backupSettings.dir} />
-              <button
-                type="button"
-                class="pw-btn pw-btn--glass pw-btn--sm"
-                onclick={async () => {
-                  const dir = await bridge.pickFolder("选择自动加密备份目录");
-                  if (dir && backupSettings) backupSettings.dir = dir;
-                }}
-              >
-                浏览
+      <div
+        class="pw-settings-panel"
+        role="tabpanel"
+        id="settings-panel-{settingsSection}"
+        aria-labelledby="settings-tab-{settingsSection}"
+        data-testid="settings-panel"
+      >
+        {#if settingsSection === "appearance"}
+          <AppearanceCard />
+
+        {:else if settingsSection === "ai"}
+          <SettingsAiSection
+            {bridge}
+            {channel}
+            {status}
+            {templates}
+            {refreshKey}
+            onToggleChannel={handleToggleChannel}
+            {onRefreshGlobal}
+            onOpenMcpLogs={openMcpLogs}
+            {onOpenItem}
+            {askConfirm}
+            {onToast}
+          />
+
+        {:else if settingsSection === "cli"}
+          <SettingsCliSection
+            {channel}
+            copy={(t) => bridge.copyPlain(t)}
+            onToggleChannel={handleToggleChannel}
+            {onToast}
+          />
+
+        {:else if settingsSection === "backup"}
+          <h2 class="pw-card-title">备份与恢复</h2>
+          <div class="pw-card pw-settings-card">
+            <div class="pw-setting-row">
+              <Icon name="backup" />
+              <div style="flex:1">
+                <div>本地自动加密备份</div>
+                <div class="pw-setting-description pw-tabular">
+                  .1e9pw · HMAC 防删改校验 · 上次备份：{formatTimeShort(backupSettings?.last_backup_at ?? status?.last_backup_at)}
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center">
+                {#if backupSettings}
+                  <label class="pw-switch" aria-label="自动加密备份开关">
+                    <input type="checkbox" bind:checked={backupSettings.enabled} onchange={handleSaveBackupConfig} />
+                    <span class="pw-switch-track"></span>
+                  </label>
+                {/if}
+                <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" data-testid="settings-backup-btn" onclick={handleBackupNow}>
+                  立即备份
+                </button>
+              </div>
+            </div>
+
+            {#if backupSettings}
+              <div style="display:grid;grid-template-columns:1fr 120px auto;gap:10px;align-items:end">
+                <div>
+                  <label for="bk-dir" style="font-size:var(--pw-text-sm);font-weight:600;color:var(--pw-ink-3)">备份存放目录（可指向网盘同步盘）</label>
+                  <div class="pw-input-group" style="margin-top:4px">
+                    <input id="bk-dir" type="text" class="pw-input pw-mono" bind:value={backupSettings.dir} />
+                    <button
+                      type="button"
+                      class="pw-btn pw-btn--glass pw-btn--sm"
+                      onclick={async () => {
+                        const dir = await bridge.pickFolder("选择自动加密备份目录");
+                        if (dir && backupSettings) backupSettings.dir = dir;
+                      }}
+                    >
+                      浏览
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label for="bk-keep" style="font-size:var(--pw-text-sm);font-weight:600;color:var(--pw-ink-3)">保留份数</label>
+                  <div class="pw-input-group" style="margin-top:4px">
+                    <input id="bk-keep" type="number" min="1" max="365" class="pw-input pw-tabular" bind:value={backupSettings.keep} />
+                  </div>
+                </div>
+                <button type="button" class="pw-btn pw-btn--glass" onclick={handleSaveBackupConfig}>
+                  保存设置
+                </button>
+              </div>
+            {/if}
+
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" onclick={handleExportEncrypted}>
+                <Icon name="download" size={14} /> 导出加密副本
+              </button>
+              <div class="pw-input-group" style="flex:1;min-width:200px">
+                <input type="text" class="pw-input pw-mono" bind:value={restorePath} placeholder="从 .1e9pw 加密备份恢复到空库…" />
+                <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" onclick={handleRestoreBackup}>
+                  验证并恢复
+                </button>
+              </div>
+            </div>
+
+            {#if backups.length > 0}
+              <div style="font-size:var(--pw-text-sm);color:var(--pw-ink-2);display:flex;flex-direction:column;gap:4px">
+                {#each backups.slice(0, 3) as bk}
+                  <div class="pw-tabular" data-testid="backup-row" style="display:flex;justify-content:space-between">
+                    <span class="pw-mono">{bk.path}</span>
+                    <span>{formatTimeShort(bk.created_at)} · {formatBytes(bk.bytes)}</span>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
+
+        {:else if settingsSection === "migration"}
+          <h2 class="pw-card-title">迁移</h2>
+          <div class="pw-card pw-settings-card">
+            <div class="pw-setting-row">
+              <Icon name="import" />
+              <div style="flex:1">从 1Password 全量导入
+                <div class="pw-setting-description">由本机 pw agent 解析 .1pux，包含保险库与附件。</div>
+              </div>
+              <span class="pw-badge pw-badge--amber">完成后请删除原导出文件</span>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <div class="pw-input-group" style="flex:1;min-width:220px">
+                <input type="text" class="pw-input pw-mono" bind:value={importPath} placeholder="选择或输入 .1pux 文件路径…" />
+                <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" onclick={handlePick1pux}>选择文件</button>
+              </div>
+              <button type="button" class="pw-btn pw-btn--primary" onclick={handleRunImport}>
+                执行导入
+              </button>
+            </div>
+            {#if importReport}
+              <div class="pw-card" style="padding:10px 12px;font-size:var(--pw-text-sm)">
+                <strong>导入报告：</strong>
+                {#each importReport.vaults as v}
+                  <span style="margin-right:10px">{v.name}：{v.items} 条</span>
+                {/each}
+                · 附件 {importReport.attachments} 个 · 转为安全笔记 {importReport.converted_to_note} 条
+                {#if importReport.warnings.length > 0}
+                  <div style="color:var(--pw-amber-text);margin-top:4px">{importReport.warnings.join("；")}</div>
+                {/if}
+              </div>
+            {/if}
+          </div>
+
+        {:else if settingsSection === "sync"}
+          <h2 class="pw-card-title">运行模式与同步</h2>
+          <div class="pw-card pw-settings-card">
+            <div class="pw-setting-row">
+              <Icon name="sync" />
+              <div style="flex:1">自建服务器同步</div>
+              <span class="pw-badge {status?.mode === 'sync' ? 'pw-badge--primary' : 'pw-badge--ai'}">
+                {status?.mode === "sync" ? `同步模式 · ${status.server_url}` : "仅本地模式"}
+              </span>
+            </div>
+            {#if status?.mode === "sync"}
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+                <span class="pw-tabular" style="font-size:var(--pw-text-sm);color:var(--pw-ink-2)">
+                  上次同步：{formatTimeShort(status.last_sync_at)}
+                </span>
+                <div style="display:flex;gap:8px">
+                  <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" onclick={handleSyncNow}>
+                    立即同步
+                  </button>
+                  <button type="button" class="pw-btn pw-btn--danger pw-btn--sm" onclick={handleDisconnectServer}>
+                    断开服务端转为本地模式
+                  </button>
+                </div>
+              </div>
+            {:else}
+              <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:center">
+                <div class="pw-input-group">
+                  <input type="url" class="pw-input" bind:value={connectServerUrl} placeholder="https://vault.example.com" />
+                </div>
+                <div class="pw-input-group">
+                  <input type="text" class="pw-input" bind:value={connectSetupCode} placeholder="输入 pw-server init 一次性初始化码" />
+                </div>
+                <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" onclick={handleConnectServer}>
+                  上传并开启同步
+                </button>
+              </div>
+            {/if}
+          </div>
+
+        {:else if settingsSection === "security"}
+          <h2 class="pw-card-title">安全维护</h2>
+          <div class="pw-card pw-settings-card">
+            <div style="display:flex;flex-direction:column;gap:8px">
+              <div class="pw-setting-label"><Icon name="lock" />修改主密码</div>
+              <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">
+                <div class="pw-input-group">
+                  <input type="password" class="pw-input" bind:value={curMasterPw} placeholder="当前主密码" />
+                </div>
+                <div class="pw-input-group">
+                  <input type="password" class="pw-input" bind:value={nextMasterPw} placeholder="新主密码" />
+                </div>
+                <div class="pw-input-group">
+                  <input type="password" class="pw-input" bind:value={nextMasterPw2} placeholder="确认新主密码" />
+                </div>
+              </div>
+              <div style="display:flex;justify-content:flex-end">
+                <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" onclick={handleChangeMasterPassword}>
+                  更新主密码
+                </button>
+              </div>
+            </div>
+
+            <div class="pw-setting-row pw-card--high">
+              <Icon name="print" />
+              <div>
+                <div>离线应急卡 PDF</div>
+                <p style="margin:4px 0 0;font-size:var(--pw-text-sm);color:var(--pw-ink-2)">
+                  重新调取 128 位额外密钥并通过系统打印另存为离线 PDF。
+                </p>
+              </div>
+              <button type="button" class="pw-btn pw-btn--amber pw-btn--sm" onclick={handleShowAndPrintKit}>
+                打印 / 另存为应急卡 PDF
               </button>
             </div>
           </div>
-          <div>
-            <label for="bk-keep" style="font-size:var(--pw-text-sm);font-weight:600;color:var(--pw-ink-3)">保留份数</label>
-            <div class="pw-input-group" style="margin-top:4px">
-              <input id="bk-keep" type="number" min="1" max="365" class="pw-input pw-tabular" bind:value={backupSettings.keep} />
-            </div>
-          </div>
-          <button type="button" class="pw-btn pw-btn--glass" onclick={handleSaveBackupConfig}>
-            保存设置
-          </button>
-        </div>
-      {/if}
-
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" onclick={handleExportEncrypted}>
-          <Icon name="download" size={14} /> 导出加密副本
-        </button>
-        <div class="pw-input-group" style="flex:1;min-width:200px">
-          <input type="text" class="pw-input pw-mono" bind:value={restorePath} placeholder="从 .1e9pw 加密备份恢复到空库…" />
-          <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" onclick={handleRestoreBackup}>
-            验证并恢复
-          </button>
-        </div>
-      </div>
-
-      {#if backups.length > 0}
-        <div style="font-size:var(--pw-text-sm);color:var(--pw-ink-2);display:flex;flex-direction:column;gap:4px">
-          {#each backups.slice(0, 3) as bk}
-            <div class="pw-tabular" data-testid="backup-row" style="display:flex;justify-content:space-between">
-              <span class="pw-mono">{bk.path}</span>
-              <span>{formatTimeShort(bk.created_at)} · {formatBytes(bk.bytes)}</span>
-            </div>
-          {/each}
-        </div>
-      {/if}
-    </div>
-
-    <h2 class="pw-card-title">迁移</h2>
-    <div class="pw-card pw-settings-card">
-      <div class="pw-setting-row">
-        <Icon name="import" />
-        <div style="flex:1">从 1Password 全量导入
-          <div class="pw-setting-description">由本机 pw agent 解析 .1pux，包含保险库与附件。</div>
-        </div>
-        <span class="pw-badge pw-badge--amber">完成后请删除原导出文件</span>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <div class="pw-input-group" style="flex:1;min-width:220px">
-          <input type="text" class="pw-input pw-mono" bind:value={importPath} placeholder="选择或输入 .1pux 文件路径…" />
-          <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" onclick={handlePick1pux}>选择文件</button>
-        </div>
-        <button type="button" class="pw-btn pw-btn--primary" onclick={handleRunImport}>
-          执行导入
-        </button>
-      </div>
-      {#if importReport}
-        <div class="pw-card" style="padding:10px 12px;font-size:var(--pw-text-sm)">
-          <strong>导入报告：</strong>
-          {#each importReport.vaults as v}
-            <span style="margin-right:10px">{v.name}：{v.items} 条</span>
-          {/each}
-          · 附件 {importReport.attachments} 个 · 转为安全笔记 {importReport.converted_to_note} 条
-          {#if importReport.warnings.length > 0}
-            <div style="color:var(--pw-amber-text);margin-top:4px">{importReport.warnings.join("；")}</div>
-          {/if}
-        </div>
-      {/if}
-    </div>
-
-    <h2 class="pw-card-title">运行模式与同步</h2>
-    <div class="pw-card pw-settings-card">
-      <div class="pw-setting-row">
-        <Icon name="sync" />
-        <div style="flex:1">自建服务器同步</div>
-        <span class="pw-badge {status?.mode === 'sync' ? 'pw-badge--primary' : 'pw-badge--ai'}">
-          {status?.mode === "sync" ? `同步模式 · ${status.server_url}` : "仅本地模式"}
-        </span>
-      </div>
-      {#if status?.mode === "sync"}
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-          <span class="pw-tabular" style="font-size:var(--pw-text-sm);color:var(--pw-ink-2)">
-            上次同步：{formatTimeShort(status.last_sync_at)}
-          </span>
-          <div style="display:flex;gap:8px">
-            <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" onclick={handleSyncNow}>
-              立即同步
-            </button>
-            <button type="button" class="pw-btn pw-btn--danger pw-btn--sm" onclick={handleDisconnectServer}>
-              断开服务端转为本地模式
-            </button>
-          </div>
-        </div>
-      {:else}
-        <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:center">
-          <div class="pw-input-group">
-            <input type="url" class="pw-input" bind:value={connectServerUrl} placeholder="https://vault.example.com" />
-          </div>
-          <div class="pw-input-group">
-            <input type="text" class="pw-input" bind:value={connectSetupCode} placeholder="输入 pw-server init 一次性初始化码" />
-          </div>
-          <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" onclick={handleConnectServer}>
-            上传并开启同步
-          </button>
-        </div>
-      {/if}
-    </div>
-
-    <h2 class="pw-card-title">安全维护</h2>
-    <div class="pw-card pw-settings-card">
-      <div style="display:flex;flex-direction:column;gap:8px">
-        <div class="pw-setting-label"><Icon name="lock" />修改主密码</div>
-        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">
-          <div class="pw-input-group">
-            <input type="password" class="pw-input" bind:value={curMasterPw} placeholder="当前主密码" />
-          </div>
-          <div class="pw-input-group">
-            <input type="password" class="pw-input" bind:value={nextMasterPw} placeholder="新主密码" />
-          </div>
-          <div class="pw-input-group">
-            <input type="password" class="pw-input" bind:value={nextMasterPw2} placeholder="确认新主密码" />
-          </div>
-        </div>
-        <div style="display:flex;justify-content:flex-end">
-          <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" onclick={handleChangeMasterPassword}>
-            更新主密码
-          </button>
-        </div>
-      </div>
-
-      <div class="pw-setting-row pw-card--high">
-        <Icon name="print" />
-        <div>
-          <div>离线应急卡 PDF</div>
-          <p style="margin:4px 0 0;font-size:var(--pw-text-sm);color:var(--pw-ink-2)">
-            重新调取 128 位额外密钥并通过系统打印另存为离线 PDF。
-          </p>
-        </div>
-        <button type="button" class="pw-btn pw-btn--amber pw-btn--sm" onclick={handleShowAndPrintKit}>
-          打印 / 另存为应急卡 PDF
-        </button>
+        {/if}
       </div>
     </div>
   {/if}

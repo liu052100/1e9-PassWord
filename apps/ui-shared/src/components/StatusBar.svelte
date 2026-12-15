@@ -35,16 +35,23 @@
     if (!status?.initialized || status.locked) return "SSH 代理：等待解锁后挂载";
     return "SSH 代理：就绪";
   });
+
+  const mcpHttpLabel = $derived(
+    agentOnline && status?.mcp_http?.running ? `MCP HTTP :${status.mcp_http.port}` : null
+  );
 </script>
 
 <footer class="pw-statusbar pw-no-print pw-tabular" aria-label="系统状态">
   {#if count !== undefined}
     <span class="pw-count"><span data-testid="list-visible-count">{count} 项</span>{selected ? " · 选中 1 项" : ""}</span>
   {/if}
-  <div class="pw-statusbar-group" title={`${modeLabel} · ${agentLabel} · ${sshLabel} · MCP 保护已启用（默认不返回任何字段明文）`}>
+  <div class="pw-statusbar-group" title={`${modeLabel} · ${agentLabel} · ${sshLabel}${mcpHttpLabel ? ` · ${mcpHttpLabel}` : ""} · MCP 保护已启用（默认不返回任何字段明文）`}>
     <span><span class="pw-dot" class:pw-dot--amber={!agentOnline || status?.locked}></span>{modeLabel}</span>
     <span>{agentLabel}</span>
     <span class:pw-readable={agentOnline && status && !status.locked && !status.ssh_agent?.error}>{sshLabel}</span>
+    {#if mcpHttpLabel}
+      <span class="pw-readable" data-testid="statusbar-mcp-http">{mcpHttpLabel}</span>
+    {/if}
     <span>MCP 保护已启用（默认不返回任何字段明文）</span>
   </div>
 </footer>

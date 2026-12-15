@@ -33,6 +33,207 @@ export const mcpTools: [string, string][] = [
   ["get / totp", "取明文或验证码，只对打开了“AI 可读”的条目"]
 ];
 
+export interface McpCapability {
+  name: string;
+  summary: string;
+  returnsPlaintext: string;
+  plaintextTone: "neutral" | "primary" | "ai";
+  limits: string;
+}
+
+/** AI 接入 → 能力页：逐一列出 8 个 MCP 工具 */
+export const mcpCapabilities: McpCapability[] = [
+  {
+    name: "list",
+    summary: "列出条目元数据（编号、标题、分组、模板、字段名、敏感度、AI 可读）",
+    returnsPlaintext: "不会",
+    plaintextTone: "neutral",
+    limits: "不返回网址、标签、备注和任何字段明文"
+  },
+  {
+    name: "search",
+    summary: "按关键词搜索条目元数据",
+    returnsPlaintext: "不会",
+    plaintextTone: "neutral",
+    limits: "不匹配备注，不返回网址、标签、备注和字段明文"
+  },
+  {
+    name: "get_ref",
+    summary: "获取指定字段的 pw:// 引用地址",
+    returnsPlaintext: "不会",
+    plaintextTone: "neutral",
+    limits: "仅返回引用字符串，不返回密钥明文"
+  },
+  {
+    name: "run",
+    summary: "将 .pw.toml 与环境变量中的 pw:// 引用注入子进程并执行命令",
+    returnsPlaintext: "仅注入子进程",
+    plaintextTone: "primary",
+    limits: "高敏感条目每次需本机确认；输出中密钥遮盖为 ***；默认超时 120 秒、上限 1800 秒"
+  },
+  {
+    name: "create",
+    summary: "新建条目（例如保存刚申请的 API 密钥）",
+    returnsPlaintext: "不会",
+    plaintextTone: "neutral",
+    limits: "不能指定敏感度，不能开启“AI 可读”"
+  },
+  {
+    name: "update",
+    summary: "修改已有条目内容",
+    returnsPlaintext: "不会",
+    plaintextTone: "neutral",
+    limits: "不能修改敏感度、AI 可读与附件；修改高敏感条目需本机确认"
+  },
+  {
+    name: "get",
+    summary: "读取条目的字段明文",
+    returnsPlaintext: "仅 AI 可读条目",
+    plaintextTone: "ai",
+    limits: "默认拒绝，仅对手动开启“AI 可读”的条目放行；高敏感条目仍需本机确认"
+  },
+  {
+    name: "totp",
+    summary: "获取当前一次性验证码（TOTP）",
+    returnsPlaintext: "仅 AI 可读条目",
+    plaintextTone: "ai",
+    limits: "默认拒绝，仅对手动开启“AI 可读”的条目放行；高敏感条目仍需本机确认"
+  }
+];
+
+export type McpGuideClientId = "claude_code" | "codex" | "cursor" | "vscode" | "windsurf" | "generic";
+
+export interface McpGuideClientMeta {
+  id: McpGuideClientId;
+  name: string;
+  formatLabel: string;
+  httpConfigHint: string;
+}
+
+export const mcpGuideClients: McpGuideClientMeta[] = [
+  { id: "claude_code", name: "Claude Code", formatLabel: "命令 / JSON", httpConfigHint: "写入 ~/.claude.json（用户级）或项目目录 .mcp.json" },
+  { id: "codex", name: "Codex", formatLabel: "TOML", httpConfigHint: "写入 $CODEX_HOME/config.toml（默认 ~/.codex/config.toml）" },
+  { id: "cursor", name: "Cursor", formatLabel: "JSON", httpConfigHint: "写入 ~/.cursor/mcp.json" },
+  { id: "vscode", name: "VS Code", formatLabel: "JSON", httpConfigHint: "写入 VS Code 用户目录 mcp.json（使用 servers 键）" },
+  { id: "windsurf", name: "Windsurf", formatLabel: "JSON", httpConfigHint: "写入 ~/.codeium/windsurf/mcp_config.json" },
+  { id: "generic", name: "通用", formatLabel: "JSON", httpConfigHint: "合并进任意支持 Streamable HTTP 的 MCP 客户端配置" }
+];
+
+function quoteShellArg(arg: string): string {
+  return /\s/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg;
+}
+
+/** 生成各客户端的本地 stdio 配置（优先使用绝对路径） */
+export function buildStdioConfig(clientId: McpGuideClientId, pwPath: string | null): Snippet {
+  const cmd = pwPath?.trim() || "pw";
+  switch (clientId) {
+    case "claude_code":
+      return {
+        id: "claude_code",
+        label: " Claude Code 命令",
+        text: `claude mcp add --scope user pw -- ${quoteShellArg(cmd)} mcp`
+      };
+    case "codex":
+      return {
+        id: "codex",
+        label: " Codex TOML 配置",
+        text: `[mcp_servers.pw]\ncommand = ${JSON.stringify(cmd)}\nargs = ["mcp"]`
+      };
+    case "cursor":
+      return {
+        id: "cursor",
+        label: " Cursor 配置",
+        text: JSON.stringify({ mcpServers: { pw: { command: cmd, args: ["mcp"] } } }, null, 2)
+      };
+    case "vscode":
+      return {
+        id: "vscode",
+        label: " VS Code 配置",
+        text: JSON.stringify({ servers: { pw: { type: "stdio", command: cmd, args: ["mcp"] } } }, null, 2)
+      };
+    case "windsurf":
+      return {
+        id: "windsurf",
+        label: " Windsurf 配置",
+        text: JSON.stringify({ mcpServers: { pw: { command: cmd, args: ["mcp"] } } }, null, 2)
+      };
+    case "generic":
+      return {
+        id: "generic",
+        label: "通用 JSON 配置",
+        text: JSON.stringify({ mcpServers: { pw: { type: "stdio", command: cmd, args: ["mcp"] } } }, null, 2)
+      };
+  }
+}
+
+/** 生成各客户端的本机 HTTP 配置（Token 一律写成环境变量引用 ${PW_MCP_TOKEN}） */
+export function buildHttpConfig(clientId: McpGuideClientId, url: string): Snippet {
+  const auth = "Bearer ${PW_MCP_TOKEN}";
+  switch (clientId) {
+    case "claude_code":
+      return {
+        id: "claude_code",
+        label: " Claude Code HTTP 配置",
+        text: JSON.stringify(
+          { mcpServers: { pw: { type: "http", url, headers: { Authorization: auth } } } },
+          null,
+          2
+        )
+      };
+    case "codex":
+      return {
+        id: "codex",
+        label: " Codex HTTP 配置",
+        text: `[mcp_servers.pw]\nurl = ${JSON.stringify(url)}\nhttp_headers = { Authorization = ${JSON.stringify(auth)} }`
+      };
+    case "cursor":
+      return {
+        id: "cursor",
+        label: " Cursor HTTP 配置",
+        text: JSON.stringify(
+          { mcpServers: { pw: { url, headers: { Authorization: auth } } } },
+          null,
+          2
+        )
+      };
+    case "vscode":
+      return {
+        id: "vscode",
+        label: " VS Code HTTP 配置",
+        text: JSON.stringify(
+          { servers: { pw: { type: "http", url, headers: { Authorization: auth } } } },
+          null,
+          2
+        )
+      };
+    case "windsurf":
+      return {
+        id: "windsurf",
+        label: " Windsurf HTTP 配置",
+        text: JSON.stringify(
+          { mcpServers: { pw: { serverUrl: url, headers: { Authorization: auth } } } },
+          null,
+          2
+        )
+      };
+    case "generic":
+      return {
+        id: "generic",
+        label: "通用 HTTP 配置",
+        text: JSON.stringify(
+          { mcpServers: { pw: { type: "http", url, headers: { Authorization: auth } } } },
+          null,
+          2
+        )
+      };
+  }
+}
+
+export const httpTokenEnvSnippets = {
+  powershell: '$env:PW_MCP_TOKEN = "<粘贴此处复制的 Token>"',
+  posix: 'export PW_MCP_TOKEN="<粘贴此处复制的 Token>"'
+} as const;
+
 /** [命令, 作用] */
 export const cliCommands: [string, string][] = [
   ["pw status", "看是否已解锁、同步和 SSH 代理状态"],

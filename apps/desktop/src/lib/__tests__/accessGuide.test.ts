@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { aiRules, cliCommands, mcpSnippets, mcpTools, pwPaths, pwToml } from "../accessGuide";
+import {
+  aiRules,
+  buildHttpConfig,
+  buildStdioConfig,
+  cliCommands,
+  mcpCapabilities,
+  mcpSnippets,
+  mcpTools,
+  pwPaths,
+  pwToml
+} from "../accessGuide";
 
 describe("本机接入说明", () => {
   it("MCP 用本机 stdio 接入：各客户端都是启动 pw mcp，没有网络地址", () => {
@@ -15,6 +25,62 @@ describe("本机接入说明", () => {
   it("列出 pw mcp 的全部 8 个工具", () => {
     const names = mcpTools.flatMap(([n]) => n.split(" / "));
     expect(names.sort()).toEqual(["create", "get", "get_ref", "list", "run", "search", "totp", "update"]);
+  });
+
+  it("能力表逐一列出 8 个工具及其明文策略和限制", () => {
+    expect(mcpCapabilities.map((c) => c.name)).toEqual([
+      "list",
+      "search",
+      "get_ref",
+      "run",
+      "create",
+      "update",
+      "get",
+      "totp"
+    ]);
+    for (const c of mcpCapabilities) {
+      expect(c.summary.length).toBeGreaterThan(0);
+      expect(c.returnsPlaintext.length).toBeGreaterThan(0);
+      expect(c.limits.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("按客户端生成本地 stdio 配置：优先用绝对路径，各客户端键名正确", () => {
+    expect(buildStdioConfig("claude_code", "/usr/bin/pw").text).toBe(
+      "claude mcp add --scope user pw -- /usr/bin/pw mcp"
+    );
+    expect(buildStdioConfig("claude_code", "C:\\Program Files\\1e9-PassWord\\pw.exe").text).toBe(
+      'claude mcp add --scope user pw -- "C:\\Program Files\\1e9-PassWord\\pw.exe" mcp'
+    );
+    expect(buildStdioConfig("claude_code", null).text).toBe("claude mcp add --scope user pw -- pw mcp");
+
+    const codex = buildStdioConfig("codex", "/usr/bin/pw").text;
+    expect(codex).toContain("[mcp_servers.pw]");
+    expect(codex).toContain('command = "/usr/bin/pw"');
+    expect(codex).toContain('args = ["mcp"]');
+
+    const vscode = JSON.parse(buildStdioConfig("vscode", "/usr/bin/pw").text);
+    expect(vscode).toEqual({
+      servers: { pw: { type: "stdio", command: "/usr/bin/pw", args: ["mcp"] } }
+    });
+
+    const cursor = JSON.parse(buildStdioConfig("cursor", "/usr/bin/pw").text);
+    expect(cursor.mcpServers.pw).toEqual({ command: "/usr/bin/pw", args: ["mcp"] });
+
+    const generic = JSON.parse(buildStdioConfig("generic", null).text);
+    expect(generic.mcpServers.pw).toEqual({ type: "stdio", command: "pw", args: ["mcp"] });
+  });
+
+  it("按客户端生成 HTTP 配置：Token 统一引用 ${PW_MCP_TOKEN}，不写明文", () => {
+    const url = "http://127.0.0.1:7865/mcp";
+    for (const id of ["claude_code", "codex", "cursor", "vscode", "windsurf", "generic"] as const) {
+      const snippet = buildHttpConfig(id, url);
+      expect(snippet.text).toContain(url);
+      expect(snippet.text).toContain("${PW_MCP_TOKEN}");
+    }
+    const vscode = JSON.parse(buildHttpConfig("vscode", url).text);
+    expect(vscode.servers.pw.url).toBe(url);
+    expect(vscode.servers.pw.headers.Authorization).toBe("Bearer ${PW_MCP_TOKEN}");
   });
 
   it("命令行说明覆盖找条目、看引用、带密钥运行和查状态，且不教人打印明文", () => {

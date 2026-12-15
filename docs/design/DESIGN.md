@@ -200,7 +200,7 @@
 - **纸**（`.pw-main`）：四周离框架 4px，圆角 8px，1px 细边。从上到下：
   - 工具条（`.pw-context`）：“上一级”、面包屑、选中条目的快捷操作（复制密钥 / 复制引用 / 打开详情）、列表 / 卡片视图切换、检视栏开关。
   - 内容区。
-  - **状态行**（`.pw-statusbar`）在纸的最底部，不再是独立的窗口状态栏：左边条目数和选中数，右边运行模式、备份 / 同步时间、`pw agent`、SSH 代理、MCP 保护。
+  - **状态行**（`.pw-statusbar`）在纸的最底部，不再是独立的窗口状态栏：左边条目数和选中数，右边运行模式、备份 / 同步时间、`pw agent`、SSH 代理、HTTP 服务运行时显示 `MCP HTTP :端口`、MCP 保护。
 - **列表页**：
   - **默认列表视图**（`.pw-item-rows`）：带列头“名称 / 分组 / 类型 / 修改时间”。点列头排序，再点倒序，排序存在 `pw.sort`；默认按修改时间倒序。
   - 卡片视图（`.pw-item-grid`，最小宽 232px）是第二种视图。
@@ -214,7 +214,31 @@
 - **详情 / 新建 / 编辑**：主栏放字段卡，右侧 320px 是权限与访问记录栏。
 - **管理页**（回收站、分组、模板、设备、日志、设置）：页头是图标 + 标题 + 徽标，下面是设置卡片。卡片标题在卡片外（`.pw-card-title`）；卡片里每一行（`.pw-setting-row`）是“图标 + 名称 + 说明 / 右侧控件”，行之间用细线分开。
 
-### 6.2 设置 → 外观
+### 6.2 设置页
+
+设置页采用**左侧分类导航 + 右侧内容**两栏布局（`.pw-settings-layout`），共 7 个分类：外观、AI 接入、命令行、备份与恢复、迁移、运行模式与同步、安全维护。上次所选分类记在 `localStorage` 的 `pw.settings.section`，默认「外观」。
+
+- **分类导航**（`.pw-settings-nav` / `.pw-settings-nav-btn`）：
+  - 宽窗口固定 `184px` 宽、`position: sticky; top: 0`，与右侧内容间隔 `20px`（`--pw-space-5`）。
+  - 每项高 `32px`（`--pw-sidebar-row`）、水平内边距 `10px`、圆角 `8px`（`--pw-radius-md`）、图标 `15px` + `14px` 正文；当前项用 `--pw-here-fill` 底、`--pw-here-line` 边、`--pw-ink` 600 字重（和侧栏一致，不用橙色），悬停 `--pw-wash`，按下 `--pw-wash-strong`。
+  - `role="tablist"`，支持方向键（`↑`/`↓`/`←`/`→`）、`Home`/`End` 切换，键盘焦点统一 2px `--pw-focus-ring`。
+  - 窄窗口（`≤ 960px`）自动切为顶部单行横排可滚动导航条，底边 `1px solid var(--pw-line)`，避免挤压内容区。
+- **标签页**（用于「AI 接入」等分页内容）：
+  - **主标签**（`.pw-tabs` / `.pw-tab-btn`）：等宽分段条，`3px` 内边距、`--pw-wash` 底 + `1px solid var(--pw-line)` 边、圆角 `8px`；标签高 `30px`、`13px` 字（`--pw-text-md`），选中项用 `--pw-here-fill` 底 + `--pw-here-line` 边 + 600 字重。
+  - **子标签**（`.pw-subtabs` / `.pw-subtab-btn`）：用于「本地 stdio / HTTP 服务」，底边 `1px solid var(--pw-line)` 通栏分隔，标签高 `34px`、`13px` 字，选中项底部 `2px solid var(--pw-signal)` 强调线 + `--pw-ink` 600 字重，右侧放「查看 MCP 调用记录」快捷入口。
+  - **客户端标签**（`.pw-client-tabs` / `.pw-client-tab`）：横排可换行，`--pw-wash` 容器底，每项高 `28px`、`12px` 字（`--pw-text-sm`），已配置项可附绿点（`.pw-dot`）、异常项附琥珀点（`.pw-dot--amber`）。
+- **代码块与复制按钮**（`.pw-code-block` / `.pw-code-head` / `.pw-code-pre`）：
+  - 容器用 `--pw-wash` 底、`1px solid var(--pw-line)` 边、圆角 `8px`（`--pw-radius-md`），兼容浅色、深色与 Windows 11 云母。
+  - 顶栏 `.pw-code-head` 左右布局：左侧 `12px` 说明文字（`--pw-subtle`），右侧小号无边框复制按钮（`.pw-btn.pw-btn--quiet.pw-btn--sm`，高 `26px`、`13px` 复制图标 + “复制”），底边 `1px solid var(--pw-line)`。
+  - 正文 `.pw-code-pre` 用 `--pw-font-mono`、`12px`（`--pw-text-sm`）、行高 `1.55`、内边距 `10px 12px`、`--pw-ink` 文字，长行可换行并支持横向滚动。
+  - 复制普通配置走 `copyPlain` 并弹 Toast；复制 Bearer Token 等机密走 `copySecretText`（不进剪贴板历史、30 秒倒计时清空）。
+- **状态卡片、提示条与数据表**：
+  - 状态卡片（`.pw-stat-grid` / `.pw-stat-card`）：2 列网格（窄窗口 1 列），卡片内边距 `10px 12px`，`11px` 标题（`--pw-subtle`）+ `13px` 数值。
+  - 提示条（`.pw-banner`）：`9px 12px` 内边距、圆角 `8px`，按语义区分 `--neutral` / `--amber` / `--ai` / `--danger`（错误条用 `--pw-danger-surface` 底 + `--pw-danger-border` 边 + `--pw-danger-text` 字）。
+  - 能力表与命令表（`.pw-data-table`）：表头 `11px` `--pw-subtle`，单元格内边距 `9px 12px`，行间 `1px solid var(--pw-line)` 分隔，窄窗口在 `.pw-table-wrap` 内横向滚动。
+  - 一键写入客户端配置、轮换 Bearer Token 等有影响操作，必须弹程序内 `ConfirmModal` 确认，禁止原生 `confirm` / `alert`。
+
+### 6.3 设置 → 外观
 
 - **主题**：三张预览小图横排，分别是“浅色 / 深色 / 跟随系统”。选中的一张描橙边，键盘可左右切换（单选组）。
 - **字体**：下拉框，下面一行用所选字体预览“1e9-PassWord 密码库 Aa 123”。改过时出现“↺”恢复默认。

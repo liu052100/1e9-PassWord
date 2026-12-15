@@ -1275,6 +1275,8 @@
                 }}
                 onCreateWithTemplate={(tplId) => openCreateItem(tplId)}
                 onSwitchTab={(t) => goWorkspace(t)}
+                onOpenItem={(id) => openItemDetail(id)}
+                {askConfirm}
                 onPrintEmergencyKit={(kit) =>
                   triggerPrintEmergencyKit({
                     accountId: kit.account_id,

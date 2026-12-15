@@ -133,8 +133,9 @@ export type Request =
   | { type: "server_disconnect" }
   | { type: "backup_now" }
   | { type: "backup_list" }
-    | { type: "backup_config"; enabled?: boolean; dir?: string; keep?: number }
+  | { type: "backup_config"; enabled?: boolean; dir?: string; keep?: number }
   | { type: "channel_config"; cli?: boolean; mcp?: boolean }
+  | { type: "mcp_http_config"; enabled?: boolean; port?: number; rotate_token?: boolean }
   | { type: "backup_restore"; path: string; password?: string; secret_key?: string }
   | { type: "init"; password: string; server?: ServerSetup; device_name?: string }
   | { type: "join"; server_url: string; secret_key: string; password: string; device_name?: string }
@@ -172,15 +173,32 @@ export interface StatusInfo {
   pending_changes?: number;
   last_backup_at?: string | null;
   backup_error?: string | null;
-    ssh_agent?: SshAgentStatus | null;
+  ssh_agent?: SshAgentStatus | null;
   /** 本机接入开关（旧版 agent 没有 = 都开着） */
   channels?: ChannelSettings;
+  /** MCP HTTP 服务状态（接口说明第 68 条；旧版 agent 没有时为空） */
+  mcp_http?: McpHttpStatus | null;
 }
 
 /** 本机接入开关：每台设备各自设置；关掉的渠道只能查状态、锁定、唤起桌面；只有桌面程序能改。 */
 export interface ChannelSettings {
   cli: boolean;
   mcp: boolean;
+}
+
+export interface McpHttpStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+}
+
+export interface McpHttpSettings {
+  enabled: boolean;
+  port: number;
+  running: boolean;
+  url: string;
+  token?: string | null;
+  error?: string | null;
 }
 
 export interface FieldMeta {
@@ -476,8 +494,9 @@ export type Response =
   | { type: "fill_candidates"; candidates: FillCandidate[] }
   | ({ type: "backup_done" } & BackupInfo)
   | { type: "backups"; settings: BackupSettings; backups: BackupInfo[] }
-    | ({ type: "backup_settings" } & BackupSettings)
+  | ({ type: "backup_settings" } & BackupSettings)
   | ({ type: "channel_settings" } & ChannelSettings)
+  | ({ type: "mcp_http_settings" } & McpHttpSettings)
   | ({ type: "restored" } & RestoreReport)
   | ({ type: "initialized" } & InitResult)
   | ({ type: "join_state" } & JoinState)
@@ -500,6 +519,7 @@ export function worksWhileLocked(req: Request): boolean {
     case "backup_list":
     case "backup_restore":
     case "log":
+    case "mcp_http_config":
       return true;
     default:
       return false;
