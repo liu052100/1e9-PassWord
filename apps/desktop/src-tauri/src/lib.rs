@@ -6,6 +6,7 @@
 
 pub mod clipboard;
 pub mod ipc;
+pub mod mcp_clients;
 pub mod mock_agent;
 
 use clipboard::ClipboardGuard;
@@ -393,6 +394,29 @@ mod tauri_commands {
             .map_err(|e| format!("目录选择框已取消：{e}"))
     }
 
+    #[tauri::command]
+    pub async fn pw_cli_info() -> Result<mcp_clients::PwCliInfo, String> {
+        tauri::async_runtime::spawn_blocking(mcp_clients::get_pw_cli_info)
+            .await
+            .map_err(|_| "桌面程序内部任务异常结束".to_string())
+    }
+
+    #[tauri::command]
+    pub async fn mcp_clients() -> Result<Vec<mcp_clients::McpClientInfo>, String> {
+        tauri::async_runtime::spawn_blocking(mcp_clients::detect_mcp_clients)
+            .await
+            .map_err(|_| "桌面程序内部任务异常结束".to_string())
+    }
+
+    #[tauri::command]
+    pub async fn mcp_client_install(
+        id: String,
+    ) -> Result<mcp_clients::McpClientInstallResult, String> {
+        tauri::async_runtime::spawn_blocking(move || mcp_clients::install_mcp_client(&id))
+            .await
+            .map_err(|_| "桌面程序内部任务异常结束".to_string())?
+    }
+
     #[cfg(target_os = "linux")]
     fn activate_linux(window: tauri::WebviewWindow) {
         use gtk::prelude::*;
@@ -450,6 +474,9 @@ mod tauri_commands {
                 pick_open_file,
                 pick_save_file,
                 pick_folder,
+                pw_cli_info,
+                mcp_clients,
+                mcp_client_install,
             ])
             .build(tauri::generate_context!())
             .expect("启动 1e9-PassWord 桌面程序失败")
