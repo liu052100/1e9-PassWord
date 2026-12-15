@@ -665,9 +665,12 @@ impl PwMcp {
 impl ServerHandler for PwMcp {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "1e9-PassWord 密码库。默认不向 AI 返回任何密钥值：用 list / search 找条目，用 get_ref 拿 pw:// 引用，\
-             用 run 把引用注入环境变量执行命令（输出里的密钥会被遮成 ***）。只有用户打开了“AI 可读”的条目，get / totp \
-             才返回明文。不能删除条目，不能改敏感度和 AI 可读开关。",
+            "1e9-PassWord 密码库（本机）。默认不向 AI 返回任何密钥值：用 list / search 找条目，用 get_ref 拿 pw:// 引用，\
+             用 run 把引用注入环境变量执行命令（输出里的密钥会被遮成 ***）。项目要长期用的密钥，把引用写进项目根目录 \
+             .pw.toml 的 [env]（只有引用、没有明文，可以提交），run 和命令行 pw run -- <命令> 都会读它。\
+             只有用户打开了“AI 可读”的条目，get / totp 才返回明文。不能删除条目，不能改敏感度和 AI 可读开关。\
+             报“已锁定”时请用户在桌面程序里解锁，不要索要主密码；高敏感条目每次读取都会在本机弹确认框，\
+             读之前先告诉用户读哪个、为什么，被拒或超时就如实告诉用户，不要重试或绕过。",
         )
     }
 }

@@ -62,6 +62,15 @@ async fn mcp_tools_end_to_end() {
         .await
         .unwrap();
 
+    // 服务说明：AI 连上就能知道怎么用（引用 + .pw.toml + run），锁定和高敏感交给用户
+    let instructions = client
+        .peer_info()
+        .and_then(|i| i.instructions.clone())
+        .unwrap_or_default();
+    for s in [".pw.toml", "get_ref", "run", "解锁", "高敏感", "不要重试"] {
+        assert!(instructions.contains(s), "服务说明缺少“{s}”");
+    }
+
     // 工具列表：8 个，没有删除
     let tools = client.list_all_tools().await.unwrap();
     let mut names: Vec<String> = tools.iter().map(|t| t.name.to_string()).collect();

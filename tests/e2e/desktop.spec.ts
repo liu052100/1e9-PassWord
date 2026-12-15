@@ -266,6 +266,24 @@ test.describe("1e9-PassWord 桌面端完整用户流程 (Playwright E2E)", () =>
     await expect(page.getByText(/MCP已打开/)).toBeVisible();
     await expect(mcp).toBeChecked();
   });
+
+  test("设置页的本机接入：展开说明能看到 MCP 怎么接、命令行怎么用，配置可一键复制", async ({ page }) => {
+    await page.goto("/");
+    await page.getByTestId("nav-settings").click();
+    const mcpGuide = page.getByTestId("guide-mcp");
+    await expect(mcpGuide.getByText("本机 stdio", { exact: true })).toBeHidden();
+    await mcpGuide.getByText("怎么接入").click();
+    await expect(mcpGuide.getByText("本机 stdio", { exact: true })).toBeVisible();
+    await expect(mcpGuide.getByText("claude mcp add --scope user pw -- pw mcp")).toBeVisible();
+    await mcpGuide.getByRole("button", { name: "复制 Claude Code 命令" }).click();
+    await expect(page.getByText("已复制 Claude Code 命令")).toBeVisible();
+
+    const cliGuide = page.getByTestId("guide-cli");
+    await cliGuide.getByText("怎么使用").click();
+    await expect(cliGuide.getByText("pw run -- npm start", { exact: true })).toBeVisible();
+    await cliGuide.getByRole("button", { name: "复制给 AI 的使用说明" }).click();
+    await expect(page.getByText("已复制给 AI 的使用说明")).toBeVisible();
+  });
 });
 
 test.describe("Arke 改版评审回归（76d8d3ce9 评审报告）", () => {

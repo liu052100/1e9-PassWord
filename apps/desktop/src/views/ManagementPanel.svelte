@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import AppearanceCard from "../components/AppearanceCard.svelte";
+  import AccessGuide from "../components/AccessGuide.svelte";
   import Icon from "@1e9pw/ui-shared/components/Icon.svelte";
   import {
     fieldKindLabel,
@@ -867,6 +868,7 @@
             <span class="pw-switch-track"></span>
           </label>
         </div>
+        <AccessGuide kind="cli" copy={(t) => bridge.copyPlain(t)} {onToast} />
         <div class="pw-setting-row">
           <div style="display:flex;align-items:flex-start;gap:10px;min-width:0">
             <Icon name="ai" size={16} />
@@ -890,6 +892,7 @@
             <span class="pw-switch-track"></span>
           </label>
         </div>
+        <AccessGuide kind="mcp" copy={(t) => bridge.copyPlain(t)} {onToast} />
       {/if}
     </div>
 
