@@ -1,17 +1,15 @@
 import {
   createMockAgent,
   translateErrorMessage,
-  type AgentMessage,
-  type ClientMessage,
   type MockAgent,
   type Request,
   type Response
 } from "@1e9pw/ui-shared";
+import { createNativeHostClient } from "./nativeHost";
 import { createRouter, type WakeResult } from "./router";
+import { RELOADED_FOR_KEY } from "./versionReload";
 
 declare const __PW_EXT_MOCK__: boolean;
-
-const NATIVE_HOST_NAME = "uno.1e9.pw";
 
 function normalizeError(res: Response): Response {
   if (res.type === "error") {
@@ -29,99 +27,31 @@ let mockAgent: MockAgent | null = __PW_EXT_MOCK__
   : null;
 let mockWakeSupported = true;
 
-let nativePort: chrome.runtime.Port | null = null;
-let nextMsgId = 1;
-const pendingCalls = new Map<
-  number,
-  {
-    resolve: (res: Response) => void;
-    reject: (err: Error) => void;
-    timer: ReturnType<typeof setTimeout>;
-  }
->();
+let routerRef: ReturnType<typeof createRouter> | null = null;
 
-function ensureNativePort(): chrome.runtime.Port {
-  if (nativePort) return nativePort;
-  const port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
-  port.onMessage.addListener((raw: unknown) => {
-    if (!raw || typeof raw !== "object") return;
-    // 标准 pw-proto 本机通道帧 JSON：{ id, response }
-    if ("id" in raw && "response" in raw) {
-      const msg = raw as AgentMessage;
-      const slot = pendingCalls.get(msg.id);
-      if (slot) {
-        clearTimeout(slot.timer);
-        pendingCalls.delete(msg.id);
-        slot.resolve(normalizeError(msg.response));
-      }
-      return;
-    }
-    // 兼容无 id 裸 Response JSON：只有正好一个请求在等时才能确定是谁的，否则丢弃，避免把一个请求的结果交给另一个
-    if ("type" in raw && pendingCalls.size === 1) {
-      const firstEntry = pendingCalls.entries().next().value as
-        | [number, { resolve: (r: Response) => void; timer: ReturnType<typeof setTimeout> }]
-        | undefined;
-      if (firstEntry) {
-        const [id, slot] = firstEntry;
-        clearTimeout(slot.timer);
-        pendingCalls.delete(id);
-        slot.resolve(normalizeError(raw as Response));
-      }
-    }
-  });
-
-  port.onDisconnect.addListener(() => {
-    const errMsg =
-      chrome.runtime.lastError?.message ||
-      "未能连接本机 pw native-host（uno.1e9.pw），请确认已注册原生消息主机且 pw agent 已安装";
-    nativePort = null;
-    for (const [, slot] of pendingCalls) {
-      clearTimeout(slot.timer);
-      slot.reject(new Error(errMsg));
-    }
-    pendingCalls.clear();
-  });
-
-  nativePort = port;
-  return port;
-}
+const nativeClient = createNativeHostClient({
+  connectNative: (name) => chrome.runtime.connectNative(name),
+  getLastErrorMessage: () => chrome.runtime.lastError?.message,
+  manifestVersion: chrome.runtime.getManifest().version,
+  async getReloadedFor() {
+    const data = await chrome.storage.local.get(RELOADED_FOR_KEY);
+    const val = data[RELOADED_FOR_KEY];
+    return typeof val === "string" ? val : undefined;
+  },
+  async setReloadedFor(version: string) {
+    await chrome.storage.local.set({ [RELOADED_FOR_KEY]: version });
+  },
+  reload() {
+    chrome.runtime.reload();
+  },
+  hasPendingLogins: () => routerRef?.hasPendingLogins() ?? false
+});
 
 async function sendToAgent(request: Request): Promise<Response> {
   if (mockAgent) {
     return normalizeError(await mockAgent.request(request, "browser"));
   }
-  return sendRawToNativeHost({ id: nextMsgId++, request });
-}
-
-function sendRawToNativeHost(payload: ClientMessage): Promise<Response> {
-  return new Promise<Response>((resolve, reject) => {
-    let port: chrome.runtime.Port;
-    try {
-      port = ensureNativePort();
-    } catch (e: unknown) {
-      reject(e instanceof Error ? e : new Error(String(e)));
-      return;
-    }
-    const id = payload.id;
-    const timer = setTimeout(() => {
-      pendingCalls.delete(id);
-      resolve({
-        type: "denied",
-        reason: "timeout",
-        message: "等待本机响应超时（60 秒无确认或代理繁忙）"
-      });
-    }, 65_000);
-
-    pendingCalls.set(id, { resolve, reject, timer });
-    try {
-      port.postMessage(payload);
-    } catch (e: unknown) {
-      clearTimeout(timer);
-      pendingCalls.delete(id);
-      nativePort = null;
-      reject(e instanceof Error ? e : new Error(String(e)));
-    }
-  });
+  return nativeClient.send(request);
 }
 
 // ---------------------------------------------------------------------------
@@ -210,8 +140,12 @@ const router = createRouter({
       }
     : undefined
 });
+routerRef = router;
 
-chrome.tabs?.onRemoved?.addListener((tabId) => router.onTabRemoved(tabId));
+chrome.tabs?.onRemoved?.addListener((tabId) => {
+  router.onTabRemoved(tabId);
+  nativeClient.notifyIdleCheck();
+});
 
 chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse): boolean | undefined => {
   if (!msg || typeof msg !== "object") return undefined;
@@ -223,6 +157,9 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse): boole
   const result = router.handle(msg, sender);
   void result.then((value) => {
     if (value !== undefined) sendResponse(value);
+    if (m.type === "pw:confirm-save-login" || m.type === "pw:dismiss-save-login") {
+      nativeClient.notifyIdleCheck();
+    }
   });
   return true;
 });

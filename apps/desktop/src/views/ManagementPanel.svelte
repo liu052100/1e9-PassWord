@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import AppearanceCard from "../components/AppearanceCard.svelte";
+  import SettingsAboutSection from "../components/SettingsAboutSection.svelte";
   import SettingsAiSection from "../components/SettingsAiSection.svelte";
   import SettingsCliSection from "../components/SettingsCliSection.svelte";
   import Icon from "@1e9pw/ui-shared/components/Icon.svelte";
@@ -25,9 +26,20 @@
   } from "@1e9pw/ui-shared";
   import type { DesktopBridge } from "../lib/transport";
   import type { ChannelState } from "../lib/channelState.svelte";
+  import { UPDATE_EDIT_BLOCKED_MSG } from "../lib/update";
+  import type { UpdateState } from "../lib/updateState.svelte";
   import { LOG_LIMIT } from "../lib/limits";
 
   export type AdminTab = "trash" | "groups" | "templates" | "devices" | "logs" | "settings";
+  export type SettingsSection =
+    | "appearance"
+    | "ai"
+    | "cli"
+    | "backup"
+    | "migration"
+    | "sync"
+    | "security"
+    | "about";
 
   interface Props {
     tab: AdminTab;
@@ -55,6 +67,13 @@
     onToast: (msg: string, countdownSecs?: number) => void;
     /** 本机接入开关状态（App 持有，跨页面保留） */
     channel: ChannelState;
+    /** 自动更新状态（App 持有，跨页面保留） */
+    update: UpdateState;
+    /** 当前是否有未保存的编辑内容（供更新确认框额外提示） */
+    hasUnsavedChanges?: boolean;
+    /** 外部跳入设置页时指定分类（如点击状态行「有新版本」），消费后通知父级清空 */
+    requestedSettingsSection?: SettingsSection | null;
+    onSettingsSectionHandled?: () => void;
     /** 日志页读到的条数，同步给侧栏 */
     onLogCount?: (count: number) => void;
   }
@@ -76,10 +95,13 @@
     onPrintEmergencyKit,
     onToast,
     channel,
+    update,
+    hasUnsavedChanges = false,
+    requestedSettingsSection = null,
+    onSettingsSectionHandled,
     onLogCount
   }: Props = $props();
 
-  type SettingsSection = "appearance" | "ai" | "cli" | "backup" | "migration" | "sync" | "security";
   const SETTINGS_SECTION_KEY = "pw.settings.section";
   const SETTINGS_SECTIONS: { id: SettingsSection; label: string; icon: string }[] = [
     { id: "appearance", label: "外观", icon: "grid_view" },
@@ -88,7 +110,8 @@
     { id: "backup", label: "备份与恢复", icon: "backup" },
     { id: "migration", label: "迁移", icon: "import" },
     { id: "sync", label: "运行模式与同步", icon: "sync" },
-    { id: "security", label: "安全维护", icon: "shield" }
+    { id: "security", label: "安全维护", icon: "shield" },
+    { id: "about", label: "关于与更新", icon: "info" }
   ];
 
   function loadSavedSettingsSection(): SettingsSection {
@@ -102,6 +125,13 @@
   }
 
   let settingsSection = $state<SettingsSection>(loadSavedSettingsSection());
+  $effect(() => {
+    const req = requestedSettingsSection;
+    if (req) {
+      selectSettingsSection(req);
+      onSettingsSectionHandled?.();
+    }
+  });
   let narrowSettings = $state(
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia("(max-width: 960px)").matches
@@ -257,6 +287,10 @@
 
   // --- 分组操作 ---
   async function handleCreateGroup() {
+    if (update.editingBlocked) {
+      onToast(UPDATE_EDIT_BLOCKED_MSG);
+      return;
+    }
     if (!newGroupName.trim()) {
       onToast("请输入新分组名称");
       return;
@@ -277,6 +311,10 @@
   }
 
   function startEditGroup(g: GroupSummary) {
+    if (update.editingBlocked) {
+      onToast(UPDATE_EDIT_BLOCKED_MSG);
+      return;
+    }
     editingGroupId = g.id;
     editGroupName = g.name;
     editGroupIcon = g.icon || "◇";
@@ -333,11 +371,19 @@
 
   // --- 导入 / 备份 / 同步 / 改主密码 / 应急卡 ---
   async function handlePick1pux() {
+    if (update.editingBlocked) {
+      onToast(UPDATE_EDIT_BLOCKED_MSG);
+      return;
+    }
     const picked = await bridge.pickOpenFile("选择 1Password 导出的 .1pux 文件", ["1pux"]);
     if (picked) importPath = picked;
   }
 
   async function handleRunImport() {
+    if (update.editingBlocked) {
+      onToast(UPDATE_EDIT_BLOCKED_MSG);
+      return;
+    }
     if (!importPath.trim()) {
       onToast("请先选择或填写 .1pux 文件路径");
       return;
@@ -423,6 +469,10 @@
   }
 
   async function handleRestoreBackup() {
+    if (update.editingBlocked) {
+      onToast(UPDATE_EDIT_BLOCKED_MSG);
+      return;
+    }
     if (!restorePath.trim()) {
       const picked = await bridge.pickOpenFile("选择 .1e9pw 加密备份文件", ["1e9pw"]);
       if (picked) restorePath = picked;
@@ -718,6 +768,8 @@
           <button
             type="button"
             class="pw-btn pw-btn--glass pw-btn--sm"
+            disabled={update.editingBlocked}
+            title={update.editingBlocked ? UPDATE_EDIT_BLOCKED_MSG : undefined}
             onclick={() => onCreateWithTemplate(t.id)}
           >
             <Icon name="plus" size={14} /> 新建条目
@@ -1066,10 +1118,17 @@
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <div class="pw-input-group" style="flex:1;min-width:220px">
-                <input type="text" class="pw-input pw-mono" bind:value={importPath} placeholder="选择或输入 .1pux 文件路径…" />
-                <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" onclick={handlePick1pux}>选择文件</button>
+                <input type="text" class="pw-input pw-mono" disabled={update.editingBlocked} bind:value={importPath} placeholder="选择或输入 .1pux 文件路径…" />
+                <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" disabled={update.editingBlocked} onclick={handlePick1pux}>选择文件</button>
               </div>
-              <button type="button" class="pw-btn pw-btn--primary" onclick={handleRunImport}>
+              <button
+                type="button"
+                class="pw-btn pw-btn--primary"
+                data-testid="run-import-btn"
+                disabled={update.editingBlocked}
+                title={update.editingBlocked ? UPDATE_EDIT_BLOCKED_MSG : undefined}
+                onclick={handleRunImport}
+              >
                 执行导入
               </button>
             </div>
@@ -1162,6 +1221,14 @@
               </button>
             </div>
           </div>
+
+        {:else if settingsSection === "about"}
+          <SettingsAboutSection
+            {update}
+            {hasUnsavedChanges}
+            {askConfirm}
+            {onToast}
+          />
         {/if}
       </div>
     </div>

@@ -219,6 +219,13 @@ export function createRouter(deps: RouterDeps) {
     onTabRemoved(tabId: number) {
       pendingLoginsByTab.delete(tabId);
     },
+    /** 是否仍有未过期的待保存登录凭据（用于决定是否推迟扩展自动重载）。 */
+    hasPendingLogins() {
+      for (const tabId of [...pendingLoginsByTab.keys()]) {
+        if (fresh(tabId)) return true;
+      }
+      return false;
+    },
     /** 仅供测试：当前暂存的条数 */
     pendingCount() {
       return pendingLoginsByTab.size;

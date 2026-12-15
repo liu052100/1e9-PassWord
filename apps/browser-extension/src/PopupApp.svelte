@@ -14,12 +14,8 @@
     type StatusInfo,
     type TotpValue
   } from "@1e9pw/ui-shared";
-  import {
-    fillCredentialsInDocument,
-    fillTotpInDocument,
-    insecurePageAllowed,
-    originAllowsFill
-  } from "./formLogic";
+  import { insecurePageAllowed } from "./formLogic";
+  import { sendToTopFrameWithReinject } from "./tabFill";
 
   declare const __PW_EXT_MOCK__: boolean;
 
@@ -266,6 +262,17 @@
     }
   }
 
+  function tabMessagingDeps() {
+    return {
+      sendMessage: (tabId: number, message: unknown, options: { frameId: number }) =>
+        chrome.tabs.sendMessage(tabId, message, options),
+      executeScript: chrome.scripting?.executeScript
+        ? (injection: { target: { tabId: number; frameIds: number[] }; files: string[] }) =>
+            chrome.scripting.executeScript(injection)
+        : undefined
+    };
+  }
+
   /** 返回 true = 已填；false = 没找到输入框；"blocked" = 因来源不符拒绝（已提示）。 */
   async function sendFillToTopFrame(
     payload: { username?: string | null; password?: string | null }
@@ -277,34 +284,16 @@
     const origin = expectedOrigin();
     if (!origin) return false;
 
-    // 优先经 frameId: 0 发给顶层内容脚本（绝不发给任何子 iframe）；内容脚本会核对自己的来源
-    try {
-      const reply = await chrome.tabs.sendMessage(
-        targetTabId,
-        { type: "pw:fill-credentials", expectedOrigin: origin, ...payload },
-        { frameId: 0 }
-      );
-      if (reply?.filled) return true;
-      if (reply?.reason === "origin_mismatch") {
-        showToast("页面已经跳转到别的网站，已取消填充");
-        return "blocked";
-      }
-      if (reply) return false;
-    } catch {
-      // 内容脚本尚未注入时使用 activeTab + scripting 仅在主框架 (frameIds: [0]) 执行
-    }
-
-    if (chrome.scripting?.executeScript) {
-      const results = await chrome.scripting.executeScript({
-        target: { tabId: targetTabId, frameIds: [0] },
-        func: (u: string | null, p: string | null, o: string) => {
-          if (window.top !== window.self) return { filled: false };
-          if (!originAllowsFill(location, o)) return { filled: false };
-          return fillCredentialsInDocument(document, { username: u, password: p }, { isTopFrame: true });
-        },
-        args: [payload.username ?? null, payload.password ?? null, origin]
-      });
-      return Boolean(results?.[0]?.result?.filled);
+    // 仅向顶层框架发消息；扩展重载后旧内容脚本失效时自动按 files: ["content.js"] 重注并重试
+    const reply = await sendToTopFrameWithReinject<{ filled?: boolean; reason?: string }>(
+      tabMessagingDeps(),
+      targetTabId,
+      { type: "pw:fill-credentials", expectedOrigin: origin, ...payload }
+    );
+    if (reply?.filled) return true;
+    if (reply?.reason === "origin_mismatch") {
+      showToast("页面已经跳转到别的网站，已取消填充");
+      return "blocked";
     }
     return false;
   }
@@ -316,28 +305,15 @@
     }
     const origin = expectedOrigin();
     if (!origin) return false;
-    try {
-      const reply = await chrome.tabs.sendMessage(
-        targetTabId,
-        { type: "pw:fill-totp", code, expectedOrigin: origin },
-        { frameId: 0 }
-      );
-      if (reply?.filled) return true;
-      if (reply) return false;
-    } catch {
-      // fallback below
-    }
-    if (chrome.scripting?.executeScript) {
-      const results = await chrome.scripting.executeScript({
-        target: { tabId: targetTabId, frameIds: [0] },
-        func: (c: string, o: string) => {
-          if (window.top !== window.self) return { filled: false };
-          if (!originAllowsFill(location, o)) return { filled: false };
-          return fillTotpInDocument(document, c, { isTopFrame: true });
-        },
-        args: [code, origin]
-      });
-      return Boolean(results?.[0]?.result?.filled);
+    const reply = await sendToTopFrameWithReinject<{ filled?: boolean; reason?: string }>(
+      tabMessagingDeps(),
+      targetTabId,
+      { type: "pw:fill-totp", code, expectedOrigin: origin }
+    );
+    if (reply?.filled) return true;
+    if (reply?.reason === "origin_mismatch") {
+      showToast("页面已经跳转到别的网站，已取消填充");
+      return false;
     }
     return false;
   }

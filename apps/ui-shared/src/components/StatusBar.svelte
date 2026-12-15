@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import type { StatusInfo } from "../proto";
   import { defaultEndpointLabel, formatTimeShort } from "../utils";
 
@@ -8,9 +9,19 @@
     pipeHint?: string;
     count?: number;
     selected?: boolean;
+    updateVersion?: string | null;
+    onOpenUpdate?: () => void;
   }
 
-  let { status, agentOnline, count, selected, pipeHint = defaultEndpointLabel() }: Props = $props();
+  let {
+    status,
+    agentOnline,
+    count,
+    selected,
+    pipeHint = defaultEndpointLabel(),
+    updateVersion = null,
+    onOpenUpdate
+  }: Props = $props();
 
   const modeLabel = $derived.by(() => {
     if (!agentOnline) return "后台程序未运行";
@@ -44,6 +55,23 @@
 <footer class="pw-statusbar pw-no-print pw-tabular" aria-label="系统状态">
   {#if count !== undefined}
     <span class="pw-count"><span data-testid="list-visible-count">{count} 项</span>{selected ? " · 选中 1 项" : ""}</span>
+  {/if}
+  {#if updateVersion}
+    {#if onOpenUpdate}
+      <button
+        type="button"
+        class="pw-statusbar-update"
+        data-testid="statusbar-update-btn"
+        onclick={onOpenUpdate}
+      >
+        <Icon name="download" size={12} tone="current" />
+        <span>有新版本 {updateVersion}</span>
+      </button>
+    {:else}
+      <span class="pw-statusbar-update-label" data-testid="statusbar-update-label">
+        有新版本 {updateVersion}
+      </span>
+    {/if}
   {/if}
   <div class="pw-statusbar-group" title={`${modeLabel} · ${agentLabel} · ${sshLabel}${mcpHttpLabel ? ` · ${mcpHttpLabel}` : ""} · MCP 保护已启用（默认不返回任何字段明文）`}>
     <span><span class="pw-dot" class:pw-dot--amber={!agentOnline || status?.locked}></span>{modeLabel}</span>

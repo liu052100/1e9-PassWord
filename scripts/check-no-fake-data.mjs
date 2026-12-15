@@ -20,7 +20,9 @@ export const FAKE_MARKERS = [
   "1E9F7F",
   "createMockAgent",
   "vault.demo.example",
-  "imported-demo.example"
+  "imported-demo.example",
+  "update_step_ms",
+  "setUpdateScene"
 ];
 
 export const DEFAULT_DIRS = ["apps/desktop/dist", "apps/browser-extension/dist"];

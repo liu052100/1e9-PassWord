@@ -25,6 +25,8 @@
   } from "@1e9pw/ui-shared";
   import { AgentOfflineError, createDesktopBridge } from "./lib/transport";
   import { ChannelState } from "./lib/channelState.svelte";
+  import { UPDATE_EDIT_BLOCKED_MSG } from "./lib/update";
+  import { UpdateState } from "./lib/updateState.svelte";
   import { LOG_LIMIT } from "./lib/limits";
   import { collapsed, columns, compareValues, loadSort, menuKey, rowIndex, toggleCollapsed, toggleSort } from "./lib/vaultList";
   import ItemMenu from "./components/ItemMenu.svelte";
@@ -33,7 +35,7 @@
   import SetupWizardView from "./views/SetupWizardView.svelte";
   import UnlockView from "./views/UnlockView.svelte";
   import DetailEditView from "./views/DetailEditView.svelte";
-  import ManagementPanel, { type AdminTab } from "./views/ManagementPanel.svelte";
+  import ManagementPanel, { type AdminTab, type SettingsSection } from "./views/ManagementPanel.svelte";
 
   type ScreenMode = "offline" | "setup" | "unlock" | "vault";
   type VaultWorkspace = "list" | "detail" | AdminTab;
@@ -75,6 +77,10 @@
   onDestroy(appearance.destroy);
   // 本机接入开关状态放在这里，切换页面后写入中的状态不丢
   const channel = new ChannelState((req) => bridge.request(req));
+  // 自动更新状态（启动 10 秒后与每 24 小时检查一次，跨页面保留结果和安装进度）
+  const update = new UpdateState(bridge);
+  onDestroy(() => update.destroy());
+  let requestedSettingsSection = $state<SettingsSection | null>(null);
 
   // Toast 提示条与 30s 剪贴板倒计时
   let toastMessage = $state("");
@@ -548,6 +554,13 @@
     });
   }
 
+  function openSettingsSection(section: SettingsSection) {
+    guardLeave(() => {
+      requestedSettingsSection = section;
+      workspace = "settings";
+    }, "查看更新");
+  }
+
   function openItemDetail(id: string) {
     if (workspace === "detail" && detailItemId === id) return;
     guardLeave(() => {
@@ -558,6 +571,10 @@
   }
 
   function openCreateItem(tplId = "login") {
+    if (update.editingBlocked) {
+      showToast(UPDATE_EDIT_BLOCKED_MSG);
+      return;
+    }
     if (!vaultDataReady) return;
     // 已经在新建同一类条目：直接沿用当前草稿，不清空
     if (workspace === "detail" && detailItemId === null && tplId === newItemTemplateId && draftDirty) return;
@@ -848,8 +865,8 @@
             type="button"
             class="pw-btn pw-btn--primary pw-btn--sm"
             data-testid="new-item-btn"
-            title={vaultDataReady ? "快捷键 Ctrl+N" : "正在读取分组和模板…"}
-            disabled={!vaultDataReady}
+            title={update.editingBlocked ? UPDATE_EDIT_BLOCKED_MSG : vaultDataReady ? "快捷键 Ctrl+N" : "正在读取分组和模板…"}
+            disabled={!vaultDataReady || update.editingBlocked}
             onclick={() => openCreateItem("login")}
           >
             <Icon name="plus" size={13} />
@@ -915,7 +932,12 @@
         {:else if screen === "unlock"}
           <UnlockView {status} onUnlock={handleUnlock} />
         {/if}
-        <StatusBar {status} {agentOnline} pipeHint={pipePath} />
+        <StatusBar
+          {status}
+          {agentOnline}
+          pipeHint={pipePath}
+          updateVersion={update.availableVersion}
+        />
       </section>
     {:else}
       <div class="pw-body" class:is-compact={compact}>
@@ -1104,6 +1126,7 @@
                 initialGroupId={activeGroupId === "all" ? null : activeGroupId}
                 initialTemplateId={newItemTemplateId}
                 {draftKey}
+                editingBlocked={update.editingBlocked}
                 bind:dirty={draftDirty}
                 {groups}
                 {templates}
@@ -1124,7 +1147,12 @@
                   <div class="pw-empty">
                     <Icon name="folder" tone="current" size={32} />
                     <div>没有匹配当前筛选条件的条目。</div>
-                    <button class="pw-btn pw-btn--outline" disabled={!vaultDataReady} onclick={() => openCreateItem("login")}>
+                    <button
+                      class="pw-btn pw-btn--outline"
+                      disabled={!vaultDataReady || update.editingBlocked}
+                      title={update.editingBlocked ? UPDATE_EDIT_BLOCKED_MSG : undefined}
+                      onclick={() => openCreateItem("login")}
+                    >
                       <Icon name="plus" /> 新建条目 <span class="pw-kbd">Ctrl+N</span>
                     </button>
                   </div>
@@ -1262,6 +1290,10 @@
                 refreshKey={adminRefreshKey}
                 onBackupNow={handleBackupNowQuick}
                 {channel}
+                {update}
+                hasUnsavedChanges={draftDirty}
+                {requestedSettingsSection}
+                onSettingsSectionHandled={() => (requestedSettingsSection = null)}
                 onLogCount={(n) => (logCount = n)}
                 {bridge}
                 {status}
@@ -1288,7 +1320,15 @@
               />
             </div>
           {/if}
-          <StatusBar {status} {agentOnline} pipeHint={pipePath} count={workspace === "list" ? items.length : undefined} selected={!!selectedItem} />
+          <StatusBar
+            {status}
+            {agentOnline}
+            pipeHint={pipePath}
+            count={workspace === "list" ? items.length : undefined}
+            selected={!!selectedItem}
+            updateVersion={update.availableVersion}
+            onOpenUpdate={() => openSettingsSection("about")}
+          />
         </section>
       </div>
     {/if}

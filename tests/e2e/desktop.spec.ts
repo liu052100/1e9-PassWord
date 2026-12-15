@@ -9,6 +9,7 @@ type Ctl = {
   stopFailing(key: string): void;
   requests(key?: string): { key: string; req: any }[];
   peek(req: unknown): Promise<any>;
+  setUpdateScene?(scene: string): void;
 };
 declare global {
   interface Window {
@@ -1531,5 +1532,260 @@ test.describe("设置页分类导航、AI 接入与命令行", () => {
 
     await page.getByTestId("copy-ai-rules-btn").click();
     await expect(page.getByText("已复制给 AI 的使用说明")).toBeVisible();
+  });
+});
+
+test.describe("自动更新界面与关于与更新页", () => {
+  test("关于与更新分类位于最后，键盘导航与 tabpanel 关联正常，默认检查已是最新", async ({ page }) => {
+    await page.goto("/?update_delay=60000");
+    await page.getByTestId("nav-settings").click();
+
+    const tabs = page.getByTestId("settings-nav").getByRole("tab");
+    await expect(tabs.last()).toHaveAttribute("data-testid", "settings-nav-about");
+
+    await page.getByTestId("settings-nav-appearance").focus();
+    await page.keyboard.press("End");
+
+    const aboutTab = page.getByTestId("settings-nav-about");
+    await expect(aboutTab).toHaveAttribute("aria-selected", "true");
+    await expect(aboutTab).toHaveAttribute("aria-controls", "settings-panel");
+    await expect(page.getByTestId("settings-panel")).toHaveAttribute("aria-labelledby", "settings-tab-about");
+
+    await expect(page.getByTestId("update-current-version")).toHaveText("v0.1.1");
+    await expect(page.getByTestId("update-last-checked")).toContainText("尚未检查");
+    await expect(page.getByLabel("自动检查更新开关")).toBeChecked();
+    await expect(
+      page.getByText(/只连 GitHub 查版本，不上传任何密码库数据；GitHub 会看到本机 IP 和当前版本号/)
+    ).toBeVisible();
+
+    await page.getByTestId("update-check-btn").click();
+    await expect(page.getByTestId("update-status-badge")).toHaveText("已是最新");
+    await expect(page.getByTestId("update-up-to-date")).toContainText("当前已是最新版本");
+    await expect(page.getByTestId("update-last-checked")).not.toContainText("尚未检查");
+    await expect(page.getByTestId("statusbar-update-btn")).toHaveCount(0);
+
+    // 刷新后仍记住停在关于与更新
+    expect(await page.evaluate(() => localStorage.getItem("pw.settings.section"))).toBe("about");
+    await page.reload();
+    await page.getByTestId("nav-settings").click();
+    await expect(page.getByTestId("settings-nav-about")).toHaveAttribute("aria-selected", "true");
+  });
+
+  test("有新版：自动检查后状态行提示 → 点进去 → 确认框 → 进度 → 完成", async ({ page }) => {
+    const nativeDialogs: string[] = [];
+    page.on("dialog", (d) => {
+      nativeDialogs.push(d.message());
+      void d.accept();
+    });
+
+    await page.goto("/?update=available&update_delay=40&update_step_ms=100");
+    const statusBtn = page.getByTestId("statusbar-update-btn");
+    await expect(statusBtn).toBeVisible();
+    await expect(statusBtn).toContainText("有新版本 0.2.0");
+
+    // 点击状态行按钮直达设置 → 关于与更新
+    await statusBtn.click();
+    await expect(page.getByTestId("settings-nav-about")).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("update-latest-version")).toContainText("0.2.0");
+    await expect(page.getByTestId("update-pub-date")).toContainText("2026-12-20");
+    await expect(page.getByTestId("update-notes")).toContainText("自动更新与多项体验改进");
+
+    // 点「更新」先走程序内确认框；取消不触发安装
+    await page.getByTestId("update-install-btn").click();
+    const modal = page.getByTestId("confirm-modal");
+    await expect(modal).toBeVisible();
+    await expect(modal).toContainText("验证签名");
+    await expect(modal).toContainText("后台代理");
+    await expect(modal).toContainText("重新解锁");
+    await page.getByTestId("confirm-modal-cancel").click();
+    await expect(modal).toHaveCount(0);
+    expect(await requests(page, "update_install")).toHaveLength(0);
+
+    // 再次点「更新」并确认：显示进度条（含 aria-valuetext）和阶段文案，最终完成
+    const installHold = await hold(page, "update_install", "after");
+    await page.getByTestId("update-install-btn").click();
+    await page.getByTestId("confirm-modal-ok").click();
+    const progressBar = page.getByTestId("update-progress-bar");
+    await expect(progressBar).toBeVisible();
+    await expect(progressBar).toHaveAttribute("aria-valuetext", /下载中|验证签名|安装中/);
+    await expect(page.getByTestId("update-stage-live")).toHaveAttribute("aria-live", "polite");
+    await expect(page.getByTestId("update-install-stage")).toContainText(/下载中|验证签名|正在安装/);
+    await waitArrived(page, installHold);
+    await release(page, installHold);
+
+    await expect(page.getByTestId("update-install-stage")).toContainText("安装程序已启动");
+    await expect(page.getByTestId("update-install-btn")).toBeDisabled();
+    const installReqs = await requests(page, "update_install");
+    expect(installReqs).toHaveLength(1);
+    expect(installReqs[0]!.req).toEqual({ expectedVersion: "0.2.0" });
+    expect(nativeDialogs).toEqual([]);
+  });
+
+  test("检查失败：显示中文断网原因与重试按钮，恢复后可重查成功", async ({ page }) => {
+    await page.goto("/?update=check_fail&update_delay=60000");
+    await page.getByTestId("nav-settings").click();
+    await page.getByTestId("settings-nav-about").click();
+
+    await page.getByTestId("update-check-btn").click();
+    await expect(page.getByTestId("update-status-badge")).toHaveText("检查失败");
+    await expect(page.getByTestId("update-check-error")).toContainText("无法连接 GitHub");
+    await expect(page.getByTestId("statusbar-update-btn")).toHaveCount(0);
+
+    await page.evaluate(() => window.__pwMockCtl.setUpdateScene?.("latest"));
+    await page.getByTestId("update-check-retry-btn").click();
+    await expect(page.getByTestId("update-status-badge")).toHaveText("已是最新");
+    await expect(page.getByTestId("update-check-error")).toHaveCount(0);
+  });
+
+  test("安装失败（验签失败）：明确提示“签名验证失败，已停止安装”并提供重试", async ({ page }) => {
+    await page.goto("/?update=verify_fail&update_delay=40&update_step_ms=20");
+    await expect(page.getByTestId("statusbar-update-btn")).toBeVisible();
+    await page.getByTestId("statusbar-update-btn").click();
+
+    await page.getByTestId("update-install-btn").click();
+    await page.getByTestId("confirm-modal-ok").click();
+
+    const errBanner = page.getByTestId("update-install-error");
+    await expect(errBanner).toBeVisible();
+    await expect(errBanner).toContainText("签名验证失败，已停止安装");
+    await expect(page.getByRole("button", { name: /跳过验签/ })).toHaveCount(0);
+
+    await page.getByTestId("update-install-retry-btn").click();
+    await expect(errBanner).toContainText("签名验证失败，已停止安装");
+    expect(await requests(page, "update_install")).toHaveLength(2);
+
+    // 重新检查后清掉旧的安装错误
+    await page.getByTestId("update-check-btn").click();
+    await expect(page.getByTestId("update-install-error")).toHaveCount(0);
+  });
+
+  test("安装进行中挡住新建/Ctrl+N/导入/进入编辑并提示，安装失败后恢复", async ({ page }) => {
+    await page.goto("/?update=verify_fail&update_delay=40&update_step_ms=20");
+    await expect(page.getByTestId("statusbar-update-btn")).toBeVisible();
+    await page.getByTestId("statusbar-update-btn").click();
+
+    // 挂起下载/安装，测试下载阶段挡住编辑类操作
+    const installHold = await hold(page, "update_install", "before");
+    await page.getByTestId("update-install-btn").click();
+    await page.getByTestId("confirm-modal-ok").click();
+    await waitArrived(page, installHold);
+
+    // 新建条目按钮禁用，强点无效
+    const newBtn = page.getByTestId("new-item-btn");
+    await expect(newBtn).toBeDisabled();
+    await newBtn.click({ force: true });
+    await expect(page.getByTestId("edit-title-input")).toHaveCount(0);
+
+    // 按 Ctrl+N 无效，且给出提示“正在更新，暂时不能编辑”
+    await page.keyboard.press("Control+n");
+    await expect(page.getByText("正在更新，暂时不能编辑")).toBeVisible();
+    await expect(page.getByTestId("edit-title-input")).toHaveCount(0);
+
+    // 导入按钮禁用
+    await page.getByTestId("settings-nav-migration").click();
+    await expect(page.getByTestId("run-import-btn")).toBeDisabled();
+
+    // 进入条目详情时“编辑条目”按钮禁用
+    await page.locator("nav .pw-side-home").click();
+    await page.locator('[data-item-title="GitHub 个人主账号"]').getByTestId("open-detail-btn").click();
+    await expect(page.getByTestId("enter-edit-btn")).toBeDisabled();
+
+    // 放行安装使其验签失败：编辑和新建恢复可用
+    await release(page, installHold);
+    await expect(newBtn).toBeEnabled();
+    await expect(page.getByTestId("enter-edit-btn")).toBeEnabled();
+
+    await page.keyboard.press("Control+n");
+    await expect(page.getByTestId("edit-title-input")).toBeVisible();
+  });
+
+  test("确认版本与实际版本不一致时：收到版本已变化错误后自动重查刷新说明，重新确认即可安装", async ({ page }) => {
+    await page.goto("/?update=version_changed&update_delay=40&update_step_ms=20");
+    await expect(page.getByTestId("statusbar-update-btn")).toContainText("有新版本 0.2.0");
+    await page.getByTestId("statusbar-update-btn").click();
+
+    await expect(page.getByTestId("update-latest-version")).toContainText("0.2.0");
+    await page.getByTestId("update-install-btn").click();
+    await expect(page.getByTestId("confirm-modal")).toContainText("0.2.0");
+    await page.getByTestId("confirm-modal-ok").click();
+
+    // 服务端版本已升至 0.2.1：自动重查并刷新版本和更新说明，不残留旧安装错误
+    await expect(page.getByText(/发现的新版本已变化/)).toBeVisible();
+    await expect(page.getByTestId("update-latest-version")).toContainText("0.2.1");
+    await expect(page.getByTestId("update-notes")).toContainText("0.2.1 紧急修复说明");
+    await expect(page.getByTestId("update-install-error")).toHaveCount(0);
+
+    // 重新确认 0.2.1 后正常安装完成
+    await page.getByTestId("update-install-btn").click();
+    await expect(page.getByTestId("confirm-modal")).toContainText("0.2.1");
+    await page.getByTestId("confirm-modal-ok").click();
+    await expect(page.getByTestId("update-install-stage")).toContainText("安装程序已启动");
+
+    const installReqs = await requests(page, "update_install");
+    expect(installReqs.map((r) => r.req)).toEqual([
+      { expectedVersion: "0.2.0" },
+      { expectedVersion: "0.2.1" }
+    ]);
+  });
+
+  test("关掉自动检查更新后，重启不再自动查、状态行不再出现提示；手动检查仍可用", async ({ page }) => {
+    await page.goto("/?update=available&update_delay=60000");
+    await page.getByTestId("nav-settings").click();
+    await page.getByTestId("settings-nav-about").click();
+
+    const sw = page.getByLabel("自动检查更新开关");
+    await expect(sw).toBeChecked();
+    await sw.uncheck();
+    await expect(sw).not.toBeChecked();
+    await expect(page.getByTestId("update-auto-state")).toHaveText("已关闭");
+    expect(await page.evaluate(() => localStorage.getItem("pw.update.autoCheck"))).toBe("false");
+
+    // 模拟重新启动（加速启动延迟为 30ms）：关着开关时不自动查、状态行不出现新版提示
+    await page.goto("/?update=available&update_delay=30");
+    await page.waitForTimeout(250);
+    expect(await requests(page, "update_check")).toHaveLength(0);
+    await expect(page.getByTestId("statusbar-update-btn")).toHaveCount(0);
+
+    // 手动检查仍然可用
+    await page.getByTestId("nav-settings").click();
+    await expect(page.getByLabel("自动检查更新开关")).not.toBeChecked();
+    await page.getByTestId("update-check-btn").click();
+    await expect(page.getByTestId("update-latest-version")).toContainText("0.2.0");
+    await expect(page.getByTestId("statusbar-update-btn")).toContainText("有新版本 0.2.0");
+  });
+
+  test("有未保存编辑内容时点状态行「有新版本」先弹出放弃确认框", async ({ page }) => {
+    await page.goto("/?update=available&update_delay=40");
+    await expect(page.getByTestId("statusbar-update-btn")).toBeVisible();
+
+    await page.getByTestId("new-item-btn").click();
+    await page.getByTestId("edit-title-input").fill("尚未保存的更新前草稿");
+
+    await page.getByTestId("statusbar-update-btn").click();
+    const modal = page.getByTestId("confirm-modal");
+    await expect(modal).toBeVisible();
+    await expect(modal).toContainText("还没保存");
+    await page.getByTestId("confirm-modal-cancel").click();
+    await expect(page.getByTestId("edit-title-input")).toHaveValue("尚未保存的更新前草稿");
+
+    await page.getByTestId("statusbar-update-btn").click();
+    await page.getByTestId("confirm-modal-ok").click();
+    await expect(page.getByTestId("settings-nav-about")).toHaveAttribute("aria-selected", "true");
+  });
+
+  test("收到 update-warning 事件时以琥珀色警告条提示，不按错误展示", async ({ page }) => {
+    await page.goto("/?update=install_warning&update_delay=40&update_step_ms=20");
+    await expect(page.getByTestId("statusbar-update-btn")).toBeVisible();
+    await page.getByTestId("statusbar-update-btn").click();
+
+    await page.getByTestId("update-install-btn").click();
+    await page.getByTestId("confirm-modal-ok").click();
+
+    const warnBanner = page.getByTestId("update-install-warning");
+    await expect(warnBanner).toBeVisible();
+    await expect(warnBanner).toHaveClass(/pw-banner--amber/);
+    await expect(warnBanner).toContainText("未能自动重启后台代理");
+    await expect(page.getByTestId("update-install-error")).toHaveCount(0);
+    await expect(page.getByTestId("update-install-stage")).toContainText("安装程序已启动");
   });
 });
