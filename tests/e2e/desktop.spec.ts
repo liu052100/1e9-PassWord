@@ -1661,8 +1661,18 @@ test.describe("自动更新界面与关于与更新页", () => {
 
   test("安装进行中挡住新建/Ctrl+N/导入/进入编辑并提示，安装失败后恢复", async ({ page }) => {
     await page.goto("/?update=verify_fail&update_delay=40&update_step_ms=20");
-    await expect(page.getByTestId("statusbar-update-btn")).toBeVisible();
+    const manageGroups = page.getByRole("button", { name: "管理分组" });
+    await manageGroups.click();
+    await page.getByRole("button", { name: "编辑分组" }).first().click();
+    const groupName = page.getByLabel("分组名称", { exact: true });
+    await groupName.fill("更新前的分组草稿");
     await page.getByTestId("statusbar-update-btn").click();
+
+    const checking = await hold(page, "update_check");
+    await page.getByTestId("update-check-btn").click();
+    await waitArrived(page, checking);
+    await expect(page.getByTestId("update-install-btn")).toBeDisabled();
+    await release(page, checking);
 
     // 挂起下载/安装，测试下载阶段挡住编辑类操作
     const installHold = await hold(page, "update_install", "before");
@@ -1685,6 +1695,44 @@ test.describe("自动更新界面与关于与更新页", () => {
     await page.getByTestId("settings-nav-migration").click();
     await expect(page.getByTestId("run-import-btn")).toBeDisabled();
 
+    await page.getByTestId("settings-nav-backup").click();
+    await expect(page.getByLabel("自动加密备份开关").locator("input")).toBeDisabled();
+    await expect(page.locator("#bk-dir")).toBeDisabled();
+    await expect(page.locator("#bk-keep")).toBeDisabled();
+    await expect(page.getByPlaceholder("从 .1e9pw")).toBeDisabled();
+    for (const name of ["浏览", "保存设置", "验证并恢复"]) {
+      await expect(page.getByRole("button", { name, exact: true })).toBeDisabled();
+    }
+    await page.getByTestId("settings-nav-sync").click();
+    await expect(page.getByPlaceholder("https://vault.example.com")).toBeDisabled();
+    await expect(page.getByPlaceholder(/一次性初始化码/)).toBeDisabled();
+    await expect(page.getByRole("button", { name: "上传并开启同步" })).toBeDisabled();
+    await page.getByTestId("settings-nav-security").click();
+    for (const name of ["当前主密码", "新主密码", "确认新主密码"]) {
+      await expect(page.getByPlaceholder(name, { exact: true })).toBeDisabled();
+    }
+    await expect(page.getByRole("button", { name: "更新主密码" })).toBeDisabled();
+
+    await manageGroups.click();
+    await expect(groupName).toHaveValue("更新前的分组草稿");
+    await expect(groupName).toBeDisabled();
+    await expect(page.getByLabel("分组图标")).toBeDisabled();
+    await expect(page.locator('select[aria-label="默认敏感度"]')).toBeDisabled();
+    for (const id of ["new-grp-icon", "new-grp-name", "new-grp-sens"]) {
+      await expect(page.locator("#" + id)).toBeDisabled();
+    }
+    await expect(page.getByRole("button", { name: "新建分组" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "编辑分组" }).first()).toBeDisabled();
+    const saveGroup = page.getByRole("button", { name: "保存", exact: true });
+    await expect(saveGroup).toBeDisabled();
+    // 模拟绕过按钮禁用，处理函数仍须拦截。
+    await saveGroup.evaluate((btn: HTMLButtonElement) => {
+      btn.disabled = false;
+      btn.click();
+    });
+    await expect(page.getByText("正在更新，暂时不能编辑")).toBeVisible();
+    expect(await requests(page, "update_group")).toHaveLength(0);
+
     // 进入条目详情时“编辑条目”按钮禁用
     await page.locator("nav .pw-side-home").click();
     await page.locator('[data-item-title="GitHub 个人主账号"]').getByTestId("open-detail-btn").click();
@@ -1697,6 +1745,17 @@ test.describe("自动更新界面与关于与更新页", () => {
 
     await page.keyboard.press("Control+n");
     await expect(page.getByTestId("edit-title-input")).toBeVisible();
+  });
+
+  test("安装器已启动后仍禁止填写和批准设备配对码", async ({ page }) => {
+    await page.goto("/?mode=sync&update=available&update_delay=40&update_step_ms=0");
+    await page.getByTestId("statusbar-update-btn").click();
+    await page.getByTestId("update-install-btn").click();
+    await page.getByTestId("confirm-modal-ok").click();
+    await expect(page.getByTestId("update-install-stage")).toContainText("安装程序已启动");
+    await page.getByTitle("设备", { exact: true }).click();
+    await expect(page.getByPlaceholder("6 位配对码").first()).toBeDisabled();
+    await expect(page.getByRole("button", { name: "批准加入" }).first()).toBeDisabled();
   });
 
   test("确认版本与实际版本不一致时：收到版本已变化错误后自动重查刷新说明，重新确认即可安装", async ({ page }) => {

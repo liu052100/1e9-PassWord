@@ -126,6 +126,7 @@ export class UpdateState {
       return res;
     } catch (e: unknown) {
       if (mine !== this.checkSeq) return this.info;
+      this.info = null;
       const msg = e instanceof Error ? e.message : String(e);
       if (!silent) {
         this.checkError = msg || "检查更新失败，请稍后重试";
@@ -139,7 +140,7 @@ export class UpdateState {
   }
 
   async install(expectedVersion: string): Promise<InstallOutcome> {
-    if (this.installing || !expectedVersion) {
+    if (this.checking || this.editingBlocked || !expectedVersion || expectedVersion !== this.availableVersion) {
       return { ok: false, versionChanged: false };
     }
     this.installing = true;
@@ -165,11 +166,17 @@ export class UpdateState {
       this.installing = false;
       this.installStage = null;
       if (isVersionChangedError(e)) {
-        const msg = e instanceof Error ? e.message : String(e);
         this.progress = null;
-        this.installError = null;
-        await this.check(false);
-        return { ok: false, versionChanged: true, message: msg };
+        const info = await this.check(false);
+        let message: string;
+        if (!info || info.error) {
+          message = `检查更新失败：${this.checkError || "请稍后重试"}`;
+        } else if (this.availableVersion) {
+          message = "发现的新版本已变化，已刷新更新说明，请重新确认后再更新";
+        } else {
+          message = `当前已是最新版本 v${info.current}`;
+        }
+        return { ok: false, versionChanged: true, message };
       }
       const msg = normalizeInstallError(e);
       this.installError = msg;

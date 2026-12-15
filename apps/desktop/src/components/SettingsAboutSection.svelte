@@ -34,6 +34,7 @@
   const progressValueText = $derived(
     formatProgressValueText(update.installStage, progressPercent)
   );
+  const installDisabled = $derived(update.checking || update.editingBlocked);
   const stageAnnouncement = $derived(formatStageAnnouncement(update.installStage));
 
   async function handleCheck() {
@@ -58,14 +59,14 @@
     const res = await update.install(expectedVersion);
     if (res.ok) {
       onToast("更新安装程序已启动，完成后请重新解锁密码库");
-    } else if (res.versionChanged) {
-      onToast("发现的新版本已变化，已刷新更新说明，请重新确认后再更新");
+    } else if (res.versionChanged && res.message) {
+      onToast(res.message);
     }
   }
 
   async function handleInstallClick() {
     const version = update.availableVersion;
-    if (!version || update.installing) return;
+    if (!version || installDisabled) return;
     const confirmed = await askConfirm(buildUpdateConfirmOptions(version, hasUnsavedChanges));
     if (!confirmed) return;
     await runInstall(version);
@@ -73,7 +74,7 @@
 
   async function handleRetryInstall() {
     const version = update.availableVersion;
-    if (!version || update.installing) return;
+    if (!version || installDisabled) return;
     if (hasUnsavedChanges) {
       await handleInstallClick();
       return;
@@ -195,7 +196,7 @@
         type="button"
         class="pw-btn pw-btn--primary pw-btn--sm"
         data-testid="update-install-btn"
-        disabled={update.installing || update.installStage === "done"}
+        disabled={installDisabled}
         onclick={handleInstallClick}
       >
         <Icon name="download" size={13} tone="current" />
@@ -265,7 +266,7 @@
             type="button"
             class="pw-btn pw-btn--danger-outline pw-btn--sm"
             data-testid="update-install-retry-btn"
-            disabled={update.installing}
+            disabled={installDisabled}
             onclick={handleRetryInstall}
           >
             重试

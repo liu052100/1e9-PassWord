@@ -38,13 +38,14 @@ const nativeClient = createNativeHostClient({
     const val = data[RELOADED_FOR_KEY];
     return typeof val === "string" ? val : undefined;
   },
-  async setReloadedFor(version: string) {
-    await chrome.storage.local.set({ [RELOADED_FOR_KEY]: version });
+  async setReloadedFor(version) {
+    if (version === undefined) await chrome.storage.local.remove(RELOADED_FOR_KEY);
+    else await chrome.storage.local.set({ [RELOADED_FOR_KEY]: version });
   },
   reload() {
     chrome.runtime.reload();
   },
-  hasPendingLogins: () => routerRef?.hasPendingLogins() ?? false
+  hasPendingLogins: (onExpiry) => routerRef?.hasPendingLogins(onExpiry) ?? false
 });
 
 async function sendToAgent(request: Request): Promise<Response> {

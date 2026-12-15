@@ -285,12 +285,15 @@
     }
   }
 
+  function blockEditing() {
+    if (!update.editingBlocked) return false;
+    onToast(UPDATE_EDIT_BLOCKED_MSG);
+    return true;
+  }
+
   // --- 分组操作 ---
   async function handleCreateGroup() {
-    if (update.editingBlocked) {
-      onToast(UPDATE_EDIT_BLOCKED_MSG);
-      return;
-    }
+    if (blockEditing()) return;
     if (!newGroupName.trim()) {
       onToast("请输入新分组名称");
       return;
@@ -311,10 +314,7 @@
   }
 
   function startEditGroup(g: GroupSummary) {
-    if (update.editingBlocked) {
-      onToast(UPDATE_EDIT_BLOCKED_MSG);
-      return;
-    }
+    if (blockEditing()) return;
     editingGroupId = g.id;
     editGroupName = g.name;
     editGroupIcon = g.icon || "◇";
@@ -322,6 +322,7 @@
   }
 
   async function handleSaveGroup(groupId: string) {
+    if (blockEditing()) return;
     const res = await bridge.request({
       type: "update_group",
       group_id: groupId,
@@ -340,6 +341,7 @@
 
   // --- 设备批准与作废 ---
   async function handleApproveDevice(enrollmentId?: string) {
+    if (blockEditing()) return;
     const code = enrollmentId ? (pairingInputs[enrollmentId] ?? "") : directPairingCode;
     if (!/^\d{6}$/.test(code.trim())) {
       onToast("请输入新设备上显示的 6 位数字配对码");
@@ -371,19 +373,13 @@
 
   // --- 导入 / 备份 / 同步 / 改主密码 / 应急卡 ---
   async function handlePick1pux() {
-    if (update.editingBlocked) {
-      onToast(UPDATE_EDIT_BLOCKED_MSG);
-      return;
-    }
+    if (blockEditing()) return;
     const picked = await bridge.pickOpenFile("选择 1Password 导出的 .1pux 文件", ["1pux"]);
-    if (picked) importPath = picked;
+    if (picked && !blockEditing()) importPath = picked;
   }
 
   async function handleRunImport() {
-    if (update.editingBlocked) {
-      onToast(UPDATE_EDIT_BLOCKED_MSG);
-      return;
-    }
+    if (blockEditing()) return;
     if (!importPath.trim()) {
       onToast("请先选择或填写 .1pux 文件路径");
       return;
@@ -441,6 +437,7 @@
   }
 
   async function handleSaveBackupConfig() {
+    if (blockEditing()) return;
     if (!backupSettings) return;
     const res = await bridge.request({
       type: "backup_config",
@@ -469,12 +466,10 @@
   }
 
   async function handleRestoreBackup() {
-    if (update.editingBlocked) {
-      onToast(UPDATE_EDIT_BLOCKED_MSG);
-      return;
-    }
+    if (blockEditing()) return;
     if (!restorePath.trim()) {
       const picked = await bridge.pickOpenFile("选择 .1e9pw 加密备份文件", ["1e9pw"]);
+      if (blockEditing()) return;
       if (picked) restorePath = picked;
     }
     if (!restorePath.trim()) {
@@ -491,6 +486,7 @@
   }
 
   async function handleConnectServer() {
+    if (blockEditing()) return;
     if (!connectServerUrl.trim() || !connectSetupCode.trim()) {
       onToast("请输入同步服务器地址与一次性初始化码");
       return;
@@ -529,6 +525,7 @@
   }
 
   async function handleChangeMasterPassword() {
+    if (blockEditing()) return;
     if (!curMasterPw || !nextMasterPw) {
       onToast("请输入当前主密码与新主密码");
       return;
@@ -655,23 +652,23 @@
       <div style="width:84px">
         <label for="new-grp-icon" style="font-size:var(--pw-text-xs);font-weight:600;color:var(--pw-ink-3)">图标</label>
         <div class="pw-input-group" style="margin-top:4px">
-          <input id="new-grp-icon" type="text" class="pw-input" bind:value={newGroupIcon} />
+          <input id="new-grp-icon" type="text" class="pw-input" disabled={update.editingBlocked} bind:value={newGroupIcon} />
         </div>
       </div>
       <div style="flex:1;min-width:180px">
         <label for="new-grp-name" style="font-size:var(--pw-text-xs);font-weight:600;color:var(--pw-ink-3)">新分组名称</label>
         <div class="pw-input-group" style="margin-top:4px">
-          <input id="new-grp-name" type="text" class="pw-input" bind:value={newGroupName} placeholder="例如：家庭 / 财务 / 项目-alpha" />
+          <input id="new-grp-name" type="text" class="pw-input" disabled={update.editingBlocked} bind:value={newGroupName} placeholder="例如：家庭 / 财务 / 项目-alpha" />
         </div>
       </div>
       <div>
         <label for="new-grp-sens" style="font-size:var(--pw-text-xs);font-weight:600;color:var(--pw-ink-3);display:block;margin-bottom:4px">默认敏感度</label>
-        <select id="new-grp-sens" class="pw-select" bind:value={newGroupSens}>
+        <select id="new-grp-sens" class="pw-select" disabled={update.editingBlocked} bind:value={newGroupSens}>
           <option value="normal">普通（免弹框）</option>
           <option value="high">高敏感（每次确认）</option>
         </select>
       </div>
-      <button type="button" class="pw-btn pw-btn--primary" onclick={handleCreateGroup}><Icon name="plus" /> 新建分组</button>
+      <button type="button" class="pw-btn pw-btn--primary" disabled={update.editingBlocked} onclick={handleCreateGroup}><Icon name="plus" /> 新建分组</button>
     </div>
 
     <h2 class="pw-card-title">已有分组 · {groups.length}</h2>
@@ -681,18 +678,18 @@
           {#if editingGroupId === g.id}
             <div style="display:flex;gap:8px;align-items:center;flex:1;flex-wrap:wrap">
               <div class="pw-input-group" style="width:70px">
-                <input type="text" class="pw-input" bind:value={editGroupIcon} aria-label="分组图标" />
+                <input type="text" class="pw-input" disabled={update.editingBlocked} bind:value={editGroupIcon} aria-label="分组图标" />
               </div>
               <div class="pw-input-group" style="flex:1;min-width:150px">
-                <input type="text" class="pw-input" bind:value={editGroupName} aria-label="分组名称" />
+                <input type="text" class="pw-input" disabled={update.editingBlocked} bind:value={editGroupName} aria-label="分组名称" />
               </div>
-              <select class="pw-select" bind:value={editGroupSens} aria-label="默认敏感度">
+              <select class="pw-select" disabled={update.editingBlocked} bind:value={editGroupSens} aria-label="默认敏感度">
                 <option value="normal">默认普通</option>
                 <option value="high">默认高敏感</option>
               </select>
             </div>
             <div style="display:flex;gap:6px">
-              <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" onclick={() => handleSaveGroup(g.id)}>保存</button>
+              <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" disabled={update.editingBlocked} onclick={() => handleSaveGroup(g.id)}>保存</button>
               <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" onclick={() => (editingGroupId = null)}>取消</button>
             </div>
           {:else}
@@ -710,7 +707,7 @@
                 有效条目：{g.item_count} 项
               </div>
             </div>
-            <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" onclick={() => startEditGroup(g)}>
+            <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" disabled={update.editingBlocked} onclick={() => startEditGroup(g)}>
               编辑分组
             </button>
           {/if}
@@ -826,6 +823,7 @@
                     class="pw-input pw-mono pw-tabular"
                     maxlength="6"
                     placeholder="6 位配对码"
+                    disabled={update.editingBlocked}
                     value={pairingInputs[p.id] ?? ""}
                     oninput={(e) =>
                       (pairingInputs = {
@@ -837,6 +835,7 @@
                 <button
                   type="button"
                   class="pw-btn pw-btn--primary pw-btn--sm"
+                  disabled={update.editingBlocked}
                   onclick={() => handleApproveDevice(p.id)}
                 >
                   批准加入
@@ -850,9 +849,9 @@
           <span style="font-size:var(--pw-text-base);color:var(--pw-ink-2)">直接输入新设备屏幕显示的 6 位配对码批准：</span>
           <div style="display:flex;gap:8px">
             <div class="pw-input-group" style="width:150px">
-              <input type="text" class="pw-input pw-mono pw-tabular" maxlength="6" bind:value={directPairingCode} placeholder="123456" />
+              <input type="text" class="pw-input pw-mono pw-tabular" maxlength="6" disabled={update.editingBlocked} bind:value={directPairingCode} placeholder="123456" />
             </div>
-            <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" onclick={() => handleApproveDevice()}>
+            <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" disabled={update.editingBlocked} onclick={() => handleApproveDevice()}>
               批准配对码
             </button>
           </div>
@@ -1042,7 +1041,7 @@
               <div style="display:flex;gap:8px;align-items:center">
                 {#if backupSettings}
                   <label class="pw-switch" aria-label="自动加密备份开关">
-                    <input type="checkbox" bind:checked={backupSettings.enabled} onchange={handleSaveBackupConfig} />
+                    <input type="checkbox" disabled={update.editingBlocked} bind:checked={backupSettings.enabled} onchange={handleSaveBackupConfig} />
                     <span class="pw-switch-track"></span>
                   </label>
                 {/if}
@@ -1057,13 +1056,15 @@
                 <div>
                   <label for="bk-dir" style="font-size:var(--pw-text-sm);font-weight:600;color:var(--pw-ink-3)">备份存放目录（可指向网盘同步盘）</label>
                   <div class="pw-input-group" style="margin-top:4px">
-                    <input id="bk-dir" type="text" class="pw-input pw-mono" bind:value={backupSettings.dir} />
+                    <input id="bk-dir" type="text" class="pw-input pw-mono" disabled={update.editingBlocked} bind:value={backupSettings.dir} />
                     <button
                       type="button"
                       class="pw-btn pw-btn--glass pw-btn--sm"
+                      disabled={update.editingBlocked}
                       onclick={async () => {
+                        if (blockEditing()) return;
                         const dir = await bridge.pickFolder("选择自动加密备份目录");
-                        if (dir && backupSettings) backupSettings.dir = dir;
+                        if (dir && backupSettings && !blockEditing()) backupSettings.dir = dir;
                       }}
                     >
                       浏览
@@ -1073,10 +1074,10 @@
                 <div>
                   <label for="bk-keep" style="font-size:var(--pw-text-sm);font-weight:600;color:var(--pw-ink-3)">保留份数</label>
                   <div class="pw-input-group" style="margin-top:4px">
-                    <input id="bk-keep" type="number" min="1" max="365" class="pw-input pw-tabular" bind:value={backupSettings.keep} />
+                    <input id="bk-keep" type="number" min="1" max="365" class="pw-input pw-tabular" disabled={update.editingBlocked} bind:value={backupSettings.keep} />
                   </div>
                 </div>
-                <button type="button" class="pw-btn pw-btn--glass" onclick={handleSaveBackupConfig}>
+                <button type="button" class="pw-btn pw-btn--glass" disabled={update.editingBlocked} onclick={handleSaveBackupConfig}>
                   保存设置
                 </button>
               </div>
@@ -1087,8 +1088,8 @@
                 <Icon name="download" size={14} /> 导出加密副本
               </button>
               <div class="pw-input-group" style="flex:1;min-width:200px">
-                <input type="text" class="pw-input pw-mono" bind:value={restorePath} placeholder="从 .1e9pw 加密备份恢复到空库…" />
-                <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" onclick={handleRestoreBackup}>
+                <input type="text" class="pw-input pw-mono" disabled={update.editingBlocked} bind:value={restorePath} placeholder="从 .1e9pw 加密备份恢复到空库…" />
+                <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" disabled={update.editingBlocked} onclick={handleRestoreBackup}>
                   验证并恢复
                 </button>
               </div>
@@ -1173,12 +1174,12 @@
             {:else}
               <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:center">
                 <div class="pw-input-group">
-                  <input type="url" class="pw-input" bind:value={connectServerUrl} placeholder="https://vault.example.com" />
+                  <input type="url" class="pw-input" disabled={update.editingBlocked} bind:value={connectServerUrl} placeholder="https://vault.example.com" />
                 </div>
                 <div class="pw-input-group">
-                  <input type="text" class="pw-input" bind:value={connectSetupCode} placeholder="输入 pw-server init 一次性初始化码" />
+                  <input type="text" class="pw-input" disabled={update.editingBlocked} bind:value={connectSetupCode} placeholder="输入 pw-server init 一次性初始化码" />
                 </div>
-                <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" onclick={handleConnectServer}>
+                <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" disabled={update.editingBlocked} onclick={handleConnectServer}>
                   上传并开启同步
                 </button>
               </div>
@@ -1192,17 +1193,17 @@
               <div class="pw-setting-label"><Icon name="lock" />修改主密码</div>
               <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">
                 <div class="pw-input-group">
-                  <input type="password" class="pw-input" bind:value={curMasterPw} placeholder="当前主密码" />
+                  <input type="password" class="pw-input" disabled={update.editingBlocked} bind:value={curMasterPw} placeholder="当前主密码" />
                 </div>
                 <div class="pw-input-group">
-                  <input type="password" class="pw-input" bind:value={nextMasterPw} placeholder="新主密码" />
+                  <input type="password" class="pw-input" disabled={update.editingBlocked} bind:value={nextMasterPw} placeholder="新主密码" />
                 </div>
                 <div class="pw-input-group">
-                  <input type="password" class="pw-input" bind:value={nextMasterPw2} placeholder="确认新主密码" />
+                  <input type="password" class="pw-input" disabled={update.editingBlocked} bind:value={nextMasterPw2} placeholder="确认新主密码" />
                 </div>
               </div>
               <div style="display:flex;justify-content:flex-end">
-                <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" onclick={handleChangeMasterPassword}>
+                <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" disabled={update.editingBlocked} onclick={handleChangeMasterPassword}>
                   更新主密码
                 </button>
               </div>

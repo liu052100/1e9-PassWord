@@ -27,14 +27,15 @@ export interface NativeHostClientDeps {
   getLastErrorMessage(): string | undefined;
   manifestVersion: string;
   getReloadedFor(): Promise<string | undefined>;
-  setReloadedFor(version: string): Promise<void>;
+  setReloadedFor(version: string | undefined): Promise<void>;
   reload(): void;
-  hasPendingLogins(): boolean;
+  hasPendingLogins(onExpiry: () => void): boolean;
   handshakeTimeoutMs?: number;
   requestTimeoutMs?: number;
 }
 
 interface PendingSlot {
+  port: NativePortLike;
   resolve: (res: Response) => void;
   reject: (err: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -62,26 +63,25 @@ export function createNativeHostClient(deps: NativeHostClientDeps) {
   let nextMsgId = 1;
   let activeBusinessCalls = 0;
   let pendingReloadVersion: string | null = null;
+  let previousReloadedFor: string | undefined;
   let reloading = false;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   const pendingCalls = new Map<number, PendingSlot>();
 
-  function teardownPort(port: NativePortLike, rejectErr?: Error) {
-    if (activePort === port) {
-      activePort = null;
-      activeHandshake = null;
+  function teardownPort(port: NativePortLike, err: Error) {
+    if (activePort !== port) return;
+    activePort = null;
+    activeHandshake = null;
+    for (const [id, slot] of pendingCalls) {
+      if (slot.port !== port) continue;
+      pendingCalls.delete(id);
+      clearTimeout(slot.timer);
+      slot.reject(err);
     }
     try {
       port.disconnect?.();
     } catch {
       // ignore disconnect errors
-    }
-    if (rejectErr) {
-      for (const [, slot] of pendingCalls) {
-        clearTimeout(slot.timer);
-        slot.reject(rejectErr);
-      }
-      pendingCalls.clear();
     }
   }
 
@@ -98,27 +98,30 @@ export function createNativeHostClient(deps: NativeHostClientDeps) {
         onTimeout();
       }, timeoutMs);
 
-      pendingCalls.set(id, { resolve, reject, timer });
+      pendingCalls.set(id, { port, resolve, reject, timer });
       try {
         port.postMessage(payload);
       } catch (e: unknown) {
-        clearTimeout(timer);
-        pendingCalls.delete(id);
-        const err = e instanceof Error ? e : new Error(String(e));
-        teardownPort(port);
-        reject(err);
+        teardownPort(port, e instanceof Error ? e : new Error(String(e)));
       }
     });
   }
 
   async function maybeFlushReload(): Promise<void> {
     if (reloading || !pendingReloadVersion) return;
-    if (activeBusinessCalls > 0 || deps.hasPendingLogins()) return;
+    if (activeBusinessCalls > 0 || deps.hasPendingLogins(scheduleIdleCheck)) return;
 
     const targetVersion = pendingReloadVersion;
     reloading = true;
     try {
       await deps.setReloadedFor(targetVersion);
+      if (activeBusinessCalls > 0 || pendingReloadVersion !== targetVersion || deps.hasPendingLogins(scheduleIdleCheck)) {
+        // 写入期间有新业务，不能让下一个 worker 误以为已经重载。
+        await deps.setReloadedFor(previousReloadedFor);
+        reloading = false;
+        scheduleIdleCheck();
+        return;
+      }
     } catch {
       // 写 storage 失败时放弃本次自动重载并允许继续处理后续请求，避免无记录死循环
       pendingReloadVersion = null;
@@ -126,10 +129,6 @@ export function createNativeHostClient(deps: NativeHostClientDeps) {
       return;
     }
 
-    if (activeBusinessCalls > 0 || deps.hasPendingLogins()) {
-      reloading = false;
-      return;
-    }
     pendingReloadVersion = null;
     deps.reload();
   }
@@ -150,7 +149,7 @@ export function createNativeHostClient(deps: NativeHostClientDeps) {
     const port = deps.connectNative(NATIVE_HOST_NAME);
 
     port.onMessage.addListener((raw: unknown) => {
-      if (!raw || typeof raw !== "object") return;
+      if (activePort !== port || !raw || typeof raw !== "object") return;
       if ("id" in raw && "response" in raw) {
         const msg = raw as AgentMessage;
         const slot = pendingCalls.get(msg.id);
@@ -172,11 +171,6 @@ export function createNativeHostClient(deps: NativeHostClientDeps) {
       }
     });
 
-    port.onDisconnect.addListener(() => {
-      const errMsg = deps.getLastErrorMessage() || DEFAULT_DISCONNECT_ERR;
-      teardownPort(port, new Error(errMsg));
-    });
-
     activePort = port;
     const handshakeId = nextMsgId++;
     const handshake = new Promise<void>((resolve, reject) => {
@@ -184,9 +178,15 @@ export function createNativeHostClient(deps: NativeHostClientDeps) {
       const failHandshake = (err: Error) => {
         if (settled) return;
         settled = true;
-        teardownPort(port);
+        teardownPort(port, err);
         reject(err);
       };
+
+      port.onDisconnect.addListener(() => {
+        const err = new Error(deps.getLastErrorMessage() || DEFAULT_DISCONNECT_ERR);
+        if (settled) teardownPort(port, err);
+        else failHandshake(err);
+      });
 
       postRaw(
         port,
@@ -214,16 +214,16 @@ export function createNativeHostClient(deps: NativeHostClientDeps) {
             failHandshake(new Error(detail || "本机 pw native-host 握手失败"));
             return;
           }
-          // 读 storage 失败不阻塞业务请求
-          let seen: string | undefined;
           try {
-            seen = await deps.getReloadedFor();
+            // 重连时不能把尚未提交的重载标记当作已重载。
+            const seen = reloading ? previousReloadedFor : await deps.getReloadedFor();
+            if (settled) return;
+            previousReloadedFor = seen;
+            pendingReloadVersion = shouldReloadForAgentVersion(res.agent_version, deps.manifestVersion, seen);
           } catch {
-            seen = undefined;
-          }
-          const target = shouldReloadForAgentVersion(res.agent_version, deps.manifestVersion, seen);
-          if (target) {
-            pendingReloadVersion = target;
+            if (settled) return;
+            // 无法确认上次重载版本时仅跳过本次重载，业务仍可继续。
+            pendingReloadVersion = null;
           }
           settled = true;
           resolve();
@@ -233,7 +233,7 @@ export function createNativeHostClient(deps: NativeHostClientDeps) {
         });
     });
 
-    activeHandshake = handshake;
+    if (activePort === port) activeHandshake = handshake;
     return { port, handshake };
   }
 
