@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>浏览器插件弹窗 · 定稿融合版 (final) · 1e9-PassWord</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <link rel="stylesheet" href="layout.css" />
+  <script src="../shared/app.js"></script>
+</head>
+<body>
+  <div class="final-stage">
+    <header class="pw-island final-topbar">
+      <div style="display:flex;align-items:center;gap:10px;font-size:13px;font-weight:700">
+        <span class="pw-badge pw-badge--primary">★ 定稿规范 · final · MV3 弹窗 (360px)</span>
+        <span>1e9-PassWord</span>
+      </div>
+      <nav class="final-nav" aria-label="定稿样稿页面切换">
+        <a href="../index.html" data-keep-theme>← 对比总览</a>
+        <a href="setup.html" data-keep-theme>1. 首次向导</a>
+        <a href="unlock.html" data-keep-theme>2. 解锁页</a>
+        <a href="list.html" data-keep-theme>3. 列表与搜索</a>
+        <a href="detail.html" data-keep-theme>4. 详情与编辑</a>
+        <a href="popup.html" class="is-current" data-keep-theme>5. 插件弹窗</a>
+      </nav>
+      <div>
+        <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" data-action="toggle-theme">
+          <span class="js-icon-sun">☀</span>
+          <span class="js-icon-moon" style="display:none">☾</span>
+          <span class="js-theme-label">浅色</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="final-browser-stage" aria-label="Chrome / Edge MV3 360px 弹窗演示">
+      <div class="pw-island" style="padding:10px 16px;display:flex;align-items:center;justify-content:space-between;gap:14px">
+        <div style="font-size:12.5px;font-weight:600;color:var(--pw-ink-2)">Chrome / Edge MV3 · 原生消息桥 <code class="pw-mono">pw native-host</code></div>
+        <div class="pw-input-group" style="max-width:440px;flex:1;padding:4px 14px">
+          <span class="pw-badge pw-badge--ai" style="padding:1px 7px">HTTPS</span>
+          <span style="font-size:13px">https://<strong>github.com</strong>/login</span>
+        </div>
+        <div class="pw-segmented" role="group" aria-label="聚焦弹窗状态">
+          <button type="button" class="pw-segmented-btn is-active" style="padding:4px 11px;font-size:12px" data-popup-focus="unlocked">状态一：已解锁匹配</button>
+          <button type="button" class="pw-segmented-btn" style="padding:4px 11px;font-size:12px" data-popup-focus="locked">状态二：已锁定琥珀环</button>
+        </div>
+      </div>
+
+      <div class="final-popup-pair">
+        <!-- 左：360px 已解锁匹配弹窗 -->
+        <div style="display:flex;flex-direction:column;align-items:center;gap:10px">
+          <span class="pw-badge pw-badge--neutral">状态一：已解锁 · 主机名精确匹配 (宽 360px)</span>
+          <section class="pw-mv3-popup is-spotlight" data-popup-card="unlocked" aria-label="已解锁插件弹窗">
+            <div class="pw-mv3-popup-body">
+              <div style="display:flex;align-items:center;justify-content:space-between">
+                <div style="display:flex;align-items:center;gap:8px">
+                  <span class="pw-dot"></span>
+                  <strong style="font-size:14px">1e9-PassWord</strong>
+                  <span class="pw-badge pw-badge--neutral" style="padding:1px 7px;font-size:10.5px">本地模式</span>
+                </div>
+                <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" style="padding:3px 10px" data-popup-focus="locked">锁定</button>
+              </div>
+
+              <div class="pw-input-group" style="padding:2px 6px 2px 12px">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="color:var(--pw-ink-3)"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                <input id="popup-search" type="search" class="pw-input" style="font-size:13px;padding:6px" placeholder="搜索全部条目填充或复制…" aria-label="弹窗内搜索" />
+              </div>
+
+              <div style="display:flex;align-items:center;justify-content:space-between;font-size:11.5px;font-weight:700;color:var(--pw-ink-3)">
+                <span>当前网站匹配 · github.com</span>
+                <span class="pw-badge pw-badge--ai" style="padding:0 6px;font-size:10.5px">2 项</span>
+              </div>
+
+              <!-- 匹配项 1：普通登录项 + TOTP -->
+              <div class="pw-card js-popup-item" style="padding:11px 12px;display:flex;flex-direction:column;gap:9px">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                  <div style="min-width:0">
+                    <div style="font-size:13.5px;font-weight:700">GitHub 个人主账号</div>
+                    <div style="font-size:12px;color:var(--pw-ink-2)">dev_lin@example.org · 个人</div>
+                  </div>
+                  <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" data-action="popup-fill" data-item="GitHub 个人主账号">填充</button>
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between;padding:7px 10px;border-radius:10px;background:var(--pw-glass-input-bg);border:1px solid var(--pw-line-subtle);font-size:12.5px">
+                  <div>
+                    <span style="color:var(--pw-ink-3);font-size:11.5px">验证码</span>
+                    <strong class="pw-mono pw-tabular js-totp-code" data-code-a="739 204" data-code-b="305 661" style="margin-left:6px;font-size:14px">739 204</strong>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <span class="pw-mono pw-tabular js-totp-sec" style="font-size:11.5px;color:var(--pw-primary-text);font-weight:700">22s</span>
+                    <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" style="padding:2px 9px;font-size:11.5px" data-copy="验证码 739204" data-secret="true">复制</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 匹配项 2：高敏感账号（启用方向 C 琥珀折射边 .pw-card--high） -->
+              <div class="pw-card pw-card--high js-popup-item" style="padding:11px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px">
+                <div style="min-width:0">
+                  <div style="display:flex;align-items:center;gap:5px">
+                    <span style="font-size:13.5px;font-weight:700">GitHub 组织发布号</span>
+                    <span class="pw-badge pw-badge--amber" style="padding:0 6px;font-size:10.5px">高敏感</span>
+                  </div>
+                  <div style="font-size:12px;color:var(--pw-ink-2)">release-bot@corp-demo.internal</div>
+                </div>
+                <button type="button" class="pw-btn pw-btn--amber pw-btn--sm" data-action="popup-fill" data-item="GitHub 组织发布号" data-high="true">填充</button>
+              </div>
+
+              <!-- 弹窗底部迷你状态与工具栏 -->
+              <div style="display:flex;align-items:center;justify-content:space-between;padding-top:6px;border-top:1px solid var(--pw-line-subtle);font-size:11.5px;color:var(--pw-ink-3)">
+                <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" onclick="PWShowToast('已生成 24 位随机强密码并复制（30s 后清空）', true)">生成随机密码</button>
+                <a href="list.html" style="color:var(--pw-primary-text);text-decoration:none;font-weight:700;font-size:12px" data-keep-theme>打开主窗口 ↗</a>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- 右：360px 锁定态弹窗（外框启用琥珀折射警示环 .pw-mv3-popup--locked） -->
+        <div style="display:flex;flex-direction:column;align-items:center;gap:10px">
+          <span class="pw-badge pw-badge--amber">状态二：已锁定 · 琥珀折射警示边 (宽 360px)</span>
+          <section class="pw-mv3-popup pw-mv3-popup--locked" data-popup-card="locked" aria-label="锁定态插件弹窗">
+            <div class="pw-mv3-popup-body">
+              <div style="display:flex;align-items:center;justify-content:space-between">
+                <div style="display:flex;align-items:center;gap:8px">
+                  <span class="pw-dot pw-dot--amber"></span>
+                  <strong style="font-size:14px">1e9-PassWord</strong>
+                </div>
+                <span class="pw-badge pw-badge--amber">已锁定</span>
+              </div>
+
+              <div style="padding:24px 12px 16px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:12px">
+                <div class="final-tpl-icon final-tpl-icon--amber" style="width:56px;height:56px;border-radius:18px">
+                  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><rect x="4" y="11" width="16" height="10" rx="3"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+                </div>
+                <div>
+                  <h2 style="margin:0 0 6px;font-size:16.5px">请先解锁密码库</h2>
+                  <p style="margin:0;font-size:12.5px;color:var(--pw-ink-2);line-height:1.5">
+                    浏览器插件本身不保存任何密钥。<br/>当前本机 <code class="pw-mono">pw agent</code> 处于锁定状态，解锁一次即可在关机前自动匹配填充 <strong>github.com</strong>。
+                  </p>
+                </div>
+                <button type="button" class="pw-btn pw-btn--primary" style="width:100%;padding:10px 16px" data-action="wake-desktop">
+                  唤起桌面程序解锁
+                </button>
+                <span style="font-size:11.5px;color:var(--pw-ink-3)">本地 · 上次备份 今天 09:12</span>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

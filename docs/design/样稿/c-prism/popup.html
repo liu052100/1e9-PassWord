@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>浏览器插件弹窗 · 方向 C 极光棱镜焦散 · 1e9-PassWord</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="../shared/app.js"></script>
+</head>
+<body>
+  <div class="prism-stage">
+    <header class="demo-topbar">
+      <div class="demo-brand">
+        <span class="demo-dir-tag">方向 C · 极光棱镜焦散</span>
+        <span>1e9-PassWord 样稿 · Chrome / Edge MV3 弹窗 (360px)</span>
+      </div>
+      <nav class="demo-nav" aria-label="样稿页面切换">
+        <a href="../index.html" data-keep-theme>← 对比总览</a>
+        <a href="setup.html" data-keep-theme>1. 首次向导</a>
+        <a href="unlock.html" data-keep-theme>2. 解锁页</a>
+        <a href="list.html" data-keep-theme>3. 列表与搜索</a>
+        <a href="detail.html" data-keep-theme>4. 详情与编辑</a>
+        <a href="popup.html" class="is-current" data-keep-theme>5. 插件弹窗</a>
+      </nav>
+      <div class="demo-actions">
+        <button type="button" class="theme-switch-btn" data-action="toggle-theme">
+          <span class="js-icon-sun">☀</span>
+          <span class="js-icon-moon" style="display:none">☾</span>
+          <span class="js-theme-label">浅色</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="browser-stage" aria-label="棱镜风格浏览器插件弹窗演示">
+      <div class="prism-surface" style="padding:10px 18px;border-radius:18px;display:flex;align-items:center;justify-content:space-between;gap:14px">
+        <span style="font-size:12.5px;font-weight:700;color:var(--ink-2)">Chrome MV3 扩展视图 · 原生通道 pw native-host</span>
+        <div style="padding:5px 14px;border-radius:999px;background:var(--opal-input);border:1px solid var(--prism-line-strong);font-size:13px">
+          <span class="badge badge-ok" style="padding:0 6px;margin-right:6px">TLS</span>https://<strong>github.com</strong>/login
+        </div>
+        <div class="mode-demo-pill" role="group" aria-label="聚焦弹窗状态">
+          <button type="button" class="is-active" data-popup-focus="unlocked">已解锁棱镜环</button>
+          <button type="button" data-popup-focus="locked">锁定琥珀环</button>
+        </div>
+      </div>
+
+      <div class="popup-pair-grid">
+        <!-- 左：已解锁 360px 弹窗 -->
+        <div style="display:flex;flex-direction:column;align-items:center;gap:10px">
+          <span class="badge badge-accent">状态一：已解锁 · 青靛棱镜环 (宽 360px)</span>
+          <section class="prism-surface mv3-prism-popup is-spotlight" data-popup-card="unlocked" aria-label="已解锁插件弹窗">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <div style="display:flex;align-items:center;gap:8px">
+                <span style="width:8px;height:8px;border-radius:50%;background:var(--ok-text)"></span>
+                <strong style="font-size:14px">1e9-PassWord</strong>
+              </div>
+              <button type="button" class="btn btn-prism btn-sm" style="padding:3px 10px" data-popup-focus="locked">锁定</button>
+            </div>
+
+            <div class="prism-input-wrap" style="padding:2px 6px 2px 11px">
+              <span style="color:var(--ink-3);font-size:13px">⌕</span>
+              <input id="popup-search" type="search" class="prism-input" style="font-size:13px;padding:6px 5px" placeholder="搜索密码库条目…" aria-label="搜索条目" />
+            </div>
+
+            <div style="display:flex;justify-content:space-between;font-size:11.5px;font-weight:700;color:var(--ink-3)">
+              <span>匹配主机名 · github.com</span>
+              <span>2 项匹配</span>
+            </div>
+
+            <!-- 匹配项 1 -->
+            <div class="prism-card js-popup-item" style="padding:11px 12px;display:flex;flex-direction:column;gap:8px">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                <div>
+                  <strong style="font-size:13.5px;display:block">GitHub 个人主账号</strong>
+                  <span style="font-size:12px;color:var(--ink-2)">dev_lin@example.org</span>
+                </div>
+                <button type="button" class="btn btn-primary btn-sm" data-action="popup-fill" data-item="GitHub 个人主账号">填充</button>
+              </div>
+              <div style="padding:7px 10px;border-radius:10px;background:var(--opal-input);border:1px solid var(--prism-line);display:flex;justify-content:space-between;align-items:center">
+                <div>
+                  <span style="font-size:11px;color:var(--ink-3);font-weight:700">2FA</span>
+                  <strong class="js-totp-code" data-code-a="739 204" data-code-b="305 661" style="font-family:var(--font-mono);font-size:14px;margin-left:6px">739 204</strong>
+                </div>
+                <div style="display:flex;align-items:center;gap:7px">
+                  <span class="js-totp-sec" style="font-family:var(--font-mono);font-size:11.5px;color:var(--accent-text);font-weight:700">22s</span>
+                  <button type="button" class="btn btn-prism btn-sm" style="padding:2px 8px;font-size:11.5px" data-copy="验证码 739204" data-secret="true">复制</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 匹配项 2（琥珀色散高敏感环） -->
+            <div class="prism-card is-high-prism js-popup-item" style="padding:11px 12px;display:flex;justify-content:space-between;align-items:center;gap:8px">
+              <div>
+                <div style="display:flex;align-items:center;gap:5px">
+                  <strong style="font-size:13.5px">GitHub 组织发布号</strong>
+                  <span class="badge badge-warn" style="font-size:10px;padding:0 6px">高敏感</span>
+                </div>
+                <span style="font-size:12px;color:var(--ink-2)">release-bot@corp-demo.internal</span>
+              </div>
+              <button type="button" class="btn btn-prism btn-sm" data-action="popup-fill" data-item="GitHub 组织发布号" data-high="true">填充</button>
+            </div>
+
+            <div style="display:flex;justify-content:space-between;align-items:center;padding-top:6px;border-top:1px solid var(--prism-line);font-size:12px">
+              <button type="button" class="btn btn-prism btn-sm" onclick="PWShowToast('已生成 24 位高熵密码并复制（30s 自动清空）', true)">生成随机密码</button>
+              <a href="list.html" style="color:var(--accent-text);text-decoration:none;font-weight:700" data-keep-theme>打开主舞台 ↗</a>
+            </div>
+          </section>
+        </div>
+
+        <!-- 右：已锁定 360px 弹窗（琥珀色散外环提示锁定） -->
+        <div style="display:flex;flex-direction:column;align-items:center;gap:10px">
+          <span class="badge badge-warn">状态二：已锁定 · 琥珀警示色散环 (宽 360px)</span>
+          <section class="prism-surface is-warn-rim mv3-prism-popup" data-popup-card="locked" aria-label="已锁定插件弹窗">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <strong style="font-size:14px">1e9-PassWord</strong>
+              <span class="badge badge-warn">已锁定</span>
+            </div>
+
+            <div style="padding:24px 12px 16px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:12px">
+              <div class="prism-halo-icon" style="margin:0;width:54px;height:54px;color:var(--warn-text)">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><rect x="4" y="11" width="16" height="10" rx="3"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+              </div>
+              <div>
+                <h2 style="margin:0 0 6px;font-size:16.5px">请先解锁密码库</h2>
+                <p style="margin:0;font-size:12.5px;color:var(--ink-2);line-height:1.5">
+                  插件本身零密钥驻留。本机 <code>pw agent</code> 当前处于锁定状态，解锁一次即可在关机前免弹框填充 <strong>github.com</strong>。
+                </p>
+              </div>
+              <button type="button" class="btn btn-primary" style="width:100%;padding:10px" data-action="wake-desktop">
+                唤起桌面程序解锁
+              </button>
+              <span style="font-size:11.5px;color:var(--ink-3)">支持 Windows Hello 一键验证</span>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

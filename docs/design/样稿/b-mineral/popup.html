@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>浏览器插件弹窗 · 方向 B 温润矿石磨砂 · 1e9-PassWord</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="../shared/app.js"></script>
+</head>
+<body>
+  <div class="mineral-noise" aria-hidden="true"></div>
+  <div class="mineral-stage">
+    <header class="demo-topbar">
+      <div class="demo-brand">
+        <span class="demo-dir-tag">方向 B · 温润矿石磨砂</span>
+        <span>1e9-PassWord 样稿 · Chrome / Edge MV3 弹窗 (360px)</span>
+      </div>
+      <nav class="demo-nav" aria-label="样稿页面切换">
+        <a href="../index.html" data-keep-theme>← 对比总览</a>
+        <a href="setup.html" data-keep-theme>1. 首次向导</a>
+        <a href="unlock.html" data-keep-theme>2. 解锁页</a>
+        <a href="list.html" data-keep-theme>3. 列表与搜索</a>
+        <a href="detail.html" data-keep-theme>4. 详情与编辑</a>
+        <a href="popup.html" class="is-current" data-keep-theme>5. 插件弹窗</a>
+      </nav>
+      <div class="demo-actions">
+        <button type="button" class="theme-switch-btn" data-action="toggle-theme">
+          <span class="js-icon-sun">☀</span>
+          <span class="js-icon-moon" style="display:none">☾</span>
+          <span class="js-theme-label">浅色</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="browser-stage" aria-label="浏览器插件弹窗演示">
+      <div class="mock-browser-bar">
+        <span style="font-size:12px;font-weight:700;color:var(--ink-2)">Edge MV3 扩展宿主 · 原生消息桥 pw native-host</span>
+        <div style="padding:4px 12px;border-radius:5px;background:var(--panel-input);border:1px solid var(--hairline-strong);font-family:var(--font-mono);font-size:12.5px">
+          https://<strong>github.com</strong>/login
+        </div>
+        <div class="mode-demo-pill" role="group" aria-label="聚焦弹窗状态">
+          <button type="button" class="is-active" data-popup-focus="unlocked">已解锁态</button>
+          <button type="button" data-popup-focus="locked">已锁定态</button>
+        </div>
+      </div>
+
+      <div class="popup-pair-grid">
+        <!-- 左：360px 已解锁匹配弹窗 -->
+        <div style="display:flex;flex-direction:column;align-items:center;gap:8px">
+          <span class="badge badge-neutral">状态一：已解锁 · 精确主机名匹配 (360px)</span>
+          <section class="mv3-mineral-popup is-spotlight" data-popup-card="unlocked" aria-label="已解锁插件弹窗">
+            <div style="padding:10px 12px;background:var(--panel-sidebar);border-bottom:1px solid var(--hairline);display:flex;justify-content:space-between;align-items:center">
+              <strong style="font-size:13px">1e9-PassWord · 已连接</strong>
+              <button type="button" class="btn btn-mineral btn-sm" style="padding:2px 8px" data-popup-focus="locked">锁定</button>
+            </div>
+
+            <div style="padding:12px;display:flex;flex-direction:column;gap:10px">
+              <div class="mineral-input-box">
+                <span style="color:var(--ink-3);font-size:12px;margin-right:4px">⌕</span>
+                <input id="popup-search" type="search" class="mineral-input" style="font-size:12.5px;padding:5px 2px" placeholder="搜索全部条目…" aria-label="弹窗搜索" />
+              </div>
+
+              <div style="font-size:11px;font-weight:700;color:var(--ink-3);display:flex;justify-content:space-between">
+                <span>当前站点匹配 (github.com)</span>
+                <span>跨域 iframe 不填充</span>
+              </div>
+
+              <!-- 匹配项 1 -->
+              <div class="m-kv-block js-popup-item" style="margin:0;padding:10px">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                  <div>
+                    <div style="font-size:13.5px;font-weight:700">GitHub 个人主账号</div>
+                    <div style="font-size:12px;color:var(--ink-2)">dev_lin@example.org</div>
+                  </div>
+                  <button type="button" class="btn btn-primary btn-sm" data-action="popup-fill" data-item="GitHub 个人主账号">填充</button>
+                </div>
+                <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--hairline);display:flex;justify-content:space-between;align-items:center;font-size:12px">
+                  <div>
+                    <span style="color:var(--ink-3)">TOTP</span>
+                    <strong class="js-totp-code" data-code-a="739 204" data-code-b="305 661" style="font-family:var(--font-mono);margin-left:6px;font-size:13.5px">739 204</strong>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px">
+                    <span class="js-totp-sec" style="font-family:var(--font-mono);color:var(--accent-text);font-weight:700">22s</span>
+                    <button type="button" class="btn btn-mineral btn-sm" style="padding:2px 7px" data-copy="验证码 739204" data-secret="true">复制</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 匹配项 2 -->
+              <div class="m-kv-block js-popup-item" style="margin:0;padding:10px;display:flex;justify-content:space-between;align-items:center;gap:8px">
+                <div>
+                  <div style="font-size:13px;font-weight:700;display:flex;align-items:center;gap:5px">
+                    <span>GitHub 组织发布号</span>
+                    <span class="badge badge-warn">高敏感</span>
+                  </div>
+                  <div style="font-size:11.5px;color:var(--ink-2)">release-bot@corp-demo.internal</div>
+                </div>
+                <button type="button" class="btn btn-mineral btn-sm" data-action="popup-fill" data-item="GitHub 组织发布号" data-high="true">填充</button>
+              </div>
+
+              <div style="display:flex;justify-content:space-between;align-items:center;padding-top:6px;border-top:1px solid var(--hairline);font-size:12px">
+                <button type="button" class="btn btn-mineral btn-sm" onclick="PWShowToast('已生成 24 位随机密码并写入剪贴板', true)">生成密码</button>
+                <a href="list.html" style="color:var(--accent-text);text-decoration:none;font-weight:700" data-keep-theme>打开桌面端 ↗</a>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- 右：360px 锁定态提示 -->
+        <div style="display:flex;flex-direction:column;align-items:center;gap:8px">
+          <span class="badge badge-neutral">状态二：已锁定 · 唤起桌面端解锁 (360px)</span>
+          <section class="mv3-mineral-popup" data-popup-card="locked" aria-label="已锁定插件弹窗">
+            <div style="padding:10px 12px;background:var(--panel-sidebar);border-bottom:1px solid var(--hairline);display:flex;justify-content:space-between;align-items:center">
+              <strong style="font-size:13px">1e9-PassWord</strong>
+              <span class="badge badge-warn">LOCKED</span>
+            </div>
+
+            <div style="padding:26px 18px 20px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:12px">
+              <div style="width:46px;height:46px;border-radius:8px;background:var(--warn-soft);border:1px solid var(--warn-border);color:var(--warn-text);display:flex;align-items:center;justify-content:center">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+              </div>
+              <div>
+                <h2 style="margin:0 0 5px;font-size:16px">请先解锁本机密码库</h2>
+                <p style="margin:0;font-size:12.5px;color:var(--ink-2);line-height:1.5">
+                  插件不持有任何密钥副本。<code>pw agent</code> 当前已锁定，解锁后即可填充 <strong>github.com</strong> 登录凭据。
+                </p>
+              </div>
+              <button type="button" class="btn btn-primary" style="width:100%;padding:9px" data-action="wake-desktop">
+                唤起桌面程序解锁
+              </button>
+              <span style="font-size:11.5px;color:var(--ink-3)">本地 · 上次备份 今天 09:12</span>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

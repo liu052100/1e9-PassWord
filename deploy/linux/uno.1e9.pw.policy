@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+  1e9-PassWord：读取高敏感条目前的本机确认。
+  安装：sudo install -m 0644 uno.1e9.pw.policy /usr/share/polkit-1/actions/
+  pw agent 用 CheckAuthorization 询问这个动作；用户输入自己的登录密码（或指纹）即算确认。
+  没装这个文件或 polkit 不可用时，pw agent 退回 zenity 输入主密码。
+-->
+<policyconfig>
+  <vendor>1e9-PassWord</vendor>
+  <action id="uno.1e9.pw.confirm">
+    <description>Confirm reading a high-sensitivity item</description>
+    <description xml:lang="zh_CN">确认读取高敏感条目</description>
+    <message>1e9-PassWord wants to read a high-sensitivity item</message>
+    <message xml:lang="zh_CN">1e9-PassWord 要读取一个高敏感条目，请验证身份</message>
+    <defaults>
+      <allow_any>auth_self</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

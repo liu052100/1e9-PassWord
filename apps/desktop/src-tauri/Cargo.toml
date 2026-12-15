@@ -1,0 +1,56 @@
+[package]
+name = "pw-desktop"
+default-run = "1e9-password-desktop"
+authors = ["1e9-PassWord"]
+description = "1e9-PassWord Tauri 2 桌面客户端（本机通道连接 pw agent，本身不持有主密钥）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lib]
+name = "pw_desktop"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "1e9-password-desktop"
+path = "src/main.rs"
+
+[features]
+default = ["tauri-app"]
+custom-protocol = ["tauri/custom-protocol"]
+# 完整 Tauri 2 图形窗口（Linux 交叉检查无 GTK sysroot 时可 --no-default-features 检查全部跨平台通道与业务逻辑）
+tauri-app = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-plugin-single-instance", "dep:window-vibrancy", "dep:gtk", "dep:gdkx11"]
+# 开发与界面测试用内置假 agent（基于 pw-core / pw-proto 真实类型与假数据，不读任何真实密钥）
+mock-agent = []
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+pw-core.workspace = true
+pw-proto.workspace = true
+# 只用 `pw_agent::ipc` 的对端身份核验（与命令行、浏览器桥同一实现）
+pw-agent.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+arboard = "3.4"
+tauri = { version = "2", features = [], optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+window-vibrancy = { version = "0.8", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.19", optional = true }
+gdkx11 = { version = "0.19", optional = true }
+
+[dev-dependencies]
+pw-proto = { workspace = true, features = ["tokio"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "time"] }

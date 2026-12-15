@@ -1,0 +1,9 @@
+{
+  "name": "uno.1e9.pw",
+  "description": "1e9-PassWord Native Messaging Bridge (pw native-host)",
+  "path": "__PW_NATIVE_HOST_PATH__",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://pdmljikbkcbfnojgfmoadbkeegnnpgjp/"
+  ]
+}

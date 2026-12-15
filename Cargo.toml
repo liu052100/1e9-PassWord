@@ -1,0 +1,94 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pw-core",
+    "crates/pw-proto",
+    "crates/pw-server",
+    "crates/pw-agent",
+    "crates/pw-ssh",
+    "crates/pw-cli",
+    "crates/pw-import",
+    "apps/desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+repository = "https://github.com/liu052100/1e9-PassWord"
+
+[workspace.dependencies]
+# 本仓库内部
+pw-core = { path = "crates/pw-core" }
+pw-proto = { path = "crates/pw-proto" }
+pw-ssh = { path = "crates/pw-ssh" }
+pw-agent = { path = "crates/pw-agent" }
+pw-import = { path = "crates/pw-import" }
+
+# 加密（只用 RustCrypto）
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+hkdf = "0.13"
+hmac = { version = "0.13", features = ["zeroize"] }
+sha1 = { version = "0.11", features = ["zeroize"] }
+sha2 = { version = "0.11", features = ["zeroize"] }
+ctutils = "0.4"
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
+zeroize = { version = "1.8", features = ["derive", "serde"] }
+rand_core = "0.10"
+getrandom = { version = "0.4", features = ["sys_rng"] }
+# SSH 钥匙（RustCrypto/SSH 与 RustCrypto 签名库，pw-ssh 用）
+ssh-key = { version = "0.7", default-features = false, features = ["std", "ed25519", "p256", "p384", "p521", "rsa", "sha1"] }
+# 下面几个只用来读 PKCS#8 / PKCS#1 / SEC1 格式的私钥，版本必须和 ssh-key 0.7 用的一致
+rsa = { version = "0.10", default-features = false, features = ["std", "encoding"] }
+pkcs1 = { version = "0.8", default-features = false, features = ["pem"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem", "std"] }
+p384 = { version = "0.14", default-features = false, features = ["ecdsa", "pem", "std"] }
+p521 = { version = "0.14", default-features = false, features = ["ecdsa", "pem", "std"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["pem", "zeroize"] }
+signature = "3"
+windows-sys = "0.61"
+rustix = "1"
+
+# 通用
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+uuid = { version = "1", features = ["serde"] }
+chrono = { version = "0.4", default-features = false, features = ["serde", "clock", "std"] }
+data-encoding = "2"
+unicode-normalization = "0.1"
+thiserror = "2"
+tokio = { version = "1", default-features = false }
+axum = "0.8"
+hyper = { version = "1", default-features = false }
+hyper-util = { version = "0.1", default-features = false }
+clap = { version = "4", features = ["derive", "env"] }
+http-body-util = "0.1"
+rusqlite = { version = "0.41", features = ["bundled", "uuid", "chrono", "fallible_uint"] }
+tempfile = "3"
+tokio-util = { version = "0.7", features = ["io"] }
+
+# 命令行 / MCP / 导入（pw-cli、pw-import）
+process-wrap = { version = "11", features = ["tokio1"] }
+rpassword = "7"
+rmcp = { version = "3", default-features = false }
+schemars = "1"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+libc = "0.2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "env-filter"] }
+
+# 测试
+proptest = "1"
+hex = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+
+# 调试版少存调试信息，target 能小一半左右（Windows 的 .pdb 尤其大）。
+# 自己的代码保留行号，报错和 panic 回溯仍能定位到行；第三方依赖不要调试信息。
+# 要用调试器单步看变量时，临时把 debug 改回 true。
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

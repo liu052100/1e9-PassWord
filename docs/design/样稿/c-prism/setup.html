@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>首次启动向导 · 方向 C 极光棱镜焦散 · 1e9-PassWord</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="../shared/app.js"></script>
+</head>
+<body>
+  <div class="prism-stage">
+    <header class="demo-topbar">
+      <div class="demo-brand">
+        <span class="demo-dir-tag">方向 C · 极光棱镜焦散</span>
+        <span>1e9-PassWord 样稿</span>
+      </div>
+      <nav class="demo-nav" aria-label="样稿页面切换">
+        <a href="../index.html" data-keep-theme>← 对比总览</a>
+        <a href="setup.html" class="is-current" data-keep-theme>1. 首次向导</a>
+        <a href="unlock.html" data-keep-theme>2. 解锁页</a>
+        <a href="list.html" data-keep-theme>3. 列表与搜索</a>
+        <a href="detail.html" data-keep-theme>4. 详情与编辑</a>
+        <a href="popup.html" data-keep-theme>5. 插件弹窗</a>
+      </nav>
+      <div class="demo-actions">
+        <button type="button" class="theme-switch-btn" data-action="toggle-theme">
+          <span class="js-icon-sun">☀</span>
+          <span class="js-icon-moon" style="display:none">☾</span>
+          <span class="js-theme-label">浅色</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="prism-surface prism-window" aria-label="1e9-PassWord 首次启动三联向导">
+      <div class="dynamic-capsule-bar">
+        <div style="display:flex;align-items:center;gap:10px">
+          <strong style="font-size:15px">1e9-PassWord</strong>
+          <span class="badge badge-accent">首次启动向导</span>
+        </div>
+        <div class="dynamic-capsule">
+          <span>光谱安全语义：青靛边框 = 标准加密 · 琥珀边框 = 机密 / 高敏感确认</span>
+        </div>
+        <span style="font-size:12.5px;color:var(--ink-2)">端到端零明文</span>
+      </div>
+
+      <!-- 三联画棱镜向导 (Triptych) -->
+      <div class="prism-triptych">
+        <!-- 第一联：模式二选一 -->
+        <section class="prism-card triptych-col" aria-label="步骤一选择模式">
+          <div style="display:flex;flex-direction:column;gap:12px">
+            <div>
+              <span class="badge badge-accent">步骤 01 / 03</span>
+              <h1 style="margin:8px 0 4px;font-size:19px">选择运行与存储模式</h1>
+              <p style="margin:0;font-size:12.5px;color:var(--ink-2)">不强制需要服务器。两种模式记录结构与加密格式 100% 相同，随时可切换。</p>
+            </div>
+
+            <div class="prism-card prism-choice-card is-selected" role="radio" aria-checked="true" tabindex="0" data-setup-mode="local">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                <strong style="font-size:14px">仅本地使用</strong>
+                <span class="badge badge-ok">推荐 · 无需服务器</span>
+              </div>
+              <span style="font-size:12.5px;color:var(--ink-2)">密文仅存本机 SQLite。自动输出加密备份文件（可放入 OneDrive / 坚果云目录）。</span>
+            </div>
+
+            <div class="prism-card prism-choice-card" role="radio" aria-checked="false" tabindex="0" data-setup-mode="server">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                <strong style="font-size:14px">连接我的服务器</strong>
+                <span class="badge badge-neutral">多设备同步</span>
+              </div>
+              <span style="font-size:12.5px;color:var(--ink-2)">连接自建 <code>pw-server</code> 同步密文，服务端看不到标题、网址与任何明文。</span>
+            </div>
+
+            <div id="setup-server-fields" style="display:none;flex-direction:column;gap:8px;padding:12px;border-radius:14px;background:var(--opal-strong);border:1px solid var(--accent-border)">
+              <strong style="font-size:12px">自建同步服务端地址</strong>
+              <div class="prism-input-wrap">
+                <input type="url" class="prism-input" style="font-size:13px" value="https://vault.demo.example" aria-label="服务器地址" />
+              </div>
+              <div class="prism-input-wrap">
+                <input type="text" class="prism-input" style="font-size:13px" placeholder="一次性初始化码 / 6 位设备配对码" aria-label="配对码" />
+              </div>
+            </div>
+          </div>
+
+          <div style="padding:10px 12px;border-radius:12px;background:var(--opal-strong);border:1px solid var(--prism-line);font-size:12px;color:var(--ink-2)">
+            日后升级命令：<code>pw server connect &lt;地址&gt;</code>
+          </div>
+        </section>
+
+        <!-- 第二联：设置主密码与自动备份 -->
+        <section class="prism-card triptych-col" aria-label="步骤二设置主密码">
+          <div style="display:flex;flex-direction:column;gap:14px">
+            <div>
+              <span class="badge badge-accent">步骤 02 / 03</span>
+              <h2 style="margin:8px 0 4px;font-size:19px">设定主密码</h2>
+              <p style="margin:0;font-size:12.5px;color:var(--ink-2)">解锁唯一凭据。忘记主密码<strong>无法找回</strong>，任何人都无法重置。</p>
+            </div>
+
+            <div>
+              <label for="p-mp-1" style="font-size:12.5px;font-weight:700;color:var(--ink-2)">输入主密码</label>
+              <div class="prism-input-wrap" style="margin-top:5px">
+                <input id="p-mp-1" type="password" class="prism-input" value="Demo-Prism-Vault-2026!" />
+                <button type="button" class="btn btn-prism btn-sm" data-action="toggle-input" data-target="p-mp-1">显示</button>
+              </div>
+            </div>
+
+            <div>
+              <label for="p-mp-2" style="font-size:12.5px;font-weight:700;color:var(--ink-2)">再次确认主密码</label>
+              <div class="prism-input-wrap" style="margin-top:5px">
+                <input id="p-mp-2" type="password" class="prism-input" value="Demo-Prism-Vault-2026!" />
+              </div>
+              <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px">
+                <span style="height:5px;border-radius:99px;background:var(--ok-text)"></span>
+                <span style="height:5px;border-radius:99px;background:var(--ok-text)"></span>
+                <span style="height:5px;border-radius:99px;background:var(--ok-text)"></span>
+                <span style="height:5px;border-radius:99px;background:var(--ok-text)"></span>
+              </div>
+              <span style="font-size:11.5px;color:var(--ok-text);font-weight:700">强度极高 · Argon2id 抗暴力破解</span>
+            </div>
+          </div>
+
+          <div style="padding:12px 14px;border-radius:14px;background:var(--opal-strong);border:1px solid var(--prism-line)">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+              <strong style="font-size:12.5px">本地自动加密备份</strong>
+              <span class="badge badge-ok">默认开启</span>
+            </div>
+            <div style="font-family:var(--font-mono);font-size:11.5px;color:var(--ink-2);word-break:break-all">
+              %USERPROFILE%\Documents\1e9-PassWord 备份
+            </div>
+            <div style="font-size:11.5px;color:var(--ink-3);margin-top:3px">保留最近 30 份 · 需主密码 + 额外密钥解开</div>
+          </div>
+        </section>
+
+        <!-- 第三联：生成应急卡与完成 -->
+        <section class="prism-card triptych-col" aria-label="步骤三生成应急卡">
+          <div style="display:flex;flex-direction:column;gap:12px">
+            <div>
+              <span class="badge badge-warn">步骤 03 / 03 · 琥珀高敏守护</span>
+              <h2 style="margin:8px 0 4px;font-size:19px">保存离线应急卡</h2>
+              <p style="margin:0;font-size:12.5px;color:var(--ink-2)">128 位额外密钥只存在你的设备与这张应急卡上，服务器绝不保存。</p>
+            </div>
+
+            <div class="kit-holo-card">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <strong style="font-size:13px">1e9-PassWord 应急卡 (演示样本)</strong>
+                <span class="badge badge-warn">PDF 离线打印</span>
+              </div>
+              <div style="padding:10px;border-radius:10px;background:var(--opal-input);border:1px solid var(--prism-line-strong);font-family:var(--font-mono);font-size:13px;font-weight:700;color:var(--accent-text);text-align:center">
+                1E9P - 7F2A - 94C1 - D803 - 55B9 - E147
+              </div>
+              <div style="font-size:12px;color:var(--ink-2);display:flex;flex-direction:column;gap:4px">
+                <div>当前模式：<strong id="kit-mode-val" style="color:var(--ink-1)">仅本地使用（无需服务器 · 默认开启本地自动备份）</strong></div>
+                <div>手写备注：<span style="font-style:italic">［打印后手写主密码提示，锁入安全处］</span></div>
+              </div>
+              <div style="display:flex;gap:8px">
+                <button type="button" class="btn btn-prism btn-sm" style="flex:1" data-action="save-emergency-kit">导出应急卡 PDF</button>
+                <button type="button" class="btn btn-prism btn-sm" data-copy="128 位额外密钥（演示）" data-secret="true">复制</button>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <label style="display:flex;align-items:flex-start;gap:8px;font-size:12.5px;cursor:pointer">
+              <input id="kit-saved-check" type="checkbox" checked style="margin-top:3px;accent-color:var(--accent)" />
+              <span>我已妥善保存应急卡，确认准备启用密码库。</span>
+            </label>
+            <button type="button" class="btn btn-primary" style="width:100%;padding:12px" data-action="finish-setup">
+              完成初始化并进入主舞台 →
+            </button>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

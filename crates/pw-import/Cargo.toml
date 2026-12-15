@@ -1,0 +1,20 @@
+[package]
+name = "pw-import"
+description = "1e9-PassWord 导入：解析 1Password .1pux 导出文件，转成条目和导入报告（由 pw-agent 的 import_1pux 调用）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+pw-core.workspace = true
+pw-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

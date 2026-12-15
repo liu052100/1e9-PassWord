@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>条目列表与搜索 · 方向 A 清透光学水晶 · 1e9-PassWord</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="../shared/app.js"></script>
+</head>
+<body>
+  <div class="wallpaper-stage">
+    <header class="demo-topbar">
+      <div class="demo-brand">
+        <span class="demo-dir-tag">方向 A · 清透光学水晶</span>
+        <span>1e9-PassWord 样稿</span>
+      </div>
+      <nav class="demo-nav" aria-label="样稿页面切换">
+        <a href="../index.html" data-keep-theme>← 对比总览</a>
+        <a href="setup.html" data-keep-theme>1. 首次向导</a>
+        <a href="unlock.html" data-keep-theme>2. 解锁页</a>
+        <a href="list.html" class="is-current" data-keep-theme>3. 列表与搜索</a>
+        <a href="detail.html" data-keep-theme>4. 详情与编辑</a>
+        <a href="popup.html" data-keep-theme>5. 插件弹窗</a>
+      </nav>
+      <div class="demo-actions">
+        <div class="mode-demo-pill" role="group" aria-label="切换本地模式或同步模式状态演示">
+          <button type="button" class="is-active" data-vault-mode="local" aria-pressed="true">本地模式</button>
+          <button type="button" data-vault-mode="sync" aria-pressed="false">同步模式</button>
+        </div>
+        <button type="button" class="theme-switch-btn" data-action="toggle-theme">
+          <span class="js-icon-sun">☀</span>
+          <span class="js-icon-moon" style="display:none">☾</span>
+          <span class="js-theme-label">浅色</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="tauri-window" aria-label="1e9-PassWord 条目列表窗口">
+      <div class="window-titlebar">
+        <div class="win-title-left">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="4" y="11" width="16" height="10" rx="3"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+          <span>1e9-PassWord · 已解锁</span>
+          <span class="win-mica-hint js-vault-mode-status">本地 · 上次备份 今天 09:12</span>
+        </div>
+        <div class="win-controls" aria-hidden="true">
+          <span class="win-dot">—</span>
+          <span class="win-dot">□</span>
+          <span class="win-dot">✕</span>
+        </div>
+      </div>
+
+      <div class="islands-workspace">
+        <!-- 左岛：分组导航与本地/同步状态栏 -->
+        <aside class="crystal-island sidebar-island" aria-label="分组导航">
+          <div>
+            <div class="nav-section-title">密码库分组</div>
+            <div class="group-list">
+              <button type="button" class="group-btn is-active" data-filter-group="all">
+                <span class="group-btn-left"><span>◈</span><span>全部条目</span></span>
+                <span class="group-count">8</span>
+              </button>
+              <button type="button" class="group-btn" data-filter-group="个人">
+                <span class="group-btn-left"><span>○</span><span>个人</span></span>
+                <span class="group-count">3</span>
+              </button>
+              <button type="button" class="group-btn" data-filter-group="公司">
+                <span class="group-btn-left">
+                  <span>◆</span>
+                  <span>公司</span>
+                  <span class="badge badge-warn" style="padding:0 6px;font-size:10.5px">高敏</span>
+                </span>
+                <span class="group-count">2</span>
+              </button>
+              <button type="button" class="group-btn" data-filter-group="项目-ycc">
+                <span class="group-btn-left"><span>◇</span><span>项目-ycc</span></span>
+                <span class="group-count">2</span>
+              </button>
+              <button type="button" class="group-btn" data-filter-group="基础设施">
+                <span class="group-btn-left"><span>⬡</span><span>基础设施</span></span>
+                <span class="group-count">1</span>
+              </button>
+            </div>
+
+            <div class="nav-section-title" style="margin-top:16px">系统与审计</div>
+            <div class="group-list">
+              <a href="detail.html" class="group-btn" style="text-decoration:none" data-keep-theme>
+                <span class="group-btn-left"><span>◷</span><span>访问日志 (pw log)</span></span>
+                <span class="group-count">14</span>
+              </a>
+              <button type="button" class="group-btn" onclick="PWShowToast('回收站内有 2 条已删除记录，30 天后自动彻底清除')">
+                <span class="group-btn-left"><span>⌫</span><span>回收站 (30天清理)</span></span>
+                <span class="group-count">2</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="agent-status-box">
+            <div style="display:flex;align-items:center;justify-content:space-between">
+              <span style="display:flex;align-items:center;gap:7px;font-weight:700;color:var(--ink-1)">
+                <span class="status-dot"></span>pw agent 运行中
+              </span>
+              <span class="badge badge-ok" style="padding:1px 7px">SSH 就绪</span>
+            </div>
+            <div class="js-vault-mode-status" style="font-weight:600;color:var(--accent-text)">本地 · 上次备份 今天 09:12</div>
+            <div style="display:flex;gap:6px;margin-top:2px">
+              <a href="unlock.html" class="btn btn-glass btn-sm" style="flex:1" data-keep-theme>手动锁定</a>
+              <button type="button" class="btn btn-glass btn-sm" onclick="PWShowToast('已触发本地加密备份 pw backup now · 保留最近 30 份')">备份</button>
+            </div>
+          </div>
+        </aside>
+
+        <!-- 中岛：顶部搜索 + 条目流 -->
+        <section class="crystal-island main-list-island" aria-label="条目搜索与列表">
+          <div class="search-toolbar">
+            <div class="crystal-input-wrap">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="color:var(--ink-3);flex-shrink:0"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <input id="vault-search" type="search" class="crystal-input" placeholder="搜索标题、域名、账号、标签或 pw:// 引用…" aria-label="搜索密码库" />
+              <span class="kbd-hint">Ctrl+K</span>
+            </div>
+            <a href="detail.html" class="btn btn-primary" data-keep-theme>+ 新建条目</a>
+          </div>
+
+          <div class="tpl-pills">
+            <div class="tpl-pill-group" role="tablist" aria-label="按模板类型筛选">
+              <button type="button" class="tpl-pill is-active" data-filter-tpl="all">全部</button>
+              <button type="button" class="tpl-pill" data-filter-tpl="登录">登录</button>
+              <button type="button" class="tpl-pill" data-filter-tpl="API 密钥">API 密钥</button>
+              <button type="button" class="tpl-pill" data-filter-tpl="数据库">数据库</button>
+              <button type="button" class="tpl-pill" data-filter-tpl="SSH 密钥">SSH 密钥</button>
+              <button type="button" class="tpl-pill" data-filter-tpl="服务器">服务器</button>
+              <button type="button" class="tpl-pill" data-filter-tpl="安全笔记">安全笔记</button>
+            </div>
+            <span style="font-size:12.5px;color:var(--ink-3);font-weight:600">
+              <span id="current-group-heading">全部条目</span> · <span id="list-visible-count">8 项</span>
+            </span>
+          </div>
+
+          <div class="vault-items-scroll">
+            <!-- 条目 1：公司 VPN（高敏感） -->
+            <article class="vault-row js-vault-item is-selected" data-id="corp-vpn" data-group="公司" data-template="登录">
+              <div class="vault-row-left">
+                <div class="tpl-icon is-warn" title="登录模板 · 高敏感">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                </div>
+                <div class="vault-row-titles">
+                  <div class="vault-row-title">
+                    <span>公司 VPN 核心网关</span>
+                    <span class="badge badge-warn">高敏感</span>
+                    <span class="badge badge-neutral">登录</span>
+                  </div>
+                  <div class="vault-row-sub">lin.zhou@corp-demo.internal · vpn.corp-demo.internal</div>
+                </div>
+              </div>
+              <div class="vault-row-right">
+                <button type="button" class="btn btn-glass btn-sm" data-copy="公司 VPN 密码" data-secret="true" data-high-sensitive="true">复制密码</button>
+                <a href="detail.html" class="btn btn-glass btn-sm" data-keep-theme>详情</a>
+              </div>
+            </article>
+
+            <!-- 条目 2：GitHub 主账号 -->
+            <article class="vault-row js-vault-item" data-id="github-main" data-group="个人" data-template="登录">
+              <div class="vault-row-left">
+                <div class="tpl-icon" title="登录模板">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.8-3.6 5-5.5 8-5.5s6.2 1.9 8 5.5"/></svg>
+                </div>
+                <div class="vault-row-titles">
+                  <div class="vault-row-title">
+                    <span>GitHub 个人主账号</span>
+                    <span class="badge badge-accent">2FA 739 204</span>
+                  </div>
+                  <div class="vault-row-sub">dev_lin@example.org · github.com</div>
+                </div>
+              </div>
+              <div class="vault-row-right">
+                <button type="button" class="btn btn-glass btn-sm" data-copy="GitHub 密码" data-secret="true">复制密码</button>
+                <a href="detail.html" class="btn btn-glass btn-sm" data-keep-theme>详情</a>
+              </div>
+            </article>
+
+            <!-- 条目 3：阿里云 RAM 密钥（高敏感） -->
+            <article class="vault-row js-vault-item" data-id="aliyun-ram" data-group="公司" data-template="API 密钥">
+              <div class="vault-row-left">
+                <div class="tpl-icon is-warn" title="API 密钥模板 · 高敏感">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+                </div>
+                <div class="vault-row-titles">
+                  <div class="vault-row-title">
+                    <span>阿里云 RAM 主控密钥</span>
+                    <span class="badge badge-warn">高敏感</span>
+                    <span class="badge badge-neutral">API 密钥</span>
+                  </div>
+                  <div class="vault-row-sub">LTAI5tDemoFakeKey9921 · 到期 2027-03-01</div>
+                </div>
+              </div>
+              <div class="vault-row-right">
+                <button type="button" class="btn btn-glass btn-sm" data-copy="pw:// 引用" data-secret="false">复制引用</button>
+              </div>
+            </article>
+
+            <!-- 条目 4：项目测试库（AI 可读） -->
+            <article class="vault-row js-vault-item" data-id="ycc-pg" data-group="项目-ycc" data-template="数据库">
+              <div class="vault-row-left">
+                <div class="tpl-icon" title="数据库模板">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"/></svg>
+                </div>
+                <div class="vault-row-titles">
+                  <div class="vault-row-title">
+                    <span>测试库 (PostgreSQL 16)</span>
+                    <span class="badge badge-ok">AI 可读</span>
+                    <span class="badge badge-neutral">数据库</span>
+                  </div>
+                  <div class="vault-row-sub">10.24.0.18:5432 / ycc_staging · pw://项目-ycc/测试库/连接串</div>
+                </div>
+              </div>
+              <div class="vault-row-right">
+                <button type="button" class="btn btn-glass btn-sm" data-copy="数据库连接串引用">复制引用</button>
+              </div>
+            </article>
+
+            <!-- 条目 5：SSH 主密钥（高敏感） -->
+            <article class="vault-row js-vault-item" data-id="ssh-standby" data-group="基础设施" data-template="SSH 密钥">
+              <div class="vault-row-left">
+                <div class="tpl-icon is-warn" title="SSH 密钥模板">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                </div>
+                <div class="vault-row-titles">
+                  <div class="vault-row-title">
+                    <span>备用同步机 SSH 主密钥</span>
+                    <span class="badge badge-warn">高敏感 · 签名确认</span>
+                    <span class="badge badge-neutral">SSH 密钥</span>
+                  </div>
+                  <div class="vault-row-sub">ed25519 · SHA256:xK9pFakeDemoFingerprint77</div>
+                </div>
+              </div>
+              <div class="vault-row-right">
+                <button type="button" class="btn btn-glass btn-sm" data-copy="SSH 公钥">复制公钥</button>
+              </div>
+            </article>
+
+            <!-- 条目 6：OpenAI 沙盒（AI 可读） -->
+            <article class="vault-row js-vault-item" data-id="openai-dev" data-group="个人" data-template="API 密钥">
+              <div class="vault-row-left">
+                <div class="tpl-icon" title="API 密钥模板">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+                </div>
+                <div class="vault-row-titles">
+                  <div class="vault-row-title">
+                    <span>OpenAI 开发沙盒密钥</span>
+                    <span class="badge badge-ok">AI 可读</span>
+                    <span class="badge badge-neutral">API 密钥</span>
+                  </div>
+                  <div class="vault-row-sub">平台：OpenAI API · 月度限额 $20 · pw://个人/OpenAI/密钥</div>
+                </div>
+              </div>
+              <div class="vault-row-right">
+                <button type="button" class="btn btn-glass btn-sm" data-copy="pw://个人/OpenAI/密钥">复制引用</button>
+              </div>
+            </article>
+
+            <!-- 条目 7：Linux Mint 构建测试机 -->
+            <article class="vault-row js-vault-item" data-id="ci-server" data-group="项目-ycc" data-template="服务器">
+              <div class="vault-row-left">
+                <div class="tpl-icon" title="服务器模板">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><circle cx="6" cy="6.5" r="1"/><circle cx="6" cy="17.5" r="1"/></svg>
+                </div>
+                <div class="vault-row-titles">
+                  <div class="vault-row-title">
+                    <span>Linux Mint 构建测试机</span>
+                    <span class="badge badge-neutral">服务器</span>
+                  </div>
+                  <div class="vault-row-sub">192.168.50.21:22 · ci-runner</div>
+                </div>
+              </div>
+              <div class="vault-row-right">
+                <button type="button" class="btn btn-glass btn-sm" data-copy="服务器登录密码" data-secret="true">复制密码</button>
+              </div>
+            </article>
+
+            <!-- 条目 8：安全笔记 -->
+            <article class="vault-row js-vault-item" data-id="emergency-note" data-group="个人" data-template="安全笔记">
+              <div class="vault-row-left">
+                <div class="tpl-icon" title="安全笔记模板">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                </div>
+                <div class="vault-row-titles">
+                  <div class="vault-row-title">
+                    <span>应急卡与新设备配对备忘</span>
+                    <span class="badge badge-neutral">安全笔记</span>
+                  </div>
+                  <div class="vault-row-sub">纸质应急卡存放于家用防火盒 · 新设备用 pw join 6 位码批准</div>
+                </div>
+              </div>
+              <div class="vault-row-right">
+                <a href="detail.html" class="btn btn-glass btn-sm" data-keep-theme>查看</a>
+              </div>
+            </article>
+
+            <div id="list-empty-state" style="display:none;padding:34px;text-align:center;color:var(--ink-2)">
+              没有匹配当前筛选条件的条目，试试清空搜索词或切换到「全部条目」。
+            </div>
+          </div>
+        </section>
+
+        <!-- 右岛：当前选中条目快速检视 -->
+        <aside class="crystal-island preview-island" aria-label="选中条目快速检视">
+          <div>
+            <div class="preview-head">
+              <span class="badge badge-accent">快速检视 · 点击左侧任意行切换</span>
+              <h2 id="preview-title">公司 VPN 核心网关</h2>
+              <div id="preview-meta" class="preview-meta">公司 · 登录 · v4</div>
+            </div>
+
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin:12px 0">
+              <span id="preview-sens" class="badge badge-warn">高敏感 · 每次读取需本机确认</span>
+              <span id="preview-ai" class="badge badge-neutral">AI 可读：关闭</span>
+            </div>
+
+            <div class="preview-kv-list">
+              <div class="preview-kv">
+                <div class="preview-kv-label">账号 / 标识</div>
+                <div id="preview-user" class="preview-kv-val">lin.zhou@corp-demo.internal</div>
+              </div>
+              <div class="preview-kv">
+                <div class="preview-kv-label">关联网址</div>
+                <div id="preview-url" class="preview-kv-val">https://vpn.corp-demo.internal</div>
+              </div>
+              <div class="preview-kv">
+                <div class="preview-kv-label">CLI / .pw.toml 引用路径</div>
+                <div id="preview-ref" class="preview-kv-val is-mono">pw://公司/公司 VPN 核心网关/密码</div>
+              </div>
+              <div class="preview-kv">
+                <div class="preview-kv-label">最近修改</div>
+                <div id="preview-updated" class="preview-kv-val">今天 09:40 · Windows 11</div>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <a href="detail.html" class="btn btn-primary" style="width:100%" data-keep-theme>打开完整详情与编辑 →</a>
+            <button type="button" class="btn btn-glass" style="width:100%" data-copy="pw:// 引用路径">复制 pw:// 引用供 .pw.toml 使用</button>
+          </div>
+        </aside>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

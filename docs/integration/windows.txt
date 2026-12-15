@@ -1,0 +1,56 @@
+A pw agent
+A pw --json status => ok
+A pw --json init --password-stdin --device-name IT-A => ok
+A pw --json backup config --disable --dir %TEMP%\pw-it-6eagbjh5\A\backups => ok
+A pw --json add ItLogin --url http://127.0.0.1/login --ai-readable --set <fixture> --set <fixture> --set <fixture> => ok
+A pw --json add ItToken -t api_key --set <fixture> => ok
+A pw --json add ItDB -t database --set <fixture> => ok
+A pw --json add ItHost -t server --set <fixture> => ok
+A pw --json add ItNote -t secure_note --set <fixture> => ok
+A pw --json import %TEMP%\pw-it-6eagbjh5\A\fixture.1pux => ok
+A pw --json attach save ItDoc doc.txt --out doc-copy => ok
+import => 3 items, 1 attachment, 1 document converted to note
+A pw --json attach add ItLogin file.bin => ok
+A pw --json ls => ok
+A pw --json search ItLogin => ok
+A pw --json show ItLogin => ok
+A pw --json get pw://个人/ItToken/密钥 => ok
+A pw --json get pw://个人/ItToken/密钥 --reveal => refused
+A pw --json totp ItLogin => ok
+A pw --json edit ItDB --title ItDB2 => ok
+A pw --json history ItDB2 => ok
+A pw --json rm ItDB2 => ok
+A pw --json trash => ok
+A pw --json restore ItDB2 => ok
+A pw --json ls => ok
+A pw --json backup ls => ok
+A pw --json backup config --enable => ok
+A pw --json lock => ok
+A pw --json unlock --password-stdin => ok
+A pw --json backup ls => ok
+automatic backup => 22498 bytes
+PASS local
+pw run -- python <probe>
+stdout=*** stderr=***
+A pw --json env --out it.env => refused
+A pw --json env --out it.env => ok
+PASS injection
+rmcp => pw mcp
+MCP list ok
+MCP search ok
+MCP get_ref ok
+MCP get denied
+MCP get ok
+MCP totp ok
+MCP create ok
+MCP update ok
+MCP run ok
+A pw --json show McpEdited => ok
+PASS mcp
+ssh-add -l => matched ED25519
+ssh-keygen -Y sign / verify => ok
+A pw --json log => ok
+PASS ssh
+1e9-password-desktop.exe => \\.\pipe\pw-it-6eagbjh5-A-ipc
+desktop => target/integration/windows.png
+PASS windows_desktop

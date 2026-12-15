@@ -1,0 +1,115 @@
+A pw agent
+A pw --json status => ok
+A pw --json init --password-stdin => local
+A pw --json backup config --disable --dir /run/user/1000/pw-it-bjjsa9k3/A/backups => ok
+A pw --json add ItLogin --url http://127.0.0.1/login --ai-readable --set <fixture> --set <fixture> --set <fixture> => ok
+A pw --json add ItToken -t api_key --set <fixture> => ok
+A pw --json add ItDB -t database --set <fixture> => ok
+A pw --json add ItHost -t server --set <fixture> => ok
+A pw --json add ItNote -t secure_note --set <fixture> => ok
+A pw --json import /run/user/1000/pw-it-bjjsa9k3/A/fixture.1pux => ok
+A pw --json attach save ItDoc doc.txt --out doc-copy => ok
+import => 3 items, 1 attachment, 1 document converted to note
+A pw --json attach add ItLogin file.bin => ok
+A pw --json ls => ok
+A pw --json search ItLogin => ok
+A pw --json show ItLogin => ok
+A pw --json get pw://个人/ItToken/密钥 => ok
+A pw --json get pw://个人/ItToken/密钥 --reveal => refused
+A pw --json totp ItLogin => ok
+A pw --json edit ItDB --title ItDB2 => ok
+A pw --json history ItDB2 => ok
+A pw --json rm ItDB2 => ok
+A pw --json trash => ok
+A pw --json restore ItDB2 => ok
+A pw --json ls => ok
+A pw --json backup ls => ok
+A pw --json backup config --enable => ok
+A pw --json lock => ok
+A pw --json unlock --password-stdin => ok
+A pw --json backup ls => ok
+automatic backup => 22498 bytes
+PASS local
+R pw agent
+R pw --json status => ok
+R pw --json backup restore /run/user/1000/pw-it-bjjsa9k3/A/backups/1e9pw-backup-20261214-170814.1e9pw --password-stdin => ok
+A pw --json ls => ok
+A pw --json trash => ok
+R pw --json ls => ok
+R pw --json trash => ok
+A pw --json history ItDB2 => ok
+R pw --json history ItDB2 => ok
+R pw --json get pw://个人/ItLogin/密码 --reveal => ok
+R pw --json attach save ItLogin file.bin --out received => ok
+identical metadata, history, password and attachment
+PASS restore
+pw run -- python <probe>
+stdout=*** stderr=***
+A pw --json env --out it.env => refused
+A pw --json env --out it.env => ok
+PASS injection
+rmcp => pw mcp
+MCP list ok
+MCP search ok
+MCP get_ref ok
+MCP get denied
+MCP get ok
+MCP totp ok
+MCP create ok
+MCP update ok
+MCP run ok
+A pw --json show McpEdited => ok
+PASS mcp
+ssh-add -l => matched ED25519
+ssh-keygen -Y sign / verify => ok
+temporary sshd 60473 => it-login-ok
+A pw --json log => ok
+PASS ssh
+A pw --json ls => ok
+Chromium popup => filled both fields
+Chromium submit => save => reload => refilled both fields
+A pw --json ls => ok
+A pw --json log => ok
+PASS browser
+pw-server init / serve 127.0.0.1:33447
+A pw --json server connect http://127.0.0.1:33447 => ok
+B pw agent
+B pw --json status => ok
+B pw join --server http://127.0.0.1:33447 --password-stdin
+A pw --json device ls => ok
+A pw --json device approve <fixture> => ok
+A pw --json ls => ok
+A pw --json trash => ok
+B pw --json ls => ok
+B pw --json trash => ok
+A pw --json history ItDB2 => ok
+B pw --json history ItDB2 => ok
+B pw --json get pw://个人/ItLogin/密码 --reveal => ok
+B pw --json attach save ItLogin file.bin --out received => ok
+identical metadata, history, password and attachment
+B pw --json status => ok
+A pw --json edit ItDB2 --title Earlier => ok
+B pw --json edit ItDB2 --title Later => ok
+A pw --json sync => ok
+B pw --json sync => ok
+A pw --json sync => ok
+B pw --json sync => ok
+A pw --json history Later => ok
+B pw --json history Later => ok
+A pw --json rm Later => ok
+A pw --json sync => ok
+B pw --json sync => ok
+B pw --json trash => ok
+B pw --json restore Later => ok
+B pw --json sync => ok
+A pw --json sync => ok
+A pw --json ls => ok
+A pw --json device revoke ac6481e3-cd07-463e-857e-6ee37a0f0f72 => ok
+B pw --json sync => token_revoked
+PASS sync
+pw get <ref> --copy
+clipboard +1s/+28s matched, +30.0s empty
+PASS clipboard
+A pw --json add ItHigh --sensitivity high --generate 密码 --ai-readable => ok
+pw get ItHigh --reveal => zenity, denied:timeout 60.0s
+PASS high

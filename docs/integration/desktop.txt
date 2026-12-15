@@ -1,0 +1,18 @@
+D pw agent
+D pw --json status => ok
+wizard captured
+click [data-testid="export-kit-btn"]
+click [data-testid="kit-saved-checkbox"]
+D pw --json status => ok
+click [data-testid="finish-setup-btn"]
+D pw --json add DesktopSample --url https://demo.invalid --generate 密码 => ok
+D pw --json show DesktopSample => ok
+click [title="快捷键 Ctrl+L"]
+D pw --json status => ok
+unlock captured
+click [data-testid="unlock-submit-btn"]
+D pw --json status => ok
+list captured
+click [data-testid="open-detail-btn"]
+detail captured
+PASS desktop

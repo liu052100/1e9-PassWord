@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>解锁密码库 · 定稿融合版 (final) · 1e9-PassWord</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <link rel="stylesheet" href="layout.css" />
+  <script src="../shared/app.js"></script>
+</head>
+<body>
+  <div class="final-stage">
+    <header class="pw-island final-topbar">
+      <div style="display:flex;align-items:center;gap:10px;font-size:13px;font-weight:700">
+        <span class="pw-badge pw-badge--primary">★ 定稿规范 · final (A+B+C 融合)</span>
+        <span>1e9-PassWord</span>
+      </div>
+      <nav class="final-nav" aria-label="定稿样稿页面切换">
+        <a href="../index.html" data-keep-theme>← 对比总览</a>
+        <a href="setup.html" data-keep-theme>1. 首次向导</a>
+        <a href="unlock.html" class="is-current" data-keep-theme>2. 解锁页</a>
+        <a href="list.html" data-keep-theme>3. 列表与搜索</a>
+        <a href="detail.html" data-keep-theme>4. 详情与编辑</a>
+        <a href="popup.html" data-keep-theme>5. 插件弹窗</a>
+      </nav>
+      <div style="display:flex;align-items:center;gap:8px">
+        <div class="pw-segmented" role="group" aria-label="切换本地模式或同步模式演示">
+          <button type="button" class="pw-segmented-btn is-active" style="padding:3px 10px;font-size:11.5px" data-vault-mode="local" aria-pressed="true">本地模式</button>
+          <button type="button" class="pw-segmented-btn" style="padding:3px 10px;font-size:11.5px" data-vault-mode="sync" aria-pressed="false">同步模式</button>
+        </div>
+        <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" data-action="toggle-theme">
+          <span class="js-icon-sun">☀</span>
+          <span class="js-icon-moon" style="display:none">☾</span>
+          <span class="js-theme-label">浅色</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="pw-window-shell final-window-shell" aria-label="1e9-PassWord 桌面端解锁窗口">
+      <div class="final-titlebar">
+        <div style="display:flex;align-items:center;gap:8px;font-weight:700;color:var(--pw-ink-1)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><rect x="4" y="11" width="16" height="10" rx="3"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+          <span>1e9-PassWord</span>
+          <span id="unlock-mode-badge" class="pw-badge pw-badge--ai">本地模式 · 数据仅存本机</span>
+        </div>
+        <div style="display:flex;gap:10px" aria-hidden="true"><span>—</span><span>□</span><span>✕</span></div>
+      </div>
+
+      <div class="final-unlock-stage">
+        <section class="pw-island final-unlock-card" aria-labelledby="unlock-heading">
+          <div class="final-unlock-crest" aria-hidden="true">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="11" width="18" height="11" rx="3"/>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+              <circle cx="12" cy="16" r="1.5"/>
+            </svg>
+          </div>
+
+          <h1 id="unlock-heading" style="margin:0 0 6px;font-family:var(--pw-font-display);font-size:var(--pw-text-2xl)">密码库已锁定</h1>
+          <p class="js-vault-mode-sub" style="margin:0 0 18px;font-size:var(--pw-text-base);color:var(--pw-ink-2)">
+            仅本地模式（无需服务器） · 自动备份保留 30 份
+          </p>
+
+          <div class="pw-card" style="display:inline-flex;align-items:center;gap:8px;padding:6px 14px;border-radius:var(--pw-radius-pill);margin-bottom:20px;font-size:12px;color:var(--pw-ink-2)">
+            <span class="pw-dot"></span>
+            <span>本机额外密钥已就绪 <code class="pw-mono" style="font-weight:700;color:var(--pw-ink-1)">1E9P-7F2A-••••-E147</code></span>
+          </div>
+
+          <form id="unlock-form" style="display:flex;flex-direction:column;gap:12px;text-align:left">
+            <label for="master-password" style="font-size:12.5px;font-weight:600;color:var(--pw-ink-2);padding-left:8px">输入主密码解锁 pw agent</label>
+            <div class="pw-input-group">
+              <input
+                id="master-password"
+                type="password"
+                class="pw-input"
+                placeholder="输入主密码（可留空直接点击体验解锁）…"
+                autocomplete="off"
+              />
+              <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" data-action="toggle-input" data-target="master-password">显示</button>
+            </div>
+            <button type="submit" class="pw-btn pw-btn--primary" style="width:100%;padding:11px 18px">
+              使用主密码解锁
+            </button>
+          </form>
+
+          <div style="display:flex;align-items:center;gap:12px;margin:15px 0 11px;color:var(--pw-ink-3);font-size:12px">
+            <span style="flex:1;height:1px;background:var(--pw-line-subtle)"></span>
+            <span>或本机生物识别快速验证</span>
+            <span style="flex:1;height:1px;background:var(--pw-line-subtle)"></span>
+          </div>
+
+          <button type="button" class="pw-btn pw-btn--glass" style="width:100%;padding:11px 18px;border-color:var(--pw-primary-border);color:var(--pw-primary-text)" data-action="hello-unlock">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 11c0 3.517-1.009 6.799-2.753 9.571m-3.44-2.04l.054-.09A13.916 13.916 0 0 0 8 11a4 4 0 1 1 8 0c0 1.017-.07 2.019-.203 3m-2.118 6.844A21.88 21.88 0 0 0 15.171 17m3.839 1.132c.645-2.266.99-4.659.99-7.132A8 8 0 0 0 8 4.07M3 15.364c.64-1.319 1-2.8 1-4.364 0-1.457.39-2.823 1.07-4"/></svg>
+            <span class="js-hello-text">使用 Windows Hello 解锁</span>
+          </button>
+        </section>
+
+        <section class="pw-island final-policy-grid" aria-label="锁定状态说明">
+          <div>
+            <strong style="display:block;margin-bottom:2px;color:var(--pw-ink-1)">内存安全擦除</strong>
+            <span style="font-size:12px;color:var(--pw-ink-2)">主密钥已从 <code>pw agent</code> 擦除；CLI、MCP 与 SSH 代理暂停响应。</span>
+          </div>
+          <div>
+            <strong style="display:block;margin-bottom:2px;color:var(--pw-ink-1)">一次解锁长效保持</strong>
+            <span style="font-size:12px;color:var(--pw-ink-2)">解锁后持续有效至<strong>关机或手动锁定</strong>；睡眠与锁屏不重复弹框。</span>
+          </div>
+          <div>
+            <strong style="display:block;margin-bottom:2px;color:var(--pw-ink-1)">高敏感琥珀边确认</strong>
+            <span style="font-size:12px;color:var(--pw-ink-2)">带琥珀边框的高敏感条目每次读取仍需 Windows Hello / polkit 确认。</span>
+          </div>
+        </section>
+      </div>
+
+      <!-- 吸收自方向 B 的底部常驻工程状态条 -->
+      <footer class="pw-statusbar" aria-label="系统常驻状态条">
+        <div class="pw-statusbar-group">
+          <span style="display:inline-flex;align-items:center;gap:7px;font-weight:700;color:var(--pw-ink-1)">
+            <span class="pw-dot pw-dot--amber"></span>pw agent 已锁定 (\\.\pipe\1e9pw-agent)
+          </span>
+          <span class="pw-statusbar-sep"></span>
+          <strong class="js-vault-mode-status pw-tabular" style="color:var(--pw-primary-text)">本地 · 上次备份 今天 09:12</strong>
+        </div>
+        <div class="pw-statusbar-group">
+          <span>SSH 代理：等待解锁后挂载</span>
+          <span class="pw-statusbar-sep"></span>
+          <span>MCP 保护：已锁定拦截</span>
+        </div>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

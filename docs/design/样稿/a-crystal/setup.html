@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>首次启动向导 · 方向 A 清透光学水晶 · 1e9-PassWord</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="../shared/app.js"></script>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <filter id="crystal-refract" x="-10%" y="-10%" width="120%" height="120%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.018" numOctaves="2" result="noise" />
+        <feDisplacementMap in="SourceGraphic" in2="noise" scale="2.2" xChannelSelector="R" yChannelSelector="G" />
+      </filter>
+    </defs>
+  </svg>
+
+  <div class="wallpaper-stage">
+    <header class="demo-topbar">
+      <div class="demo-brand">
+        <span class="demo-dir-tag">方向 A · 清透光学水晶</span>
+        <span>1e9-PassWord 样稿</span>
+      </div>
+      <nav class="demo-nav" aria-label="样稿页面切换">
+        <a href="../index.html" data-keep-theme>← 对比总览</a>
+        <a href="setup.html" class="is-current" data-keep-theme>1. 首次向导</a>
+        <a href="unlock.html" data-keep-theme>2. 解锁页</a>
+        <a href="list.html" data-keep-theme>3. 列表与搜索</a>
+        <a href="detail.html" data-keep-theme>4. 详情与编辑</a>
+        <a href="popup.html" data-keep-theme>5. 插件弹窗</a>
+      </nav>
+      <div class="demo-actions">
+        <button type="button" class="theme-switch-btn" data-action="toggle-theme">
+          <span class="js-icon-sun">☀</span>
+          <span class="js-icon-moon" style="display:none">☾</span>
+          <span class="js-theme-label">浅色</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="tauri-window" aria-label="1e9-PassWord 首次启动向导窗口">
+      <div class="window-titlebar">
+        <div class="win-title-left">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="4" y="11" width="16" height="10" rx="3"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+          <span>1e9-PassWord · 初始化密码库</span>
+          <span class="win-mica-hint">Windows 11 Mica 光学玻璃基底</span>
+        </div>
+        <div class="win-controls" aria-hidden="true">
+          <span class="win-dot">—</span>
+          <span class="win-dot">□</span>
+          <span class="win-dot">✕</span>
+        </div>
+      </div>
+
+      <div class="setup-workspace">
+        <!-- 左岛：步骤 1 选模式 + 步骤 2 设主密码 -->
+        <section class="crystal-island setup-steps-island">
+          <div>
+            <span class="badge badge-accent">端到端零明文 · 本机加解密</span>
+            <h1 style="margin:8px 0 4px;font-size:22px;font-family:var(--font-display)">欢迎使用 1e9-PassWord</h1>
+            <p style="margin:0;font-size:13.5px;color:var(--ink-2)">不到一分钟完成建库。本地模式与同步模式使用完全相同的加密格式，日后可随时无损切换。</p>
+          </div>
+
+          <!-- 步骤 1 -->
+          <div>
+            <div class="setup-step-head">
+              <span class="step-num">1</span>
+              <strong style="font-size:15px">选择使用模式</strong>
+            </div>
+            <div class="mode-choice-grid" role="radiogroup" aria-label="选择存储与同步模式">
+              <div class="mode-choice-card is-selected" role="radio" aria-checked="true" tabindex="0" data-setup-mode="local">
+                <div class="mode-choice-title">
+                  <span>仅本地使用</span>
+                  <span class="badge badge-ok">推荐 · 无需服务器</span>
+                </div>
+                <div class="mode-choice-desc">
+                  密文只存本机 SQLite，无需额外部署。默认开启本地自动加密备份（保留最近 30 份），换电脑可用备份迁移。
+                </div>
+              </div>
+
+              <div class="mode-choice-card" role="radio" aria-checked="false" tabindex="0" data-setup-mode="server">
+                <div class="mode-choice-title">
+                  <span>连接我的服务器</span>
+                  <span class="badge badge-neutral">多设备同步</span>
+                </div>
+                <div class="mode-choice-desc">
+                  连接自建 <code>pw-server</code> 同步密文（服务器看不到标题、网址或任何明文）。点击此项填写服务器地址。
+                </div>
+              </div>
+            </div>
+
+            <div id="setup-server-fields" class="server-expand-box">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <strong style="font-size:12.5px">自建同步服务端配置</strong>
+                <span class="badge badge-accent">首台设备 pw init / 新设备 pw join</span>
+              </div>
+              <div class="crystal-input-wrap">
+                <input type="url" class="crystal-input" value="https://vault.demo.example" aria-label="服务器地址" />
+              </div>
+              <div class="crystal-input-wrap">
+                <input type="text" class="crystal-input" placeholder="输入一次性初始化码，或已有设备批准的 6 位配对码" aria-label="初始化码" />
+              </div>
+            </div>
+          </div>
+
+          <!-- 步骤 2 -->
+          <div>
+            <div class="setup-step-head">
+              <span class="step-num">2</span>
+              <strong style="font-size:15px">设置主密码</strong>
+              <span class="badge badge-warn">忘记主密码无法找回</span>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+              <div>
+                <label class="unlock-label" for="setup-mp-1">主密码</label>
+                <div class="crystal-input-wrap" style="margin-top:4px">
+                  <input id="setup-mp-1" type="password" class="crystal-input" value="Demo-Crystal-Vault-2026!" />
+                  <button type="button" class="btn btn-glass btn-sm" data-action="toggle-input" data-target="setup-mp-1">显示</button>
+                </div>
+              </div>
+              <div>
+                <label class="unlock-label" for="setup-mp-2">确认主密码</label>
+                <div class="crystal-input-wrap" style="margin-top:4px">
+                  <input id="setup-mp-2" type="password" class="crystal-input" value="Demo-Crystal-Vault-2026!" />
+                </div>
+              </div>
+            </div>
+            <div class="strength-meter" aria-label="密码强度极高">
+              <span class="strength-seg"></span>
+              <span class="strength-seg"></span>
+              <span class="strength-seg"></span>
+              <span class="strength-seg"></span>
+            </div>
+            <p style="margin:6px 0 0;font-size:12px;color:var(--ink-2)">
+              密钥派生采用 Argon2id 结合本机 128 位额外密钥。解锁一次后保持有效至本机关机或手动锁定。
+            </p>
+          </div>
+
+          <!-- 本地自动备份默认摘要 -->
+          <div class="preview-kv" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+            <div>
+              <div class="preview-kv-label">本地自动加密备份（默认开启）</div>
+              <div class="preview-kv-val is-mono">%USERPROFILE%\Documents\1e9-PassWord 备份（保留最近 30 份）</div>
+            </div>
+            <span class="badge badge-ok">已启用</span>
+          </div>
+        </section>
+
+        <!-- 右岛：步骤 3 应急卡生成与确认 -->
+        <aside class="crystal-island kit-preview-island">
+          <div>
+            <div class="setup-step-head">
+              <span class="step-num">3</span>
+              <strong style="font-size:15px">生成并保存应急卡 (Emergency Kit)</strong>
+            </div>
+            <p style="margin:0 0 14px;font-size:13px;color:var(--ink-2)">
+              下方 128 位额外密钥仅保存在你的设备与这张应急卡上。重装系统或迁移备份时，必须同时拥有<strong>主密码 + 额外密钥</strong>才能解开数据。
+            </p>
+
+            <div class="emergency-kit-sheet" aria-label="应急卡预览">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <strong style="font-size:14px">1e9-PassWord 离线应急卡（演示假数据）</strong>
+                <span class="badge badge-warn">严禁截图外传</span>
+              </div>
+              <div>
+                <div class="field-label">128 位额外密钥 (Secret Key · 虚构示例)</div>
+                <div class="kit-secret-box">1E9P - 7F2A - 94C1 - D803 - 55B9 - E147</div>
+              </div>
+              <div style="display:grid;grid-template-columns:1fr;gap:6px;font-size:12.5px">
+                <div style="display:flex;justify-content:space-between;border-bottom:1px solid var(--glass-line);padding-bottom:5px">
+                  <span style="color:var(--ink-3)">当前运行模式</span>
+                  <strong id="kit-mode-val">仅本地使用（无需服务器 · 默认开启本地自动备份）</strong>
+                </div>
+                <div style="display:flex;justify-content:space-between;border-bottom:1px solid var(--glass-line);padding-bottom:5px">
+                  <span style="color:var(--ink-3)">建库日期与设备</span>
+                  <strong>2026-12-14 · Windows 11 工作站</strong>
+                </div>
+                <div style="display:flex;justify-content:space-between">
+                  <span style="color:var(--ink-3)">主密码手写留白栏</span>
+                  <span style="color:var(--ink-2);font-style:italic">［打印后手写填写，勿存明文电子档］</span>
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;margin-top:4px">
+                <button type="button" class="btn btn-glass btn-sm" style="flex:1" data-action="save-emergency-kit">导出应急卡 PDF 并打印</button>
+                <button type="button" class="btn btn-glass btn-sm" data-copy="128 位额外密钥（演示）" data-secret="true">复制额外密钥</button>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:12px">
+            <label style="display:flex;align-items:flex-start;gap:9px;font-size:13px;color:var(--ink-1);cursor:pointer">
+              <input id="kit-saved-check" type="checkbox" checked style="margin-top:3px;accent-color:var(--accent)" />
+              <span>我已导出或打印保存应急卡，知晓遗忘主密码或丢失额外密钥将无法恢复数据。</span>
+            </label>
+            <button type="button" class="btn btn-primary" style="width:100%;padding:12px 18px;font-size:14.5px" data-action="finish-setup">
+              完成初始化并进入密码库 →
+            </button>
+          </div>
+        </aside>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

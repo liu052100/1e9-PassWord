@@ -1,0 +1,13 @@
+{
+  "name": "@1e9pw/ui-shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tokens.css": "./src/tokens.css",
+    "./layout.css": "./src/layout.css",
+    "./palette": "./src/palette.ts",
+    "./components/*": "./src/components/*"
+  }
+}

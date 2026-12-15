@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>条目详情与编辑 · 方向 A 清透光学水晶 · 1e9-PassWord</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="../shared/app.js"></script>
+</head>
+<body>
+  <div class="wallpaper-stage">
+    <header class="demo-topbar">
+      <div class="demo-brand">
+        <span class="demo-dir-tag">方向 A · 清透光学水晶</span>
+        <span>1e9-PassWord 样稿</span>
+      </div>
+      <nav class="demo-nav" aria-label="样稿页面切换">
+        <a href="../index.html" data-keep-theme>← 对比总览</a>
+        <a href="setup.html" data-keep-theme>1. 首次向导</a>
+        <a href="unlock.html" data-keep-theme>2. 解锁页</a>
+        <a href="list.html" data-keep-theme>3. 列表与搜索</a>
+        <a href="detail.html" class="is-current" data-keep-theme>4. 详情与编辑</a>
+        <a href="popup.html" data-keep-theme>5. 插件弹窗</a>
+      </nav>
+      <div class="demo-actions">
+        <button type="button" class="theme-switch-btn" data-action="toggle-theme">
+          <span class="js-icon-sun">☀</span>
+          <span class="js-icon-moon" style="display:none">☾</span>
+          <span class="js-theme-label">浅色</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="tauri-window js-detail-root" aria-label="1e9-PassWord 条目详情与编辑窗口">
+      <div class="window-titlebar">
+        <div class="win-title-left">
+          <a href="list.html" style="color:var(--accent-text);text-decoration:none;font-weight:700" data-keep-theme>← 返回列表</a>
+          <span>·</span>
+          <span>条目详情与安全策略</span>
+          <span class="win-mica-hint">全部历史版本永久保留</span>
+        </div>
+        <div class="win-controls">
+          <div class="preset-switcher" role="group" aria-label="切换演示条目">
+            <button type="button" class="is-active" data-detail-preset="corp-vpn">示例 1：高敏感 VPN</button>
+            <button type="button" data-detail-preset="ycc-pg">示例 2：AI 可读测试库</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="detail-workspace">
+        <!-- 左岛：字段详情与编辑区 -->
+        <section class="crystal-island detail-main-island">
+          <div class="detail-header">
+            <div class="detail-title-row">
+              <div class="detail-hero-icon">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              </div>
+              <div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <span id="detail-group-pill" class="badge badge-accent">公司 · 登录模板</span>
+                  <span id="detail-sens-badge" class="badge badge-warn">高敏感 · 每次确认</span>
+                  <span class="badge badge-neutral">版本 v4</span>
+                </div>
+                <h1 id="detail-title" class="js-editable-field">公司 VPN 核心网关</h1>
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-glass btn-sm" data-action="toggle-history">历史版本 (4)</button>
+              <button type="button" class="btn btn-primary btn-sm" data-action="toggle-edit">编辑条目</button>
+            </div>
+          </div>
+
+          <!-- 历史版本展开面板 -->
+          <div id="history-drawer" class="history-drawer" aria-hidden="true">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <strong style="font-size:14px">历史版本记录（每次修改全部保留，可随时无损回滚）</strong>
+              <button type="button" class="btn btn-glass btn-sm" data-action="toggle-history">收起</button>
+            </div>
+            <div class="history-list">
+              <div class="history-row">
+                <div><strong>v4（当前版本）</strong> · 今天 09:40 · Windows 11 桌面端 · 轮换网关密码</div>
+                <span class="badge badge-ok">当前生效</span>
+              </div>
+              <div class="history-row">
+                <div><strong>v3</strong> · 2026-11-19 18:22 · 1e9 笔记本 (Linux Mint) · 更新备用 SSO 网址</div>
+                <button type="button" class="btn btn-glass btn-sm" data-action="rollback-version" data-ver="v3">回滚到 v3</button>
+              </div>
+              <div class="history-row">
+                <div><strong>v2</strong> · 2026-09-03 11:05 · Windows 11 桌面端 · 绑定 TOTP 密钥</div>
+                <button type="button" class="btn btn-glass btn-sm" data-action="rollback-version" data-ver="v2">回滚到 v2</button>
+              </div>
+              <div class="history-row">
+                <div><strong>v1</strong> · 2026-07-12 15:30 · pw import (.1pux 导入初始版本)</div>
+                <button type="button" class="btn btn-glass btn-sm" data-action="rollback-version" data-ver="v1">回滚到 v1</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 核心字段区 -->
+          <div class="field-grid">
+            <div class="field-card">
+              <div class="field-info">
+                <div id="detail-user-label" class="field-label">登录账号</div>
+                <div id="detail-user-val" class="field-val js-editable-field">lin.zhou@corp-demo.internal</div>
+              </div>
+              <div class="field-actions">
+                <button type="button" class="btn btn-glass btn-sm" data-copy="登录账号">复制</button>
+              </div>
+            </div>
+
+            <div class="field-card">
+              <div class="field-info">
+                <div class="field-label">密码（默认隐藏 · 复制 30 秒后自动清空剪贴板）</div>
+                <div
+                  id="detail-secret-val"
+                  class="field-val is-mono js-editable-field"
+                  data-plain="Demo$Vpn_9842!Glass#FakeOnly"
+                  data-masked="true"
+                  data-high-sensitive="true"
+                >••••••••••••••••••••••••••••</div>
+              </div>
+              <div class="field-actions">
+                <button type="button" class="btn btn-glass btn-sm" data-action="toggle-secret" data-target="detail-secret-val">显示</button>
+                <button type="button" class="btn btn-primary btn-sm" data-copy="密码" data-secret="true" data-high-sensitive="true">复制密码</button>
+              </div>
+            </div>
+
+            <div class="field-card">
+              <div class="field-info">
+                <div class="field-label">一次性验证码 (TOTP · 每 30 秒自动轮换)</div>
+                <div class="totp-display">
+                  <span class="totp-digits js-totp-code" data-code-a="482 915" data-code-b="819 304">482 915</span>
+                  <div class="totp-ring-box" title="当前验证码剩余有效秒数">
+                    <svg class="totp-ring-svg" width="38" height="38" viewBox="0 0 38 38">
+                      <circle class="totp-ring-track" cx="19" cy="19" r="15"/>
+                      <circle class="totp-ring-prog js-totp-ring" cx="19" cy="19" r="15"/>
+                    </svg>
+                    <span class="totp-sec-text js-totp-sec">22s</span>
+                  </div>
+                </div>
+              </div>
+              <div class="field-actions">
+                <button type="button" class="btn btn-glass btn-sm" data-copy="一次性验证码 482915" data-secret="true">复制验证码</button>
+              </div>
+            </div>
+
+            <div class="field-card">
+              <div class="field-info">
+                <div class="field-label">匹配网址（优先完全相同主机名，跨域 iframe 不自动填充）</div>
+                <div id="detail-url-val" class="field-val js-editable-field">https://vpn.corp-demo.internal</div>
+              </div>
+              <div class="field-actions">
+                <button type="button" class="btn btn-glass btn-sm" data-copy="网址">复制网址</button>
+              </div>
+            </div>
+
+            <div class="field-card">
+              <div class="field-info">
+                <div class="field-label">命令行与 .pw.toml 环境变量引用</div>
+                <div id="detail-ref-val" class="field-val is-mono">pw://公司/公司 VPN 核心网关/密码</div>
+              </div>
+              <div class="field-actions">
+                <button type="button" class="btn btn-glass btn-sm" data-copy="pw:// 引用">复制引用</button>
+              </div>
+            </div>
+
+            <div class="field-card">
+              <div class="field-info">
+                <div class="field-label">加密附件与备注</div>
+                <div class="field-val js-editable-field" style="font-size:13.5px;color:var(--ink-2)">
+                  附件：<code>corp-vpn-ca-demo.crt</code>（4.2 KB · 独立密钥加密） · 备注：内网跳板维护窗口每周三凌晨 02:00。
+                </div>
+              </div>
+              <div class="field-actions">
+                <button type="button" class="btn btn-glass btn-sm" onclick="PWShowToast('编辑模式下可自由新增自定义字段（text / password / totp / ssh_private_key）')">+ 加字段</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 右列：敏感度与 AI 权限控制 + 本机访问日志 -->
+        <aside class="detail-side-col">
+          <section class="crystal-island security-island" aria-label="敏感度与 AI 权限设置">
+            <div>
+              <h2>读取权限与 AI 隔离</h2>
+              <p style="margin:4px 0 0;font-size:12.5px;color:var(--ink-2)">以下两项策略仅允许人工在桌面端或交互终端修改，MCP 渠道无权变更。</p>
+            </div>
+
+            <div>
+              <div class="field-label" style="margin-bottom:6px">敏感度级别（所属「公司」分组默认高敏感）</div>
+              <div class="segmented-control" role="group" aria-label="敏感度级别">
+                <button type="button" class="seg-btn" data-sensitivity="normal" aria-pressed="false">普通（免弹框）</button>
+                <button type="button" class="seg-btn is-active" data-sensitivity="high" aria-pressed="true">高敏感（每次确认）</button>
+              </div>
+              <p id="detail-sens-desc" style="margin:8px 0 0;font-size:12px;color:var(--ink-2)">
+                每次显示、复制、pw run 注入、浏览器填充或 SSH 签名均需 Windows Hello / polkit 人工确认。
+              </p>
+            </div>
+
+            <div class="switch-row">
+              <div>
+                <strong style="font-size:13.5px;display:block">允许 AI 读取明文 (MCP)</strong>
+                <span id="ai-readable-status" style="font-size:12px;color:var(--ink-2)">
+                  已关闭：MCP 仅能检索标题、字段名与 pw:// 引用，拒绝返回任何明文值
+                </span>
+              </div>
+              <label class="toggle-switch" aria-label="AI 可读开关">
+                <input id="ai-readable-toggle" type="checkbox" />
+                <span class="toggle-slider"></span>
+              </label>
+            </div>
+          </section>
+
+          <section class="crystal-island security-island" aria-label="本机访问日志摘要">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <h2>最近本机访问 (pw log)</h2>
+              <span class="badge badge-neutral">仅存本机</span>
+            </div>
+            <div class="audit-log-list">
+              <div class="audit-item">
+                <strong>今天 09:41 · 已确认</strong><br/>
+                渠道：<code>browser (msedge.exe)</code> · 填充密码
+              </div>
+              <div class="audit-item">
+                <strong>今天 09:15 · 拒绝 (非交互终端)</strong><br/>
+                渠道：<code>cli (pw get --reveal)</code> · 未开 AI 可读
+              </div>
+              <div class="audit-item">
+                <strong>昨天 19:08 · 放行</strong><br/>
+                渠道：<code>mcp (pw mcp)</code> · 调用 <code>get_ref</code> 取引用
+              </div>
+            </div>
+          </section>
+        </aside>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

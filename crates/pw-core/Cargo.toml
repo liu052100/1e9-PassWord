@@ -1,0 +1,32 @@
+[package]
+name = "pw-core"
+description = "1e9-PassWord 核心库：加密、钥匙层级、数据模型、模板、引用、TOTP、密码生成（纯逻辑，不碰网络和平台 API）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+argon2.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+ctutils.workspace = true
+chacha20poly1305.workspace = true
+zeroize.workspace = true
+rand_core.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+data-encoding.workspace = true
+unicode-normalization.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+hex.workspace = true

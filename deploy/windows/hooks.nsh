@@ -1,0 +1,26 @@
+!define PW_INTEGRATION "${__FILEDIR__}\integration.ps1"
+
+!macro PwIntegration Mode
+  InitPluginsDir
+  File /oname=$PLUGINSDIR\pw-integration.ps1 "${PW_INTEGRATION}"
+  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\pw-integration.ps1" -Mode ${Mode} -Directory "$INSTDIR"'
+  Pop $0
+  Pop $1
+  ${If} $0 != 0
+    MessageBox MB_ICONSTOP|MB_OK "1e9-PassWord ${Mode} failed ($0) $1" /SD IDOK
+    Abort
+  ${EndIf}
+  SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
+!macroend
+
+!macro NSIS_HOOK_PREINSTALL
+  !insertmacro PwIntegration Prepare
+!macroend
+
+!macro NSIS_HOOK_POSTINSTALL
+  !insertmacro PwIntegration Install
+!macroend
+
+!macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro PwIntegration Remove
+!macroend

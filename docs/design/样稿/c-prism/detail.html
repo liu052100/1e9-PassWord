@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>条目详情与编辑 · 方向 C 极光棱镜焦散 · 1e9-PassWord</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="../shared/app.js"></script>
+</head>
+<body>
+  <div class="prism-stage">
+    <header class="demo-topbar">
+      <div class="demo-brand">
+        <span class="demo-dir-tag">方向 C · 极光棱镜焦散</span>
+        <span>1e9-PassWord 样稿</span>
+      </div>
+      <nav class="demo-nav" aria-label="样稿页面切换">
+        <a href="../index.html" data-keep-theme>← 对比总览</a>
+        <a href="setup.html" data-keep-theme>1. 首次向导</a>
+        <a href="unlock.html" data-keep-theme>2. 解锁页</a>
+        <a href="list.html" data-keep-theme>3. 列表与搜索</a>
+        <a href="detail.html" class="is-current" data-keep-theme>4. 详情与编辑</a>
+        <a href="popup.html" data-keep-theme>5. 插件弹窗</a>
+      </nav>
+      <div class="demo-actions">
+        <button type="button" class="theme-switch-btn" data-action="toggle-theme">
+          <span class="js-icon-sun">☀</span>
+          <span class="js-icon-moon" style="display:none">☾</span>
+          <span class="js-theme-label">浅色</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="prism-surface prism-window js-detail-root" aria-label="1e9-PassWord Bento 详情与编辑">
+      <div class="dynamic-capsule-bar">
+        <a href="list.html" style="color:var(--accent-text);text-decoration:none;font-weight:700;font-size:13.5px" data-keep-theme>← 返回棱镜列表</a>
+        <div class="mode-demo-pill" role="group" aria-label="切换演示条目">
+          <button type="button" class="is-active" data-detail-preset="corp-vpn">示例 1：高敏感琥珀环 VPN</button>
+          <button type="button" data-detail-preset="ycc-pg">示例 2：AI 可读测试库</button>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button type="button" class="btn btn-prism btn-sm" data-action="toggle-history">历史版本 (4)</button>
+          <button type="button" class="btn btn-primary btn-sm" data-action="toggle-edit">编辑条目</button>
+        </div>
+      </div>
+
+      <div class="prism-detail-layout">
+        <!-- 左侧：英雄标题卡 + Bento 模块化双列字段 -->
+        <section style="display:flex;flex-direction:column;gap:12px">
+          <div class="prism-card is-high-prism" style="padding:18px 20px;display:flex;justify-content:space-between;align-items:center;gap:14px">
+            <div>
+              <div style="display:flex;gap:7px;align-items:center;margin-bottom:6px;flex-wrap:wrap">
+                <span id="detail-group-pill" class="badge badge-accent">公司 · 登录模板</span>
+                <span id="detail-sens-badge" class="badge badge-warn">高敏感 · 每次确认</span>
+                <span class="badge badge-neutral">版本 v4 · 永久保留历史</span>
+              </div>
+              <h1 id="detail-title" class="js-editable-field" style="margin:0;font-size:22px;font-family:var(--font-display)">公司 VPN 核心网关</h1>
+            </div>
+            <span style="font-size:12px;color:var(--ink-2)">今天 09:40 修订</span>
+          </div>
+
+          <!-- 历史版本展开层 -->
+          <div id="history-drawer" class="prism-card history-drawer" aria-hidden="true">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+              <strong style="font-size:13.5px">全量历史版本轨迹（支持一键无损回滚）</strong>
+              <button type="button" class="btn btn-prism btn-sm" data-action="toggle-history">收起</button>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:7px;font-size:12.5px">
+              <div style="display:flex;justify-content:space-between;padding:8px 11px;border-radius:10px;background:var(--opal-strong)">
+                <span><strong>v4（当前）</strong> · 今天 09:40 · Windows 11 · 更新网关密码</span>
+                <span class="badge badge-ok">生效中</span>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 11px;border-radius:10px;background:var(--opal-strong)">
+                <span><strong>v3</strong> · 2026-11-19 · 1e9 笔记本 (Linux) · 新增备用域名</span>
+                <button type="button" class="btn btn-prism btn-sm" data-action="rollback-version" data-ver="v3">回滚 v3</button>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 11px;border-radius:10px;background:var(--opal-strong)">
+                <span><strong>v2</strong> · 2026-09-03 · Windows 11 · 配置 2FA 密钥</span>
+                <button type="button" class="btn btn-prism btn-sm" data-action="rollback-version" data-ver="v2">回滚 v2</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Bento 双列模块化字段 -->
+          <div class="bento-fields-grid">
+            <div class="prism-card bento-cell">
+              <div>
+                <div id="detail-user-label" style="font-size:12px;font-weight:700;color:var(--ink-3)">登录账号</div>
+                <div id="detail-user-val" class="js-editable-field" style="font-size:14.5px;font-weight:600;margin-top:4px;word-break:break-all">lin.zhou@corp-demo.internal</div>
+              </div>
+              <div><button type="button" class="btn btn-prism btn-sm" data-copy="登录账号">复制账号</button></div>
+            </div>
+
+            <div class="prism-card bento-cell">
+              <div>
+                <div style="font-size:12px;font-weight:700;color:var(--ink-3)">一次性验证码 (30s 轮换)</div>
+                <div style="display:flex;align-items:baseline;gap:10px;margin-top:4px">
+                  <strong class="js-totp-code" data-code-a="482 915" data-code-b="819 304" style="font-family:var(--font-mono);font-size:23px;letter-spacing:0.06em">482 915</strong>
+                  <span class="badge badge-accent"><span class="js-totp-sec">22s</span></span>
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px">
+                <div style="flex:1;height:5px;border-radius:99px;background:var(--prism-line-strong);overflow:hidden">
+                  <div class="js-totp-bar" style="height:100%;width:72%;background:var(--accent)"></div>
+                </div>
+                <button type="button" class="btn btn-prism btn-sm" data-copy="验证码 482915" data-secret="true">复制</button>
+              </div>
+            </div>
+
+            <div class="prism-card is-high-prism bento-cell bento-span-2">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap">
+                <div style="min-width:0;flex:1">
+                  <div style="font-size:12px;font-weight:700;color:var(--ink-3)">密码（默认隐藏 · 复制后 30 秒自动清空剪贴板）</div>
+                  <div
+                    id="detail-secret-val"
+                    class="js-editable-field"
+                    style="font-family:var(--font-mono);font-size:15px;margin-top:4px;word-break:break-all"
+                    data-plain="Demo$Vpn_9842!Glass#FakeOnly"
+                    data-masked="true"
+                    data-high-sensitive="true"
+                  >••••••••••••••••••••••••••••</div>
+                </div>
+                <div style="display:flex;gap:8px">
+                  <button type="button" class="btn btn-prism btn-sm" data-action="toggle-secret" data-target="detail-secret-val">显示</button>
+                  <button type="button" class="btn btn-primary btn-sm" data-copy="密码" data-secret="true" data-high-sensitive="true">复制密码</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="prism-card bento-cell">
+              <div>
+                <div style="font-size:12px;font-weight:700;color:var(--ink-3)">关联网址（跨域 iframe 不填充）</div>
+                <div id="detail-url-val" class="js-editable-field" style="font-size:13.5px;margin-top:4px;word-break:break-all">https://vpn.corp-demo.internal</div>
+              </div>
+              <div><button type="button" class="btn btn-prism btn-sm" data-copy="网址">复制网址</button></div>
+            </div>
+
+            <div class="prism-card bento-cell">
+              <div>
+                <div style="font-size:12px;font-weight:700;color:var(--ink-3)">CLI 与 .pw.toml 引用</div>
+                <div id="detail-ref-val" style="font-family:var(--font-mono);font-size:12.5px;margin-top:4px;word-break:break-all">pw://公司/公司 VPN 核心网关/密码</div>
+              </div>
+              <div><button type="button" class="btn btn-prism btn-sm" data-copy="pw:// 引用">复制引用</button></div>
+            </div>
+
+            <div class="prism-card bento-cell bento-span-2">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+                <div>
+                  <div style="font-size:12px;font-weight:700;color:var(--ink-3)">加密附件与安全备注</div>
+                  <div class="js-editable-field" style="font-size:13px;color:var(--ink-2);margin-top:3px">
+                    <code>corp-vpn-ca-demo.crt</code>（4.2 KB 独立加密附件） · 内网网关维护时段每周三 02:00–03:00。
+                  </div>
+                </div>
+                <button type="button" class="btn btn-prism btn-sm" onclick="PWShowToast('支持按模板或自由扩展自定义字段')">+ 自定义字段</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 右侧：棱镜安全态势与 AI 边界 -->
+        <aside style="display:flex;flex-direction:column;gap:12px">
+          <section class="prism-card" style="padding:18px;display:flex;flex-direction:column;gap:14px" aria-label="敏感度与 AI 开关">
+            <div>
+              <span class="badge badge-warn">权限边界</span>
+              <h2 style="margin:6px 0 3px;font-size:16px">敏感度与 AI 隔离策略</h2>
+              <p style="margin:0;font-size:12px;color:var(--ink-2)">AI 代理无法通过 MCP 修改以下两项策略或删除条目。</p>
+            </div>
+
+            <div>
+              <div style="font-size:12px;font-weight:700;color:var(--ink-2);margin-bottom:6px">敏感度级别</div>
+              <div class="seg-prism" role="group" aria-label="敏感度切换">
+                <button type="button" data-sensitivity="normal" aria-pressed="false">普通</button>
+                <button type="button" class="is-active" data-sensitivity="high" aria-pressed="true">高敏感 (琥珀环)</button>
+              </div>
+              <p id="detail-sens-desc" style="margin:7px 0 0;font-size:12px;color:var(--ink-2)">
+                每次显示、复制、pw run 注入、浏览器填充或 SSH 签名均需 Windows Hello / polkit 人工确认。
+              </p>
+            </div>
+
+            <div style="padding:12px 14px;border-radius:14px;background:var(--opal-strong);border:1px solid var(--prism-line);display:flex;justify-content:space-between;align-items:center;gap:10px">
+              <div>
+                <strong style="font-size:13.5px;display:block">AI 可读 (MCP get/totp)</strong>
+                <span id="ai-readable-status" style="font-size:11.5px;color:var(--ink-2)">
+                  已关闭：MCP 仅能检索标题、字段名与 pw:// 引用，拒绝返回任何明文值
+                </span>
+              </div>
+              <label class="toggle-switch" aria-label="AI 可读开关">
+                <input id="ai-readable-toggle" type="checkbox" />
+                <span class="toggle-slider"></span>
+              </label>
+            </div>
+          </section>
+
+          <section class="prism-card" style="padding:18px;display:flex;flex-direction:column;gap:8px;font-size:12px" aria-label="本机访问日志">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <strong style="font-size:14px">本机访问日志 (pw log)</strong>
+              <span class="badge badge-neutral">不同步上云</span>
+            </div>
+            <div style="padding:9px 11px;border-radius:11px;background:var(--opal-strong)">
+              <strong>今天 09:41 · 已确认</strong>
+              <div style="color:var(--ink-2)">browser (Edge) · 填充网关密码</div>
+            </div>
+            <div style="padding:9px 11px;border-radius:11px;background:var(--opal-strong)">
+              <strong>今天 09:15 · 已拦截</strong>
+              <div style="color:var(--ink-2)">cli (非交互终端) · 拒绝打印明文</div>
+            </div>
+            <div style="padding:9px 11px;border-radius:11px;background:var(--opal-strong)">
+              <strong>昨天 19:08 · 放行</strong>
+              <div style="color:var(--ink-2)">mcp · get_ref 返回 pw:// 引用</div>
+            </div>
+          </section>
+        </aside>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

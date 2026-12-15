@@ -1,0 +1,14 @@
+{
+  "bundle": {
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/bin/pw": "../../../target/release/pw",
+          "/usr/share/1e9-password/browser-extension.zip": "../../../dist/browser-extension.zip",
+          "/usr/share/1e9-password/browser-extension": "../../browser-extension/dist",
+          "/usr/share/polkit-1/actions/uno.1e9.pw.policy": "../../../deploy/linux/uno.1e9.pw.policy"
+        }
+      }
+    }
+  }
+}

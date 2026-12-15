@@ -1,0 +1,13 @@
+{
+  "name": "@1e9pw/browser-extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "build:test": "node build.mjs --mock"
+  },
+  "dependencies": {
+    "@1e9pw/ui-shared": "*"
+  }
+}

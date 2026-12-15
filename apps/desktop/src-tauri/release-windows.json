@@ -1,0 +1,16 @@
+{
+  "bundle": {
+    "resources": {
+      "../../../target/release/pw.exe": "pw.exe",
+      "../../../dist/uno.1e9.pw.json": "uno.1e9.pw.json",
+      "../../../dist/browser-extension.zip": "browser-extension.zip",
+      "../../browser-extension/dist/": "browser-extension/"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerHooks": "../../../deploy/windows/hooks.nsh"
+      }
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "name": "@1e9pw/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "vite --port 1420 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 1420 --strictPort",
+    "build:mock": "vite build --mode mock --outDir dist-mock",
+    "preview:mock": "vite preview --outDir dist-mock --port 4173 --strictPort"
+  },
+  "dependencies": {
+    "@1e9pw/ui-shared": "*",
+    "@tauri-apps/api": "^2.2.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  }
+}

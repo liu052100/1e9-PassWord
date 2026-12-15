@@ -1,0 +1,31 @@
+[package]
+name = "pw-server"
+description = "1e9-PassWord 服务端：只存密文、负责多设备同步（axum + SQLite）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "pw-server"
+path = "src/main.rs"
+
+[dependencies]
+pw-core.workspace = true
+pw-proto.workspace = true
+axum.workspace = true
+clap.workspace = true
+ctutils.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["server", "http1"] }
+hyper-util = { workspace = true, features = ["server", "http1", "service", "tokio"] }
+rusqlite.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "time"] }
+tokio-util.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true

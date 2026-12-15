@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>条目详情与编辑 · 定稿融合版 (final) · 1e9-PassWord</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <link rel="stylesheet" href="layout.css" />
+  <script src="../shared/app.js"></script>
+</head>
+<body>
+  <div class="final-stage">
+    <header class="pw-island final-topbar">
+      <div style="display:flex;align-items:center;gap:10px;font-size:13px;font-weight:700">
+        <span class="pw-badge pw-badge--primary">★ 定稿规范 · final (A+B+C 融合)</span>
+        <span>1e9-PassWord</span>
+      </div>
+      <nav class="final-nav" aria-label="定稿样稿页面切换">
+        <a href="../index.html" data-keep-theme>← 对比总览</a>
+        <a href="setup.html" data-keep-theme>1. 首次向导</a>
+        <a href="unlock.html" data-keep-theme>2. 解锁页</a>
+        <a href="list.html" data-keep-theme>3. 列表与搜索</a>
+        <a href="detail.html" class="is-current" data-keep-theme>4. 详情与编辑</a>
+        <a href="popup.html" data-keep-theme>5. 插件弹窗</a>
+      </nav>
+      <div>
+        <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" data-action="toggle-theme">
+          <span class="js-icon-sun">☀</span>
+          <span class="js-icon-moon" style="display:none">☾</span>
+          <span class="js-theme-label">浅色</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="pw-window-shell final-window-shell js-detail-root" aria-label="1e9-PassWord 条目详情与编辑窗口">
+      <div class="final-titlebar">
+        <div style="display:flex;align-items:center;gap:8px;font-weight:700;color:var(--pw-ink-1)">
+          <a href="list.html" style="color:var(--pw-primary-text);text-decoration:none" data-keep-theme>← 返回列表</a>
+          <span>·</span>
+          <span>条目详情与安全策略</span>
+        </div>
+        <div class="pw-segmented" role="group" aria-label="切换演示条目">
+          <button type="button" class="pw-segmented-btn is-active" style="padding:3px 10px;font-size:11.5px" data-detail-preset="corp-vpn">示例 1：高敏感琥珀边 VPN</button>
+          <button type="button" class="pw-segmented-btn" style="padding:3px 10px;font-size:11.5px" data-detail-preset="ycc-pg">示例 2：AI 可读测试库</button>
+        </div>
+      </div>
+
+      <div class="final-detail-grid">
+        <!-- 左主岛：字段详情与编辑 -->
+        <section class="pw-island" style="padding:22px 26px;display:flex;flex-direction:column;gap:16px">
+          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding-bottom:14px;border-bottom:1px solid var(--pw-line-subtle)">
+            <div style="display:flex;align-items:center;gap:14px">
+              <div class="final-tpl-icon final-tpl-icon--amber" style="width:50px;height:50px;border-radius:16px">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              </div>
+              <div>
+                <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+                  <span id="detail-group-pill" class="pw-badge pw-badge--primary">公司 · 登录模板</span>
+                  <span id="detail-sens-badge" class="pw-badge pw-badge--amber">高敏感 · 每次确认</span>
+                  <span class="pw-badge pw-badge--neutral pw-tabular">版本 v4</span>
+                </div>
+                <h1 id="detail-title" class="js-editable-field" style="margin:3px 0 0;font-size:var(--pw-text-xl);font-family:var(--pw-font-display)">公司 VPN 核心网关</h1>
+              </div>
+            </div>
+
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" data-action="toggle-history">历史版本 (4)</button>
+              <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" data-action="toggle-edit">编辑条目</button>
+            </div>
+          </div>
+
+          <!-- 历史版本展开面板 -->
+          <div id="history-drawer" class="pw-card final-history-drawer" style="border-color:var(--pw-primary-border)" aria-hidden="true">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+              <strong style="font-size:14px">全量历史版本记录（永久保留所有修改，可随时回滚）</strong>
+              <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" data-action="toggle-history">收起</button>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:7px;font-size:12.5px">
+              <div class="pw-card" style="padding:8px 12px;display:flex;justify-content:space-between;align-items:center">
+                <span><strong>v4（当前版本）</strong> · 今天 09:40 · Windows 11 桌面端 · 轮换网关密码</span>
+                <span class="pw-badge pw-badge--ai">当前生效</span>
+              </div>
+              <div class="pw-card" style="padding:8px 12px;display:flex;justify-content:space-between;align-items:center">
+                <span><strong>v3</strong> · 2026-11-19 18:22 · 1e9 笔记本 (Linux Mint) · 更新备用 SSO 网址</span>
+                <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" data-action="rollback-version" data-ver="v3">回滚到 v3</button>
+              </div>
+              <div class="pw-card" style="padding:8px 12px;display:flex;justify-content:space-between;align-items:center">
+                <span><strong>v2</strong> · 2026-09-03 11:05 · Windows 11 桌面端 · 绑定 TOTP 密钥</span>
+                <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" data-action="rollback-version" data-ver="v2">回滚到 v2</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 核心字段列表（高敏感密码字段启用方向 C 的 1.5px 琥珀折射边） -->
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div class="pw-card final-field-row">
+              <div style="min-width:0;flex:1">
+                <div id="detail-user-label" style="font-size:12px;font-weight:700;color:var(--pw-ink-3);margin-bottom:2px">登录账号</div>
+                <div id="detail-user-val" class="js-editable-field" style="font-size:var(--pw-text-md);font-weight:500">lin.zhou@corp-demo.internal</div>
+              </div>
+              <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" data-copy="登录账号">复制</button>
+            </div>
+
+            <div id="detail-secret-card" class="pw-card pw-card--high final-field-row">
+              <div style="min-width:0;flex:1">
+                <div style="font-size:12px;font-weight:700;color:var(--pw-amber-text);margin-bottom:2px">密码（高敏感琥珀保护 · 复制 30 秒后自动清空剪贴板）</div>
+                <div
+                  id="detail-secret-val"
+                  class="pw-mono js-editable-field"
+                  style="font-size:14px;word-break:break-all"
+                  data-plain="Demo$Vpn_9842!Glass#FakeOnly"
+                  data-masked="true"
+                  data-high-sensitive="true"
+                >••••••••••••••••••••••••••••</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-shrink:0">
+                <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" data-action="toggle-secret" data-target="detail-secret-val">显示</button>
+                <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" data-copy="密码" data-secret="true" data-high-sensitive="true">复制密码</button>
+              </div>
+            </div>
+
+            <div class="pw-card final-field-row">
+              <div style="min-width:0;flex:1">
+                <div style="font-size:12px;font-weight:700;color:var(--pw-ink-3);margin-bottom:3px">一次性验证码 (TOTP · 每 30 秒自动轮换)</div>
+                <div style="display:flex;align-items:center;gap:14px">
+                  <span class="pw-mono pw-tabular js-totp-code" data-code-a="482 915" data-code-b="819 304" style="font-size:var(--pw-text-totp);font-weight:700;letter-spacing:0.06em">482 915</span>
+                  <div class="final-totp-ring-box" title="当前验证码剩余有效秒数">
+                    <svg class="final-totp-svg" width="38" height="38" viewBox="0 0 38 38">
+                      <circle class="final-totp-track" cx="19" cy="19" r="15"/>
+                      <circle class="final-totp-prog js-totp-ring" cx="19" cy="19" r="15"/>
+                    </svg>
+                    <span class="pw-mono pw-tabular js-totp-sec" style="position:absolute;font-size:10.5px;font-weight:700;color:var(--pw-ink-2)">22s</span>
+                  </div>
+                </div>
+              </div>
+              <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" data-copy="一次性验证码 482915" data-secret="true">复制验证码</button>
+            </div>
+
+            <div class="pw-card final-field-row">
+              <div style="min-width:0;flex:1">
+                <div style="font-size:12px;font-weight:700;color:var(--pw-ink-3);margin-bottom:2px">匹配网址（优先完全相同主机名，跨域 iframe 不自动填充）</div>
+                <div id="detail-url-val" class="js-editable-field" style="font-size:var(--pw-text-md)">https://vpn.corp-demo.internal</div>
+              </div>
+              <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" data-copy="网址">复制网址</button>
+            </div>
+
+            <div class="pw-card final-field-row">
+              <div style="min-width:0;flex:1">
+                <div style="font-size:12px;font-weight:700;color:var(--pw-ink-3);margin-bottom:2px">命令行与 .pw.toml 环境变量引用</div>
+                <div id="detail-ref-val" class="pw-mono" style="font-size:13px;word-break:break-all">pw://公司/公司 VPN 核心网关/密码</div>
+              </div>
+              <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" data-copy="pw:// 引用">复制引用</button>
+            </div>
+
+            <div class="pw-card final-field-row">
+              <div style="min-width:0;flex:1">
+                <div style="font-size:12px;font-weight:700;color:var(--pw-ink-3);margin-bottom:2px">加密附件与备注</div>
+                <div class="js-editable-field" style="font-size:13px;color:var(--pw-ink-2)">
+                  附件：<code class="pw-mono">corp-vpn-ca-demo.crt</code>（4.2 KB · 独立密钥加密） · 内网跳板维护窗口每周三凌晨 02:00。
+                </div>
+              </div>
+              <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" onclick="PWShowToast('编辑模式下可自由新增自定义字段')">+ 加字段</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 右侧：权限边界与本机访问审计 -->
+        <aside style="display:flex;flex-direction:column;gap:12px">
+          <section class="pw-island" style="padding:18px 20px;display:flex;flex-direction:column;gap:14px" aria-label="敏感度与 AI 权限设置">
+            <div>
+              <h2 style="margin:0;font-size:16px">读取权限与 AI 隔离</h2>
+              <p style="margin:4px 0 0;font-size:12px;color:var(--pw-ink-2)">以下策略仅允许人工在桌面端或交互终端修改，MCP 渠道无权变更或删除条目。</p>
+            </div>
+
+            <div>
+              <div style="font-size:12px;font-weight:700;color:var(--pw-ink-3);margin-bottom:6px">敏感度级别（「公司」分组默认高敏感）</div>
+              <div class="pw-segmented" style="width:100%" role="group" aria-label="敏感度级别">
+                <button type="button" class="pw-segmented-btn" data-sensitivity="normal" aria-pressed="false">普通（免弹框）</button>
+                <button type="button" class="pw-segmented-btn is-active" data-sensitivity="high" aria-pressed="true">高敏感（琥珀边确认）</button>
+              </div>
+              <p id="detail-sens-desc" style="margin:7px 0 0;font-size:12px;color:var(--pw-ink-2)">
+                每次显示、复制、pw run 注入、浏览器填充或 SSH 签名均需 Windows Hello / polkit 人工确认。
+              </p>
+            </div>
+
+            <div class="pw-card" style="padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px">
+              <div>
+                <strong style="font-size:13.5px;display:block">允许 AI 读取明文 (MCP)</strong>
+                <span id="ai-readable-status" style="font-size:12px;color:var(--pw-ink-2)">
+                  已关闭：MCP 仅能检索标题、字段名与 pw:// 引用，拒绝返回任何明文值
+                </span>
+              </div>
+              <label class="pw-switch" aria-label="AI 可读开关">
+                <input id="ai-readable-toggle" type="checkbox" />
+                <span class="pw-switch-track"></span>
+              </label>
+            </div>
+
+            <div style="display:flex;justify-content:flex-end">
+              <button type="button" class="pw-btn pw-btn--danger pw-btn--sm" onclick="PWShowToast('已移入回收站（保留 30 天，期间可随时连同全部历史版本恢复）')">移入回收站</button>
+            </div>
+          </section>
+
+          <section class="pw-island" style="padding:18px 20px;display:flex;flex-direction:column;gap:9px" aria-label="本机访问日志摘要">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <h2 style="margin:0;font-size:15.5px">最近本机访问 (pw log)</h2>
+              <span class="pw-badge pw-badge--neutral">仅存本机</span>
+            </div>
+            <div class="pw-card" style="padding:9px 11px;font-size:12px;color:var(--pw-ink-2)">
+              <strong style="color:var(--pw-ink-1)">今天 09:41 · 已确认 (Windows Hello)</strong><br/>
+              渠道：<code class="pw-mono">browser (msedge.exe)</code> · 填充密码
+            </div>
+            <div class="pw-card" style="padding:9px 11px;font-size:12px;color:var(--pw-ink-2)">
+              <strong style="color:var(--pw-danger-text)">今天 09:15 · 拒绝 (非交互终端)</strong><br/>
+              渠道：<code class="pw-mono">cli (pw get --reveal)</code> · 未开 AI 可读
+            </div>
+            <div class="pw-card" style="padding:9px 11px;font-size:12px;color:var(--pw-ink-2)">
+              <strong style="color:var(--pw-ink-1)">昨天 19:08 · 放行</strong><br/>
+              渠道：<code class="pw-mono">mcp (pw mcp)</code> · 调用 <code class="pw-mono">get_ref</code>
+            </div>
+          </section>
+        </aside>
+      </div>
+
+      <!-- 吸收自方向 B 的底部常驻工程状态条 -->
+      <footer class="pw-statusbar" aria-label="系统常驻状态条">
+        <div class="pw-statusbar-group">
+          <span style="display:inline-flex;align-items:center;gap:7px;font-weight:700;color:var(--pw-ink-1)">
+            <span class="pw-dot"></span><span class="pw-tabular">本地 · 上次备份 今天 09:12</span>
+          </span>
+          <span class="pw-statusbar-sep"></span>
+          <span>pw agent 运行中</span>
+          <span class="pw-statusbar-sep"></span>
+          <span>剪贴板保护：复制密钥 30s 自动清空，不进系统历史</span>
+        </div>
+        <div class="pw-statusbar-group">
+          <span>MCP 保护已启用</span>
+        </div>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

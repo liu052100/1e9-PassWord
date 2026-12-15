@@ -1,0 +1,827 @@
+/* ==========================================================================
+   方向 C：极光棱镜焦散 (c-prism / Prismatic Caustic Glass)
+   设计特征：1.5px 棱镜色散边框 + 蛋白石/黑曜石高阻光内胆 + 灵动胶囊岛与 Bento 模块舞台
+   对比度红线：浅色与深色下全部正文文字对比度 ≥ 4.5:1（实测主正文 > 13.6:1，次级 > 5.6:1）
+   ========================================================================== */
+
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+  --font-sans: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas", "Noto Sans Mono CJK SC", monospace;
+
+  /* 水波焦散与棱镜极光底色 */
+  --wall-base: #e7e4f6;
+  --wall-caustic:
+    radial-gradient(ellipse at 15% 16%, rgba(139, 122, 248, 0.44) 0%, transparent 50%),
+    radial-gradient(ellipse at 86% 20%, rgba(56, 198, 232, 0.42) 0%, transparent 48%),
+    radial-gradient(ellipse at 72% 84%, rgba(244, 152, 196, 0.40) 0%, transparent 52%),
+    radial-gradient(ellipse at 22% 82%, rgba(250, 204, 132, 0.36) 0%, transparent 48%);
+
+  /* 蛋白石高阻光内胆（完全隔绝彩色背景对文字可读性的干扰） */
+  --opal-solid: rgba(251, 250, 255, 0.90);
+  --opal-strong: rgba(253, 252, 255, 0.94);
+  --opal-card: rgba(255, 255, 255, 0.80);
+  --opal-card-hover: rgba(255, 255, 255, 0.95);
+  --opal-input: rgba(255, 255, 255, 0.92);
+
+  /* 1.5px 光学色散边框渐变 */
+  --prism-rim: linear-gradient(130deg, rgba(14, 165, 233, 0.62), rgba(109, 74, 246, 0.58), rgba(236, 72, 153, 0.50), rgba(245, 158, 11, 0.52));
+  --prism-rim-warn: linear-gradient(130deg, rgba(245, 158, 11, 0.78), rgba(234, 88, 12, 0.68), rgba(219, 39, 119, 0.55));
+  --prism-line: rgba(45, 32, 92, 0.13);
+  --prism-line-strong: rgba(45, 32, 92, 0.23);
+  --prism-shadow: 0 24px 64px -16px rgba(34, 22, 78, 0.22), 0 4px 16px rgba(34, 22, 78, 0.08);
+
+  /* 文字色阶（WCAG 校验 ≥ 4.5:1） */
+  --ink-1: #151126;       /* 主正文：对比度 ~15.9:1 */
+  --ink-2: #393254;       /* 次级正文：对比度 ~9.5:1 */
+  --ink-3: #564e74;       /* 辅助说明/占位符：对比度 ~5.9:1 */
+
+  /* 棱镜靛紫与珊瑚高敏语义色 */
+  --accent: #4c35cf;
+  --accent-hover: #3d27b4;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(76, 53, 207, 0.11);
+  --accent-border: rgba(76, 53, 207, 0.30);
+  --accent-text: #432bb8; /* 对比度 ~7.8:1 */
+
+  --warn-soft: rgba(194, 65, 12, 0.11);
+  --warn-border: rgba(194, 65, 12, 0.34);
+  --warn-text: #9a3408;   /* 对比度 ~6.7:1 */
+
+  --ok-soft: rgba(8, 122, 108, 0.12);
+  --ok-border: rgba(8, 122, 108, 0.30);
+  --ok-text: #066357;     /* 对比度 ~6.6:1 */
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --wall-base: #080712;
+    --wall-caustic:
+      radial-gradient(ellipse at 14% 18%, rgba(88, 56, 196, 0.42) 0%, transparent 52%),
+      radial-gradient(ellipse at 86% 22%, rgba(14, 132, 178, 0.36) 0%, transparent 50%),
+      radial-gradient(ellipse at 70% 84%, rgba(162, 48, 118, 0.30) 0%, transparent 52%),
+      radial-gradient(ellipse at 20% 82%, rgba(146, 84, 24, 0.24) 0%, transparent 48%);
+
+    --opal-solid: rgba(16, 14, 28, 0.89);
+    --opal-strong: rgba(13, 11, 23, 0.93);
+    --opal-card: rgba(24, 21, 41, 0.82);
+    --opal-card-hover: rgba(33, 29, 55, 0.93);
+    --opal-input: rgba(11, 10, 20, 0.92);
+
+    --prism-rim: linear-gradient(130deg, rgba(56, 189, 248, 0.60), rgba(167, 139, 250, 0.56), rgba(244, 114, 182, 0.48), rgba(251, 191, 36, 0.46));
+    --prism-rim-warn: linear-gradient(130deg, rgba(251, 191, 36, 0.76), rgba(249, 115, 22, 0.66), rgba(244, 114, 182, 0.55));
+    --prism-line: rgba(206, 198, 255, 0.13);
+    --prism-line-strong: rgba(206, 198, 255, 0.25);
+    --prism-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.74), 0 4px 18px rgba(0, 0, 0, 0.48);
+
+    --ink-1: #f2f0fb;       /* 主正文：对比度 ~14.4:1 */
+    --ink-2: #c6c0e0;       /* 次级正文：对比度 ~8.7:1 */
+    --ink-3: #9e97bd;       /* 辅助说明/占位符：对比度 ~5.6:1 */
+
+    --accent: #9b8afb;
+    --accent-hover: #b2a5fc;
+    --accent-ink: #110b29;
+    --accent-soft: rgba(155, 138, 251, 0.16);
+    --accent-border: rgba(155, 138, 251, 0.38);
+    --accent-text: #bfb4fd; /* 对比度 ~8.6:1 */
+
+    --warn-soft: rgba(251, 146, 60, 0.16);
+    --warn-border: rgba(251, 146, 60, 0.40);
+    --warn-text: #fdba74;   /* 对比度 ~9.2:1 */
+
+    --ok-soft: rgba(45, 212, 191, 0.15);
+    --ok-border: rgba(45, 212, 191, 0.35);
+    --ok-text: #5eead4;     /* 对比度 ~10.1:1 */
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --wall-base: #080712;
+  --wall-caustic:
+    radial-gradient(ellipse at 14% 18%, rgba(88, 56, 196, 0.42) 0%, transparent 52%),
+    radial-gradient(ellipse at 86% 22%, rgba(14, 132, 178, 0.36) 0%, transparent 50%),
+    radial-gradient(ellipse at 70% 84%, rgba(162, 48, 118, 0.30) 0%, transparent 52%),
+    radial-gradient(ellipse at 20% 82%, rgba(146, 84, 24, 0.24) 0%, transparent 48%);
+
+  --opal-solid: rgba(16, 14, 28, 0.89);
+  --opal-strong: rgba(13, 11, 23, 0.93);
+  --opal-card: rgba(24, 21, 41, 0.82);
+  --opal-card-hover: rgba(33, 29, 55, 0.93);
+  --opal-input: rgba(11, 10, 20, 0.92);
+
+  --prism-rim: linear-gradient(130deg, rgba(56, 189, 248, 0.60), rgba(167, 139, 250, 0.56), rgba(244, 114, 182, 0.48), rgba(251, 191, 36, 0.46));
+  --prism-rim-warn: linear-gradient(130deg, rgba(251, 191, 36, 0.76), rgba(249, 115, 22, 0.66), rgba(244, 114, 182, 0.55));
+  --prism-line: rgba(206, 198, 255, 0.13);
+  --prism-line-strong: rgba(206, 198, 255, 0.25);
+  --prism-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.74), 0 4px 18px rgba(0, 0, 0, 0.48);
+
+  --ink-1: #f2f0fb;
+  --ink-2: #c6c0e0;
+  --ink-3: #9e97bd;
+
+  --accent: #9b8afb;
+  --accent-hover: #b2a5fc;
+  --accent-ink: #110b29;
+  --accent-soft: rgba(155, 138, 251, 0.16);
+  --accent-border: rgba(155, 138, 251, 0.38);
+  --accent-text: #bfb4fd;
+
+  --warn-soft: rgba(251, 146, 60, 0.16);
+  --warn-border: rgba(251, 146, 60, 0.40);
+  --warn-text: #fdba74;
+
+  --ok-soft: rgba(45, 212, 191, 0.15);
+  --ok-border: rgba(45, 212, 191, 0.35);
+  --ok-text: #5eead4;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  min-height: 100vh;
+  font-family: var(--font-sans);
+  color: var(--ink-1);
+  background-color: var(--wall-base);
+  background-image: var(--wall-caustic);
+  background-attachment: fixed;
+  -webkit-font-smoothing: antialiased;
+  line-height: 1.5;
+}
+
+.prism-stage {
+  position: relative;
+  min-height: 100vh;
+  padding: 16px 24px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+/* 核心光学材质：1.5px 棱镜色散边缘 + 高阻光蛋白石/黑曜石内胆 */
+.prism-surface {
+  position: relative;
+  border-radius: 22px;
+  border: 1.5px solid transparent;
+  background:
+    linear-gradient(var(--opal-solid), var(--opal-solid)) padding-box,
+    var(--prism-rim) border-box;
+  backdrop-filter: blur(32px) saturate(165%);
+  -webkit-backdrop-filter: blur(32px) saturate(165%);
+  box-shadow: var(--prism-shadow);
+}
+
+.prism-surface.is-warn-rim {
+  background:
+    linear-gradient(var(--opal-solid), var(--opal-solid)) padding-box,
+    var(--prism-rim-warn) border-box;
+}
+
+.prism-card {
+  border-radius: 15px;
+  background: var(--opal-card);
+  border: 1px solid var(--prism-line);
+  transition: background 150ms ease, border-color 150ms ease, transform 150ms ease;
+}
+.prism-card:hover {
+  background: var(--opal-card-hover);
+  border-color: var(--prism-line-strong);
+}
+.prism-card.is-high-prism {
+  border: 1px solid transparent;
+  background:
+    linear-gradient(var(--opal-card), var(--opal-card)) padding-box,
+    var(--prism-rim-warn) border-box;
+}
+.prism-card.is-high-prism:hover {
+  background:
+    linear-gradient(var(--opal-card-hover), var(--opal-card-hover)) padding-box,
+    var(--prism-rim-warn) border-box;
+}
+
+/* 顶部灵动棱镜导航条 */
+.demo-topbar {
+  position: relative;
+  z-index: 10;
+  width: 100%;
+  max-width: 1320px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  margin-bottom: 14px;
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+  background:
+    linear-gradient(var(--opal-strong), var(--opal-strong)) padding-box,
+    var(--prism-rim) border-box;
+  backdrop-filter: blur(28px);
+  box-shadow: 0 10px 28px -10px rgba(20, 12, 48, 0.16);
+}
+
+.demo-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.demo-dir-tag {
+  padding: 3px 11px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-text);
+  font-size: 12px;
+}
+
+.demo-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.demo-nav a {
+  text-decoration: none;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: 999px;
+}
+.demo-nav a:hover {
+  background: var(--opal-card-hover);
+  color: var(--ink-1);
+}
+.demo-nav a.is-current {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.demo-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mode-demo-pill {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--opal-card);
+  border: 1px solid var(--prism-line-strong);
+}
+.mode-demo-pill button {
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.mode-demo-pill button.is-active {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.theme-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--prism-line-strong);
+  background: var(--opal-card);
+  color: var(--ink-1);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* 桌面主舞台窗口 */
+.prism-window {
+  width: 100%;
+  max-width: 1320px;
+  min-height: 760px;
+  padding: 16px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* 居中悬浮灵动状态岛 */
+.dynamic-capsule-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.dynamic-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 16px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background:
+    linear-gradient(var(--opal-strong), var(--opal-strong)) padding-box,
+    var(--prism-rim) border-box;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.badge-warn {
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-text);
+}
+.badge-accent {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-text);
+}
+.badge-ok {
+  background: var(--ok-soft);
+  border: 1px solid var(--ok-border);
+  color: var(--ok-text);
+}
+.badge-neutral {
+  background: var(--opal-card);
+  border: 1px solid var(--prism-line-strong);
+  color: var(--ink-2);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 16px;
+  border-radius: 12px;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: none;
+  border: 1px solid transparent;
+  transition: transform 140ms ease, background 150ms ease;
+}
+.btn:active {
+  transform: scale(0.98);
+}
+.btn-primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.btn-primary:hover {
+  background: var(--accent-hover);
+}
+.btn-prism {
+  background: var(--opal-card);
+  border-color: var(--prism-line-strong);
+  color: var(--ink-1);
+}
+.btn-prism:hover {
+  background: var(--opal-card-hover);
+}
+.btn-sm {
+  padding: 5px 11px;
+  font-size: 12px;
+  border-radius: 9px;
+}
+
+.prism-input-wrap {
+  display: flex;
+  align-items: center;
+  background: var(--opal-input);
+  border: 1px solid var(--prism-line-strong);
+  border-radius: 13px;
+  padding: 4px 6px 4px 13px;
+}
+.prism-input-wrap:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.prism-input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--ink-1);
+  font-family: inherit;
+  font-size: 14px;
+  padding: 7px 5px;
+  outline: none;
+  min-width: 0;
+}
+.prism-input::placeholder {
+  color: var(--ink-3);
+  opacity: 1;
+}
+
+/* ==========================================================================
+   页面 1：首次启动向导 (setup.html) — 三联画棱镜碑 (Triptych)
+   ========================================================================== */
+.prism-triptych {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.triptych-col {
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 16px;
+}
+.prism-choice-card {
+  padding: 15px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.prism-choice-card.is-selected {
+  border: 1.5px solid transparent;
+  background:
+    linear-gradient(var(--opal-card-hover), var(--opal-card-hover)) padding-box,
+    var(--prism-rim) border-box;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.kit-holo-card {
+  padding: 16px;
+  border-radius: 16px;
+  border: 1.5px solid transparent;
+  background:
+    linear-gradient(var(--opal-card-hover), var(--opal-card-hover)) padding-box,
+    var(--prism-rim-warn) border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* ==========================================================================
+   页面 2：解锁页 (unlock.html) — 立式棱镜密钥碑 + 左右护翼
+   ========================================================================== */
+.prism-unlock-stage {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 270px minmax(0, 440px) 270px;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 20px 10px;
+}
+.prism-wing {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.prism-monolith {
+  padding: 34px 32px;
+  text-align: center;
+}
+.prism-halo-icon {
+  width: 68px;
+  height: 68px;
+  margin: 0 auto 16px;
+  border-radius: 22px;
+  border: 1.5px solid transparent;
+  background:
+    linear-gradient(var(--opal-card-hover), var(--opal-card-hover)) padding-box,
+    var(--prism-rim) border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-text);
+}
+
+/* ==========================================================================
+   页面 3：列表与搜索 (list.html) — 置顶棱镜磁贴 + 光谱分级流
+   ========================================================================== */
+.prism-list-layout {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 226px minmax(0, 1fr) 306px;
+  gap: 14px;
+}
+.prism-rail {
+  padding: 14px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.p-nav-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+.p-nav-item:hover {
+  background: var(--opal-card);
+  color: var(--ink-1);
+}
+.p-nav-item.is-active {
+  border-color: transparent;
+  background:
+    linear-gradient(var(--opal-card-hover), var(--opal-card-hover)) padding-box,
+    var(--prism-rim) border-box;
+  color: var(--ink-1);
+}
+
+.pinned-tiles-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.pinned-tile {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.prism-item-row {
+  padding: 11px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+}
+.prism-item-row.is-selected {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+/* ==========================================================================
+   页面 4：详情与编辑 (detail.html) — Bento 模块化双列砖块
+   ========================================================================== */
+.prism-detail-layout {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 348px;
+  gap: 14px;
+}
+.bento-fields-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 11px;
+}
+.bento-span-2 {
+  grid-column: 1 / -1;
+}
+.bento-cell {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.seg-prism {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--opal-input);
+  border: 1px solid var(--prism-line-strong);
+}
+.seg-prism button {
+  padding: 7px 10px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.seg-prism button.is-active {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.toggle-switch {
+  position: relative;
+  width: 44px;
+  height: 24px;
+  flex-shrink: 0;
+}
+.toggle-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+.toggle-slider {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: var(--prism-line-strong);
+  cursor: pointer;
+}
+.toggle-slider::before {
+  content: "";
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  left: 3px;
+  top: 3px;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: transform 150ms ease;
+}
+.toggle-switch input:checked + .toggle-slider {
+  background: var(--accent);
+}
+.toggle-switch input:checked + .toggle-slider::before {
+  transform: translateX(20px);
+}
+
+.history-drawer {
+  display: none;
+  padding: 15px;
+}
+.history-drawer.is-open {
+  display: block;
+}
+
+/* ==========================================================================
+   页面 5：浏览器插件弹窗 (popup.html · 严格 360px 宽度)
+   ========================================================================== */
+.browser-stage {
+  width: 100%;
+  max-width: 1120px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.popup-pair-grid {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 36px;
+  flex-wrap: wrap;
+}
+.mv3-prism-popup {
+  width: 360px;
+  padding: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.mv3-prism-popup.is-spotlight {
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--prism-shadow);
+}
+
+/* Toast 与确认弹层 */
+.pw-toast {
+  position: fixed;
+  bottom: 22px;
+  left: 50%;
+  transform: translateX(-50%) translateY(18px);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 100;
+  padding: 10px 18px;
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+  background:
+    linear-gradient(var(--opal-strong), var(--opal-strong)) padding-box,
+    var(--prism-rim) border-box;
+  color: var(--ink-1);
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: var(--prism-shadow);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+.pw-toast.is-visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+.pw-toast-timer {
+  font-family: var(--font-mono);
+  color: var(--accent-text);
+}
+
+.pw-hello-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(8, 6, 18, 0.54);
+  backdrop-filter: blur(8px);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.pw-hello-modal.is-open {
+  display: flex;
+}
+.pw-hello-dialog {
+  width: 100%;
+  max-width: 420px;
+  padding: 24px;
+  border-radius: 20px;
+  border: 1.5px solid transparent;
+  background:
+    linear-gradient(var(--opal-strong), var(--opal-strong)) padding-box,
+    var(--prism-rim-warn) border-box;
+  box-shadow: var(--prism-shadow);
+}
+.pw-hello-badge {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-text);
+  font-size: 12px;
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+.pw-hello-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 18px;
+}
+.pw-btn-ghost {
+  padding: 8px 15px;
+  border-radius: 10px;
+  border: 1px solid var(--prism-line-strong);
+  background: var(--opal-card);
+  color: var(--ink-1);
+  font-family: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pw-btn-solid {
+  padding: 8px 16px;
+  border-radius: 10px;
+  border: none;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-family: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.is-editable-focus {
+  outline: 2px dashed var(--accent);
+  outline-offset: 3px;
+  border-radius: 6px;
+  background: var(--opal-input);
+  padding: 2px 5px;
+}
+.is-revealed {
+  color: var(--accent-text) !important;
+  font-weight: 700;
+}
+
+@media (max-width: 1150px) {
+  .prism-triptych,
+  .prism-unlock-stage,
+  .prism-list-layout,
+  .prism-detail-layout,
+  .bento-fields-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>浏览器插件弹窗 · 方向 A 清透光学水晶 · 1e9-PassWord</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="../shared/app.js"></script>
+</head>
+<body>
+  <div class="wallpaper-stage">
+    <header class="demo-topbar">
+      <div class="demo-brand">
+        <span class="demo-dir-tag">方向 A · 清透光学水晶</span>
+        <span>1e9-PassWord 样稿 · Chrome / Edge MV3 弹窗 (360px)</span>
+      </div>
+      <nav class="demo-nav" aria-label="样稿页面切换">
+        <a href="../index.html" data-keep-theme>← 对比总览</a>
+        <a href="setup.html" data-keep-theme>1. 首次向导</a>
+        <a href="unlock.html" data-keep-theme>2. 解锁页</a>
+        <a href="list.html" data-keep-theme>3. 列表与搜索</a>
+        <a href="detail.html" data-keep-theme>4. 详情与编辑</a>
+        <a href="popup.html" class="is-current" data-keep-theme>5. 插件弹窗</a>
+      </nav>
+      <div class="demo-actions">
+        <button type="button" class="theme-switch-btn" data-action="toggle-theme">
+          <span class="js-icon-sun">☀</span>
+          <span class="js-icon-moon" style="display:none">☾</span>
+          <span class="js-theme-label">浅色</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="browser-stage" aria-label="浏览器插件弹窗演示舞台">
+      <!-- 模拟浏览器地址栏上下文 -->
+      <div class="mock-browser-bar">
+        <div style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;color:var(--ink-2)">
+          <span>←</span><span>→</span><span>↻</span>
+        </div>
+        <div class="mock-url-pill">
+          <span class="badge badge-ok" style="padding:1px 7px">HTTPS</span>
+          <span>https://<strong>github.com</strong>/login</span>
+        </div>
+        <div class="preset-switcher" role="group" aria-label="聚焦查看弹窗状态">
+          <button type="button" class="is-active" data-popup-focus="unlocked">状态一：已解锁匹配</button>
+          <button type="button" data-popup-focus="locked">状态二：已锁定提示</button>
+        </div>
+      </div>
+
+      <!-- 并排展示 360px 已解锁态 + 360px 锁定态（均严格为 MV3 360px 真实宽度） -->
+      <div class="popup-pair-grid">
+        <!-- 左：已解锁 · 域名匹配与填充 (360px) -->
+        <div class="popup-col">
+          <span class="popup-state-caption">状态一：已解锁 · 主机名精确匹配 (宽 360px)</span>
+          <section class="mv3-popup-shell is-spotlight" data-popup-card="unlocked" aria-label="已解锁浏览器插件弹窗">
+            <div class="mv3-popup-inner">
+              <div class="popup-top">
+                <div style="display:flex;align-items:center;gap:8px">
+                  <span class="status-dot"></span>
+                  <strong style="font-size:14px">1e9-PassWord</strong>
+                  <span class="badge badge-neutral" style="font-size:10.5px;padding:1px 7px">native-host</span>
+                </div>
+                <button type="button" class="btn btn-glass btn-sm" style="padding:3px 10px" data-popup-focus="locked" title="模拟锁定状态">锁定</button>
+              </div>
+
+              <!-- 搜索框 -->
+              <div class="crystal-input-wrap" style="padding:2px 6px 2px 12px">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="color:var(--ink-3)"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                <input id="popup-search" type="search" class="crystal-input" style="font-size:13px;padding:6px" placeholder="搜索全部条目填充或复制…" aria-label="弹窗内搜索" />
+              </div>
+
+              <div class="popup-section-label">
+                <span>当前网站匹配 · github.com</span>
+                <span class="badge badge-ok" style="font-size:10.5px;padding:0 6px">2 项</span>
+              </div>
+
+              <!-- 匹配项 1：普通登录项 + TOTP -->
+              <div class="popup-match-card js-popup-item">
+                <div class="popup-match-head">
+                  <div style="min-width:0">
+                    <div style="font-size:13.5px;font-weight:700;color:var(--ink-1)">GitHub 个人主账号</div>
+                    <div style="font-size:12px;color:var(--ink-2)">dev_lin@example.org · 个人</div>
+                  </div>
+                  <button type="button" class="btn btn-primary btn-sm" data-action="popup-fill" data-item="GitHub 个人主账号">填充</button>
+                </div>
+                <div class="popup-totp-strip">
+                  <div>
+                    <span style="color:var(--ink-3);font-size:11.5px">验证码</span>
+                    <strong class="js-totp-code" data-code-a="739 204" data-code-b="305 661" style="font-family:var(--font-mono);margin-left:6px;font-size:14px">739 204</strong>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <span class="js-totp-sec" style="font-family:var(--font-mono);font-size:11.5px;color:var(--accent-text);font-weight:700">22s</span>
+                    <button type="button" class="btn btn-glass btn-sm" style="padding:2px 9px;font-size:11.5px" data-copy="验证码 739204" data-secret="true">复制</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 匹配项 2：高敏感账号 -->
+              <div class="popup-match-card js-popup-item">
+                <div class="popup-match-head">
+                  <div style="min-width:0">
+                    <div style="display:flex;align-items:center;gap:5px">
+                      <span style="font-size:13.5px;font-weight:700;color:var(--ink-1)">GitHub 组织发布号</span>
+                      <span class="badge badge-warn" style="font-size:10.5px;padding:0 6px">高敏感</span>
+                    </div>
+                    <div style="font-size:12px;color:var(--ink-2)">release-bot@corp-demo.internal</div>
+                  </div>
+                  <button type="button" class="btn btn-glass btn-sm" data-action="popup-fill" data-item="GitHub 组织发布号" data-high="true">填充</button>
+                </div>
+              </div>
+
+              <!-- 底部工具条：生成随机密码与保存新登录提示 -->
+              <div style="display:flex;align-items:center;justify-content:space-between;padding-top:6px;border-top:1px solid var(--glass-line);font-size:12px">
+                <button type="button" class="btn btn-glass btn-sm" onclick="PWShowToast('已生成 24 位随机强密码并复制（30s 后自动清空）', true)">生成随机密码</button>
+                <a href="list.html" style="color:var(--accent-text);text-decoration:none;font-weight:600" data-keep-theme>打开主窗口 ↗</a>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- 右：锁定时的提示弹窗 (360px) -->
+        <div class="popup-col">
+          <span class="popup-state-caption">状态二：已锁定 · 提示唤起桌面程序 (宽 360px)</span>
+          <section class="mv3-popup-shell" data-popup-card="locked" aria-label="锁定态浏览器插件弹窗">
+            <div class="mv3-popup-inner">
+              <div class="popup-top">
+                <div style="display:flex;align-items:center;gap:8px">
+                  <span style="width:8px;height:8px;border-radius:50%;background:var(--warn-text);display:inline-block"></span>
+                  <strong style="font-size:14px">1e9-PassWord</strong>
+                </div>
+                <span class="badge badge-warn">已锁定</span>
+              </div>
+
+              <div class="popup-locked-body">
+                <div class="popup-lock-orb" aria-hidden="true">
+                  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><rect x="4" y="11" width="16" height="10" rx="3"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+                </div>
+                <div>
+                  <h2 style="margin:0 0 6px;font-size:16.5px">请先解锁密码库</h2>
+                  <p style="margin:0;font-size:12.5px;color:var(--ink-2);line-height:1.5">
+                    浏览器插件本身不保存任何密钥。<br/>当前本机 <code>pw agent</code> 处于锁定状态，解锁一次后即可自动匹配并填充 <strong>github.com</strong>。
+                  </p>
+                </div>
+                <button type="button" class="btn btn-primary" style="width:100%;padding:10px 16px" data-action="wake-desktop">
+                  唤起桌面程序解锁
+                </button>
+                <span style="font-size:11.5px;color:var(--ink-3)">支持 Windows Hello 或主密码一键解锁</span>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

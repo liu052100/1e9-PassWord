@@ -1,0 +1,45 @@
+[Unit]
+Description=Encrypted vault sync server
+After=network.target
+
+[Service]
+User=pwvault
+Group=pwvault
+WorkingDirectory=/var/lib/1e9pw
+ExecStart=/usr/local/bin/pw-server serve --data-dir /var/lib/1e9pw --listen 127.0.0.1:8787
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/1e9pw
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+LimitCORE=0
+# 只和本机反代通信，不需要任何出站连接。
+IPAddressAllow=localhost
+IPAddressDeny=any
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

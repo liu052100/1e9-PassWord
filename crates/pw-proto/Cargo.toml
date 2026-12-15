@@ -1,0 +1,25 @@
+[package]
+name = "pw-proto"
+description = "1e9-PassWord 接口类型：服务端 HTTP API + 本机通道协议（客户端、服务端、桌面程序共用）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+# 提供基于 tokio AsyncRead/AsyncWrite 的帧读写帮助函数
+tokio = ["dep:tokio"]
+
+[dependencies]
+pw-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+tokio = { workspace = true, optional = true, features = ["io-util"] }
+
+[dev-dependencies]
+proptest.workspace = true
+tokio = { workspace = true, features = ["io-util", "rt", "macros"] }

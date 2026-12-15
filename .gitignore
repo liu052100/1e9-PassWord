@@ -1,0 +1,15 @@
+/target/
+node_modules/
+dist/
+dist-mock/
+*.1pux
+*.1pif
+.env
+.env.*
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+test-results/
+playwright-report/
+apps/desktop/src-tauri/gen/

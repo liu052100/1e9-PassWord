@@ -1,0 +1,569 @@
+//! 同步引擎（只同步模式）：拉取 changes、推送发件箱、409 按 `updated_at` 合并、防回滚报警、
+//! 墓碑处理、附件上传下载。规则见《加密与数据格式》§6 和 `docs/接口说明.md` 第 22–23、67 条。
+//!
+//! 一轮同步：
+//! 1. 取服务端钥匙包（别的设备改了主密码时更新本地；版本比见过的小 → 报回滚）。
+//! 2. 拉取：按 `next_seq` 翻页到 `more = false`；每页先**整页检查**（同版本号密文不同、或版本号不超过本地
+//!    见过的最大版本却没有这一版 → 回滚报警，整页不写），再写库、验证墓碑后删本机数据、下载附件、处理冲突。
+//!    只有用条目钥匙解得开、且是彻底删除墓碑或在回收站满 30 天的墓碑，才删本机数据；`purged` 列表只作提示，
+//!    不带墓碑的删除要求一律按篡改报警，本机数据不动。
+//! 3. 冲突（本机还没推上去的版本和服务端的同版本号撞了）：解密两边最新内容，`updated_at` 晚的胜；
+//!    本机胜 → 把本机内容写成服务端最新版本 +1；服务端胜 → 先把本机内容写成 +1（留在历史里），
+//!    再把服务端内容写成 +2。条目钥匙记录随条目的分组 / 回收站状态对齐。
+//! 4. 推送：先传附件，再按顺序写版本；遇到 409 回到第 2 步（最多几轮）。
+
+use std::collections::{BTreeMap, HashSet};
+
+use pw_core::encoding::Base64Url;
+use pw_core::merge::{pick_group_winner, pick_item_winner, Side};
+use pw_core::record::{key_record_id, RecordKind};
+use pw_core::uuid::Uuid;
+use pw_proto::api::{Change, ErrorCode, PutVersionRequest};
+use pw_proto::local::{LocalErrorCode, Mode, SyncResult};
+
+use crate::agent::{lock, meta, Agent};
+use crate::error::{AgentError, AgentResult};
+use crate::remote::{Remote, RemoteError};
+use crate::store::{Store, VersionRow};
+use crate::vault::Unlocked;
+
+/// 每页拉多少条。
+const PAGE: u32 = pw_proto::api::limits::DEFAULT_CHANGES_LIMIT;
+/// 一次同步里最多来回几轮（推送遇到 409 再拉）。
+const MAX_ROUNDS: usize = 5;
+
+fn rollback(msg: String) -> AgentError {
+    AgentError::new(LocalErrorCode::RollbackDetected, msg)
+}
+
+fn row_from_change(c: &Change) -> VersionRow {
+    VersionRow {
+        record_id: c.record_id,
+        version: c.version,
+        kind: c.kind,
+        group_id: c.group_id,
+        ciphertext: c.ciphertext.as_bytes().to_vec(),
+        trashed: c.trashed,
+        device_id: Some(c.device_id),
+        created_at: c.created_at,
+        blob_ids: c.blob_ids.clone(),
+    }
+}
+
+fn tamper(id: Uuid, why: &str) -> AgentError {
+    rollback(format!(
+        "服务端说记录 {id} 已彻底删除，但{why}；本机数据已保留，可能是服务端被篡改"
+    ))
+}
+
+impl Agent {
+    /// 立即同步一轮。
+    pub async fn sync_now(&self) -> AgentResult<SyncResult> {
+        if self.mode() != Some(Mode::Sync) {
+            return Err(AgentError::wrong_mode("本地模式不需要同步"));
+        }
+        if !self.is_unlocked() {
+            return Err(AgentError::locked());
+        }
+        let _g = self.sync_gate.lock().await;
+        self.sync_guarded().await
+    }
+    pub(crate) async fn sync_guarded(&self) -> AgentResult<SyncResult> {
+        let res = self.sync_inner().await;
+        lock(&self.runtime).sync_error = res.as_ref().err().map(|e| e.to_string());
+        if let Err(e) = &res {
+            tracing::warn!("同步失败：{e}");
+        }
+        res
+    }
+
+    async fn sync_inner(&self) -> AgentResult<SyncResult> {
+        let remote = self.remote()?;
+        self.refresh_keyset(remote.as_ref()).await?;
+        let mut pulled = 0;
+        let mut pushed = 0;
+        for round in 1..=MAX_ROUNDS {
+            pulled += self.pull(remote.as_ref()).await?;
+            let (n, conflict) = self.push(remote.as_ref()).await?;
+            pushed += n;
+            if !conflict {
+                break;
+            }
+            if round == MAX_ROUNDS {
+                return Err(AgentError::new(
+                    LocalErrorCode::Conflict,
+                    "服务端版本持续冲突，请稍后重试",
+                ));
+            }
+        }
+        let at = self.now();
+        lock(&self.store).meta_set_time(meta::LAST_SYNC, at)?;
+        Ok(SyncResult { pulled, pushed, at })
+    }
+
+    async fn refresh_keyset(&self, remote: &dyn Remote) -> AgentResult<()> {
+        let fresh = remote.account().await?;
+        let local = self.with_state(|u| Ok(u.account.clone()))?;
+        if fresh.account_id != local.account_id {
+            return Err(AgentError::new(
+                LocalErrorCode::ServerError,
+                "服务端上的账户和本机不是同一个",
+            ));
+        }
+        if fresh.keyset.version == local.keyset.version && fresh != local {
+            return Err(rollback("同版钥匙包内容变化，可能被回滚".into()));
+        }
+        if fresh.keyset.version < local.keyset.version {
+            return Err(rollback(format!(
+                "服务端的钥匙包是第 {} 版，但本机见过第 {} 版：可能被回滚",
+                fresh.keyset.version, local.keyset.version
+            )));
+        }
+        if fresh.keyset.version > local.keyset.version {
+            // 别的设备改了主密码：钥匙包换了，AMK 不变。新钥匙包要用新主密码才解得开，
+            // 这里只保存（防回滚已检查），下次解锁时用新主密码。
+            self.accept_keyset(&fresh)?;
+        }
+        Ok(())
+    }
+
+    /// 拉取全部新版本。返回写入的版本数。
+    async fn pull(&self, remote: &dyn Remote) -> AgentResult<u64> {
+        let mut cursor: u64 = lock(&self.store)
+            .meta_get(meta::CURSOR)?
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let mut pulled = 0u64;
+        loop {
+            let resp = remote.changes(cursor, PAGE).await?;
+            if resp.next_seq < cursor
+                || (resp.next_seq == cursor
+                    && (resp.more || !resp.changes.is_empty() || !resp.purged.is_empty()))
+            {
+                return Err(rollback("同步游标未前进".into()));
+            }
+            let missing = {
+                let store = lock(&self.store);
+                check_page(&store, &resp.changes, &resp.purged)?;
+                let mut missing = HashSet::new();
+                for b in resp.changes.iter().flat_map(|c| &c.blob_ids) {
+                    if !store.has_blob(*b)? {
+                        missing.insert(*b);
+                    }
+                }
+                missing
+            };
+            // 不在网络等待期间占用数据库事务。临时文件只含密文，一次只装入一个附件。
+            let mut files = Vec::new();
+            let mut downloaded = HashSet::new();
+            for b in missing {
+                use std::io::{Seek, Write};
+                let ct = remote.get_blob(b).await?;
+                let mut f = tempfile::tempfile().map_err(|e| AgentError::io("暂存附件", e))?;
+                f.write_all(&ct)
+                    .and_then(|_| f.rewind())
+                    .map_err(|e| AgentError::io("暂存附件", e))?;
+                files.push((b, f));
+                downloaded.insert(b);
+            }
+            {
+                let mut st = lock(&self.state);
+                let u = st.as_mut().ok_or_else(AgentError::locked)?;
+                let store = lock(&self.store);
+                let mut dropped = 0usize;
+                let result = store.atomic(|| {
+                    check_page(&store, &resp.changes, &resp.purged)?;
+                    let mut changed = false;
+                    let mut stash: BTreeMap<Uuid, Vec<VersionRow>> = BTreeMap::new();
+                    for (b, mut f) in files {
+                        use std::io::Read;
+                        let mut ct = Vec::new();
+                        f.read_to_end(&mut ct)
+                            .map_err(|e| AgentError::io("读取暂存附件", e))?;
+                        store.put_blob(b, &ct, true)?;
+                    }
+                    let mut same_tombs = HashSet::new();
+                    for c in &resp.changes {
+                        let row = row_from_change(c);
+                        if store.record(c.record_id)?.is_some_and(|r| r.purged)
+                            && store.version(c.record_id, c.version)?.is_some()
+                        {
+                            same_tombs.insert((c.record_id, c.version));
+                            continue;
+                        }
+                        if let Some(local) = store.version(c.record_id, c.version)? {
+                            if !store.is_pending(c.record_id, c.version)? {
+                                continue;
+                            }
+                            if same_content(&local, c) {
+                                store.mark_pushed(c.record_id, c.version)?;
+                                continue;
+                            }
+                            let taken = store.drain_pending(c.record_id)?;
+                            stash.insert(c.record_id, taken);
+                        }
+                        store.add_rows(&[row], false)?;
+                        pulled += 1;
+                        changed = true;
+                    }
+                    // 墓碑：先条目后钥匙（服务端保证同一页里按这个顺序）。验证要用本页刚写入的分组钥匙。
+                    let now = self.now();
+                    if resp.changes.iter().any(|c| c.purged) {
+                        u.reload(&store)?;
+                    }
+                    let mut verified_keys = HashSet::new();
+                    for c in resp.changes.iter().filter(|c| c.purged) {
+                        let id = c.record_id;
+                        if c.kind == RecordKind::ItemKey {
+                            // 钥匙记录只跟着同页已验证通过的条目墓碑一起删（原样重发的除外）。
+                            let already_same = same_tombs.contains(&(id, c.version));
+                            if !verified_keys.contains(&id) && !already_same {
+                                return Err(tamper(id, "对应的条目没有可验证的墓碑"));
+                            }
+                            if !already_same {
+                                store.purge_record(id, c.version)?;
+                                changed = true;
+                            }
+                            continue;
+                        }
+                        let item = u
+                            .open_tombstone(&store, &row_from_change(c))
+                            .map_err(|_| tamper(id, "墓碑用条目钥匙解不开"))?;
+                        if !item.permits_purge(now) {
+                            return Err(tamper(id, "墓碑既不是彻底删除，也没在回收站里满 30 天"));
+                        }
+                        verified_keys.insert(key_record_id(id));
+                        if !store.record(id)?.is_some_and(|r| r.purged) {
+                            dropped += u.bury_local(&store, id, c.version)?;
+                            changed = true;
+                        }
+                        stash.remove(&id);
+                        stash.remove(&key_record_id(id));
+                    }
+                    if !stash.is_empty() {
+                        // 远端可能在本页新建分组后马上把条目移进来。
+                        u.reload(&store)?;
+                        if !u.broken.is_empty() {
+                            return Err(rollback("服务端记录缺少钥匙或无法解密".into()));
+                        }
+                        resolve_conflicts(self, u, &store, stash)?;
+                    }
+                    if changed {
+                        u.reload(&store)?;
+                        if !u.broken.is_empty() {
+                            return Err(rollback("服务端记录缺少钥匙或无法解密".into()));
+                        }
+                        for c in &resp.changes {
+                            if c.purged || store.record(c.record_id)?.is_some_and(|r| r.purged) {
+                                continue;
+                            }
+                            match c.kind {
+                                RecordKind::Item => {
+                                    let it =
+                                        u.open_item_row(&row_from_change(c)).map_err(|_| {
+                                            rollback("服务端条目缺少钥匙或无法解密".into())
+                                        })?;
+                                    if it.trashed != c.trashed || it.blob_ids() != c.blob_ids {
+                                        return Err(rollback("条目元数据和密文不符".into()));
+                                    }
+                                    for a in &it.attachments {
+                                        if downloaded.remove(&a.blob_id) {
+                                            let data = store
+                                                .blob(a.blob_id)?
+                                                .ok_or_else(|| AgentError::internal("附件缺失"))?;
+                                            let clear = pw_core::keys::open_attachment(
+                                                &a.key,
+                                                u.account_id(),
+                                                a.blob_id,
+                                                &data,
+                                            )
+                                            .map_err(|_| rollback("服务端附件无法解密".into()))?;
+                                            if clear.len() as u64 != a.size {
+                                                return Err(rollback("附件大小不符".into()));
+                                            }
+                                        }
+                                    }
+                                }
+                                RecordKind::Group => {
+                                    u.open_group_row(&row_from_change(c)).map_err(|_| {
+                                        rollback("服务端分组缺少钥匙或无法解密".into())
+                                    })?;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if !downloaded.is_empty() {
+                            return Err(rollback("附件引用不符".into()));
+                        }
+                        store.meta_set_time(meta::CHANGED, self.now())?;
+                    }
+                    store.meta_set(meta::CURSOR, &resp.next_seq.to_string())
+                });
+                if let Err(e) = result {
+                    if u.reload(&store).is_err() {
+                        *st = None;
+                    }
+                    return Err(e);
+                }
+                if dropped > 0 {
+                    tracing::warn!(
+                        "有条目已在别的设备上彻底删除，本机 {dropped} 个还没推上去的修改随之丢弃"
+                    );
+                }
+            }
+            cursor = resp.next_seq;
+            if !resp.more {
+                break;
+            }
+        }
+        Ok(pulled)
+    }
+
+    /// 推送发件箱。返回 (推上去的版本数, 是否遇到冲突)。
+    async fn push(&self, remote: &dyn Remote) -> AgentResult<(u64, bool)> {
+        let rows = lock(&self.store).pending()?;
+        let mut pushed = 0;
+        let mut uploaded: HashSet<Uuid> = HashSet::new();
+        for row in rows {
+            for b in &row.blob_ids {
+                if uploaded.contains(b) || lock(&self.store).blob_uploaded(*b)? {
+                    continue;
+                }
+                let ct = lock(&self.store)
+                    .blob(*b)?
+                    .ok_or_else(|| AgentError::internal(format!("本机缺少附件 {b}")))?;
+                match remote.put_blob(*b, ct).await {
+                    Ok(()) => {}
+                    Err(RemoteError::Api {
+                        code: ErrorCode::BlobExists,
+                        ..
+                    }) => {
+                        let got = remote.get_blob(*b).await?;
+                        if lock(&self.store).blob(*b)?.as_ref() != Some(&got) {
+                            return Err(rollback("同编号附件内容不符".into()));
+                        }
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+                lock(&self.store).mark_blob_uploaded(*b)?;
+                uploaded.insert(*b);
+            }
+            let req = PutVersionRequest {
+                kind: row.kind,
+                group_id: row.group_id,
+                base_version: row.version - 1,
+                version: row.version,
+                ciphertext: Base64Url::new(row.ciphertext.clone()),
+                trashed: row.trashed,
+                blob_ids: row.blob_ids.clone(),
+                purged: false,
+            };
+            match remote.put_version(row.record_id, &req).await {
+                Ok(_) => {
+                    lock(&self.store).mark_pushed(row.record_id, row.version)?;
+                    pushed += 1;
+                }
+                Err(RemoteError::VersionConflict(cur)) => {
+                    let seen = lock(&self.store)
+                        .record(row.record_id)?
+                        .map(|r| r.seen_max)
+                        .unwrap_or(0);
+                    if let Some(c) = cur {
+                        if c < seen {
+                            return Err(rollback(format!(
+                                "服务端说记录 {} 最新是第 {c} 版，但本机见过第 {seen} 版：可能被回滚",
+                                row.record_id
+                            )));
+                        }
+                    }
+                    return Ok((pushed, true));
+                }
+                Err(
+                    e @ RemoteError::Api {
+                        code: ErrorCode::NotFound,
+                        ..
+                    },
+                ) => {
+                    for b in &row.blob_ids {
+                        lock(&self.store).retry_blob(*b)?;
+                    }
+                    return Err(e.into());
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok((pushed, false))
+    }
+}
+
+/// 墓碑不引用附件：服务端把墓碑改写成 `blob_ids` 为空，本机墓碑也清空，所以墓碑不比较附件。
+fn same_content(row: &VersionRow, c: &Change) -> bool {
+    row.ciphertext == c.ciphertext.as_bytes()
+        && row.kind == c.kind
+        && row.group_id == c.group_id
+        && row.trashed == c.trashed
+        && (c.purged || row.blob_ids == c.blob_ids)
+}
+/// 整页检查防回滚：不写库。
+fn check_page(store: &Store, changes: &[Change], purged: &[Uuid]) -> AgentResult<()> {
+    let mut highest: BTreeMap<Uuid, (Option<u64>, RecordKind, bool)> = BTreeMap::new();
+    let mut purged_item_keys: HashSet<Uuid> = HashSet::new();
+    for c in changes {
+        let r = store.record(c.record_id)?;
+        let seen = r.as_ref().map_or(0, |r| r.seen_max);
+        let prev = highest.entry(c.record_id).or_insert((None, c.kind, false));
+        // 墓碑的旧版本已被服务端删掉，版本号可以跳；但墓碑之后不能再有版本。
+        if prev.1 != c.kind
+            || prev.2
+            || r.as_ref().is_some_and(|r| r.kind != c.kind)
+            || c.version > i64::MAX as u64
+            || prev
+                .0
+                .is_some_and(|v| c.version != v + 1 && !(c.purged && c.version > v))
+            || (prev.0.is_none() && c.version > seen.saturating_add(1) && !c.purged)
+        {
+            return Err(rollback("版本缺失、重复或记录类型变化".into()));
+        }
+        prev.0 = Some(c.version);
+        prev.2 = c.purged;
+        if c.version == 0 {
+            return Err(rollback(format!("记录 {} 的版本号为 0", c.record_id)));
+        }
+        let same_existing_tomb = r.as_ref().is_some_and(|r| r.purged)
+            && store
+                .version(c.record_id, c.version)?
+                .is_some_and(|local| same_content(&local, c));
+        if c.purged {
+            if !matches!(c.kind, RecordKind::Item | RecordKind::ItemKey) {
+                return Err(tamper(c.record_id, "分组不会被彻底删除"));
+            }
+            if c.kind == RecordKind::Item && !c.trashed {
+                return Err(tamper(c.record_id, "墓碑不在回收站状态"));
+            }
+            if !c.blob_ids.is_empty() {
+                return Err(tamper(c.record_id, "墓碑还引用附件"));
+            }
+            // 墓碑必须是本机见过的最新一版或更新的版本，不能拿回收站里的旧版本冒充。
+            if c.version < seen {
+                return Err(tamper(c.record_id, "墓碑比本机见过的版本旧"));
+            }
+            match c.kind {
+                RecordKind::Item => {
+                    purged_item_keys.insert(key_record_id(c.record_id));
+                }
+                RecordKind::ItemKey
+                    if !same_existing_tomb && !purged_item_keys.contains(&c.record_id) =>
+                {
+                    return Err(tamper(c.record_id, "对应的条目没有可验证的墓碑"));
+                }
+                _ => {}
+            }
+        }
+        if let Some(r) = r.as_ref().filter(|r| r.purged) {
+            // 已彻底删除的记录：同一版墓碑可以重发；同页带对应条目墓碑时，钥匙记录可以换成更新的墓碑。
+            if !same_existing_tomb
+                && !(c.purged
+                    && c.kind == RecordKind::ItemKey
+                    && c.version > r.latest
+                    && purged_item_keys.contains(&c.record_id))
+            {
+                return Err(rollback(format!(
+                    "记录 {} 已彻底删除，服务端却又给了第 {} 版",
+                    c.record_id, c.version
+                )));
+            }
+            continue;
+        }
+        match store.version(c.record_id, c.version)? {
+            Some(local) => {
+                let pending = store.is_pending(c.record_id, c.version)?;
+                if !pending && !same_content(&local, c) {
+                    return Err(rollback(format!(
+                        "服务端给的记录 {} 第 {} 版和本机已确认的内容不同：可能被调包或回滚",
+                        c.record_id, c.version
+                    )));
+                }
+            }
+            None => {
+                let seen = store.record(c.record_id)?.map(|r| r.seen_max).unwrap_or(0);
+                if c.version <= seen {
+                    return Err(rollback(format!(
+                        "服务端给的记录 {} 是第 {} 版，但本机见过第 {seen} 版：可能被回滚",
+                        c.record_id, c.version
+                    )));
+                }
+            }
+        }
+    }
+    // `purged` 只是提示：本机有、或本页刚收到非墓碑版本、本页又没有墓碑的，按篡改报警。
+    for id in purged {
+        if changes.iter().any(|c| c.purged && c.record_id == *id) {
+            continue;
+        }
+        if store.record(*id)?.is_some_and(|r| !r.purged)
+            || highest.get(id).is_some_and(|&(_, _, is_purged)| !is_purged)
+        {
+            return Err(tamper(*id, "没有给出可验证的墓碑"));
+        }
+    }
+    Ok(())
+}
+
+/// 处理冲突：`stash` 是被服务端版本顶掉的本机待推送版本（按记录）。
+fn resolve_conflicts(
+    agent: &Agent,
+    u: &mut Unlocked,
+    store: &Store,
+    stash: BTreeMap<Uuid, Vec<VersionRow>>,
+) -> AgentResult<()> {
+    let now = agent.now();
+    let mut rng = lock(&agent.rng);
+    // 先补回离线换组的所有包装，之后再按最终胜者对齐钥匙。
+    for (id, rows) in &stash {
+        for row in rows.iter().filter(|r| r.kind == RecordKind::ItemKey) {
+            let mut row = row.clone();
+            row.version =
+                pw_core::record::next_version(store.latest(*id)?.map_or(0, |v| v.version))?;
+            store.add_rows(&[row], true)?;
+        }
+    }
+    for (id, rows) in stash {
+        let Some(last) = rows.last() else { continue };
+        let Some(server) = store.latest(id)? else {
+            continue;
+        };
+        match last.kind {
+            RecordKind::Item => {
+                let remote = u
+                    .open_item_row(&server)
+                    .map_err(|_| rollback("服务端条目缺少钥匙或无法解密".into()))?;
+                let local = u.open_item_row(last)?;
+                for row in &rows {
+                    let item = u.open_item_row(row)?;
+                    u.put_item_raw(store, true, id, &item, row.group_id, now, &mut rng)?;
+                }
+                let (group, trash) = if pick_item_winner(&local, &remote) == Side::Remote {
+                    u.put_item_raw(store, true, id, &remote, server.group_id, now, &mut rng)?;
+                    (server.group_id, remote.trashed)
+                } else {
+                    (last.group_id, local.trashed)
+                };
+                u.reconcile_item_key(store, true, id, group, trash, now, &mut rng)?;
+            }
+            RecordKind::Group => {
+                let remote = u
+                    .open_group_row(&server)
+                    .map_err(|_| rollback("服务端分组缺少钥匙或无法解密".into()))?;
+                let local = u.open_group_row(last)?;
+                for row in &rows {
+                    u.put_group_raw(store, true, id, &u.open_group_row(row)?, now, &mut rng)?;
+                }
+                if pick_group_winner(&local, &remote) == Side::Remote {
+                    u.put_group_raw(store, true, id, &remote, now, &mut rng)?;
+                }
+            }
+            RecordKind::GroupKey | RecordKind::ItemKey => {}
+        }
+    }
+    Ok(())
+}

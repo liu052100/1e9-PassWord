@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>条目列表与搜索 · 方向 C 极光棱镜焦散 · 1e9-PassWord</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="../shared/app.js"></script>
+</head>
+<body>
+  <div class="prism-stage">
+    <header class="demo-topbar">
+      <div class="demo-brand">
+        <span class="demo-dir-tag">方向 C · 极光棱镜焦散</span>
+        <span>1e9-PassWord 样稿</span>
+      </div>
+      <nav class="demo-nav" aria-label="样稿页面切换">
+        <a href="../index.html" data-keep-theme>← 对比总览</a>
+        <a href="setup.html" data-keep-theme>1. 首次向导</a>
+        <a href="unlock.html" data-keep-theme>2. 解锁页</a>
+        <a href="list.html" class="is-current" data-keep-theme>3. 列表与搜索</a>
+        <a href="detail.html" data-keep-theme>4. 详情与编辑</a>
+        <a href="popup.html" data-keep-theme>5. 插件弹窗</a>
+      </nav>
+      <div class="demo-actions">
+        <div class="mode-demo-pill" role="group" aria-label="切换本地模式或同步模式状态演示">
+          <button type="button" class="is-active" data-vault-mode="local" aria-pressed="true">本地模式</button>
+          <button type="button" data-vault-mode="sync" aria-pressed="false">同步模式</button>
+        </div>
+        <button type="button" class="theme-switch-btn" data-action="toggle-theme">
+          <span class="js-icon-sun">☀</span>
+          <span class="js-icon-moon" style="display:none">☾</span>
+          <span class="js-theme-label">浅色</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="prism-surface prism-window" aria-label="1e9-PassWord 棱镜列表主舞台">
+      <!-- 顶部灵动棱镜胶囊岛 -->
+      <div class="dynamic-capsule-bar">
+        <div style="display:flex;align-items:center;gap:8px">
+          <strong style="font-size:15px">1e9-PassWord</strong>
+          <span class="badge badge-ok">pw agent 在线</span>
+        </div>
+        <div class="dynamic-capsule">
+          <span class="js-vault-mode-status" style="color:var(--accent-text)">本地 · 上次备份 今天 09:12</span>
+          <span>·</span>
+          <span>SSH 代理已就绪</span>
+        </div>
+        <div style="display:flex;gap:8px">
+          <a href="unlock.html" class="btn btn-prism btn-sm" data-keep-theme>手动锁定</a>
+          <a href="detail.html" class="btn btn-primary btn-sm" data-keep-theme>+ 新建条目</a>
+        </div>
+      </div>
+
+      <div class="prism-list-layout">
+        <!-- 左侧胶囊分组轨 -->
+        <aside class="prism-card prism-rail" aria-label="分组导航">
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <div style="font-size:11.5px;font-weight:700;color:var(--ink-3);padding:4px 10px">分组空间</div>
+            <button type="button" class="p-nav-item is-active" data-filter-group="all">
+              <span>✦ 全部条目</span><span>8</span>
+            </button>
+            <button type="button" class="p-nav-item" data-filter-group="个人">
+              <span>○ 个人</span><span>3</span>
+            </button>
+            <button type="button" class="p-nav-item" data-filter-group="公司">
+              <span>◆ 公司 <span class="badge badge-warn" style="padding:0 5px;font-size:10px">高敏</span></span>
+              <span>2</span>
+            </button>
+            <button type="button" class="p-nav-item" data-filter-group="项目-ycc">
+              <span>◇ 项目-ycc</span><span>2</span>
+            </button>
+            <button type="button" class="p-nav-item" data-filter-group="基础设施">
+              <span>⬡ 基础设施</span><span>1</span>
+            </button>
+
+            <div style="font-size:11.5px;font-weight:700;color:var(--ink-3);padding:12px 10px 4px">数据治理</div>
+            <a href="detail.html" class="p-nav-item" style="text-decoration:none" data-keep-theme>
+              <span>◷ 访问日志</span><span>14</span>
+            </a>
+            <button type="button" class="p-nav-item" onclick="PWShowToast('回收站 2 条记录将在 30 天后彻底清除')">
+              <span>⌫ 回收站</span><span>2</span>
+            </button>
+          </div>
+
+          <!-- 侧栏底部状态卡：同步模式 vs 本地备份模式 -->
+          <div style="padding:12px;border-radius:13px;background:var(--opal-strong);border:1px solid var(--prism-line);font-size:12px">
+            <div style="font-weight:700;color:var(--accent-text)" class="js-vault-mode-status">本地 · 上次备份 今天 09:12</div>
+            <div style="color:var(--ink-2);margin-top:3px;font-size:11.5px" class="js-vault-mode-sub">仅本地模式（无需服务器） · 自动备份保留 30 份</div>
+          </div>
+        </aside>
+
+        <!-- 中央舞台：搜索 + 置顶磁贴 + 光谱分级列表 -->
+        <section style="display:flex;flex-direction:column;gap:12px">
+          <div class="prism-input-wrap">
+            <span style="color:var(--ink-3);margin-right:6px">⌕</span>
+            <input id="vault-search" type="search" class="prism-input" placeholder="搜索标题、网址、模板或 pw:// 引用 (Ctrl+K)…" aria-label="搜索条目" />
+            <div style="display:flex;gap:4px;padding-right:4px">
+              <button type="button" class="btn btn-prism btn-sm is-active" data-filter-tpl="all">全部</button>
+              <button type="button" class="btn btn-prism btn-sm" data-filter-tpl="登录">登录</button>
+              <button type="button" class="btn btn-prism btn-sm" data-filter-tpl="API 密钥">API</button>
+              <button type="button" class="btn btn-prism btn-sm" data-filter-tpl="数据库">数据库</button>
+              <button type="button" class="btn btn-prism btn-sm" data-filter-tpl="SSH 密钥">SSH</button>
+            </div>
+          </div>
+
+          <!-- 置顶棱镜快捷磁贴（琥珀边框直接标识高敏感） -->
+          <div class="pinned-tiles-row" aria-label="高频快捷访问">
+            <div class="prism-card is-high-prism pinned-tile">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <span class="badge badge-warn">高敏感 · 琥珀环</span>
+                <span style="font-size:11.5px;color:var(--ink-3)">公司</span>
+              </div>
+              <strong style="font-size:13.5px">公司 VPN 核心网关</strong>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:2px">
+                <span style="font-size:11.5px;color:var(--ink-2)">482 915</span>
+                <a href="detail.html" style="font-size:12px;color:var(--accent-text);font-weight:700;text-decoration:none" data-keep-theme>打开 →</a>
+              </div>
+            </div>
+
+            <div class="prism-card pinned-tile">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <span class="badge badge-accent">2FA 实时</span>
+                <span style="font-size:11.5px;color:var(--ink-3)">个人</span>
+              </div>
+              <strong style="font-size:13.5px">GitHub 个人主账号</strong>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:2px">
+                <span style="font-size:11.5px;color:var(--ink-2)">github.com</span>
+                <button type="button" class="btn btn-prism btn-sm" style="padding:2px 8px" data-copy="GitHub 密码" data-secret="true">复制</button>
+              </div>
+            </div>
+
+            <div class="prism-card pinned-tile">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <span class="badge badge-ok">AI 可读</span>
+                <span style="font-size:11.5px;color:var(--ink-3)">项目-ycc</span>
+              </div>
+              <strong style="font-size:13.5px">测试库 (PostgreSQL)</strong>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:2px">
+                <span style="font-size:11.5px;color:var(--ink-2);font-family:var(--font-mono)">pw://项目-ycc/…</span>
+                <button type="button" class="btn btn-prism btn-sm" style="padding:2px 8px" data-copy="pw://项目-ycc/测试库/连接串">引用</button>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--ink-3);font-weight:700;padding:0 4px">
+            <span id="current-group-heading">全部条目</span>
+            <span id="list-visible-count">8 项</span>
+          </div>
+
+          <!-- 主列表 -->
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <article class="prism-card is-high-prism prism-item-row js-vault-item is-selected" data-id="corp-vpn" data-group="公司" data-template="登录">
+              <div>
+                <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+                  <strong style="font-size:14px">公司 VPN 核心网关</strong>
+                  <span class="badge badge-warn">高敏感</span>
+                  <span class="badge badge-neutral">登录</span>
+                </div>
+                <div style="font-size:12.5px;color:var(--ink-2)">lin.zhou@corp-demo.internal · vpn.corp-demo.internal</div>
+              </div>
+              <div style="display:flex;gap:6px">
+                <button type="button" class="btn btn-prism btn-sm" data-copy="VPN 密码" data-secret="true" data-high-sensitive="true">复制密码</button>
+                <a href="detail.html" class="btn btn-prism btn-sm" data-keep-theme>详情</a>
+              </div>
+            </article>
+
+            <article class="prism-card prism-item-row js-vault-item" data-id="github-main" data-group="个人" data-template="登录">
+              <div>
+                <div style="display:flex;align-items:center;gap:7px">
+                  <strong style="font-size:14px">GitHub 个人主账号</strong>
+                  <span class="badge badge-accent">TOTP 739 204</span>
+                  <span class="badge badge-neutral">登录</span>
+                </div>
+                <div style="font-size:12.5px;color:var(--ink-2)">dev_lin@example.org · github.com</div>
+              </div>
+              <div style="display:flex;gap:6px">
+                <button type="button" class="btn btn-prism btn-sm" data-copy="GitHub 密码" data-secret="true">复制密码</button>
+                <a href="detail.html" class="btn btn-prism btn-sm" data-keep-theme>详情</a>
+              </div>
+            </article>
+
+            <article class="prism-card is-high-prism prism-item-row js-vault-item" data-id="aliyun-ram" data-group="公司" data-template="API 密钥">
+              <div>
+                <div style="display:flex;align-items:center;gap:7px">
+                  <strong style="font-size:14px">阿里云 RAM 主控密钥</strong>
+                  <span class="badge badge-warn">高敏感</span>
+                  <span class="badge badge-neutral">API 密钥</span>
+                </div>
+                <div style="font-size:12.5px;color:var(--ink-2)">LTAI5tDemoFakeKey9921 · 到期 2027-03-01</div>
+              </div>
+              <button type="button" class="btn btn-prism btn-sm" data-copy="pw://公司/阿里云 RAM 主控密钥/密钥">复制引用</button>
+            </article>
+
+            <article class="prism-card prism-item-row js-vault-item" data-id="ycc-pg" data-group="项目-ycc" data-template="数据库">
+              <div>
+                <div style="display:flex;align-items:center;gap:7px">
+                  <strong style="font-size:14px">测试库 (PostgreSQL 16)</strong>
+                  <span class="badge badge-ok">AI 可读</span>
+                  <span class="badge badge-neutral">数据库</span>
+                </div>
+                <div style="font-size:12.5px;color:var(--ink-2)">10.24.0.18:5432 / ycc_staging</div>
+              </div>
+              <button type="button" class="btn btn-prism btn-sm" data-copy="pw://项目-ycc/测试库/连接串">复制引用</button>
+            </article>
+
+            <article class="prism-card is-high-prism prism-item-row js-vault-item" data-id="ssh-standby" data-group="基础设施" data-template="SSH 密钥">
+              <div>
+                <div style="display:flex;align-items:center;gap:7px">
+                  <strong style="font-size:14px">备用同步机 SSH 主密钥</strong>
+                  <span class="badge badge-warn">高敏感 · 签名确认</span>
+                  <span class="badge badge-neutral">SSH 密钥</span>
+                </div>
+                <div style="font-size:12.5px;color:var(--ink-2)">ed25519 · SHA256:xK9pFakeDemoFingerprint77</div>
+              </div>
+              <button type="button" class="btn btn-prism btn-sm" data-copy="SSH 公钥">复制公钥</button>
+            </article>
+
+            <article class="prism-card prism-item-row js-vault-item" data-id="openai-dev" data-group="个人" data-template="API 密钥">
+              <div>
+                <div style="display:flex;align-items:center;gap:7px">
+                  <strong style="font-size:14px">OpenAI 开发沙盒密钥</strong>
+                  <span class="badge badge-ok">AI 可读</span>
+                  <span class="badge badge-neutral">API 密钥</span>
+                </div>
+                <div style="font-size:12.5px;color:var(--ink-2)">pw://个人/OpenAI/密钥 · 月度限额 $20</div>
+              </div>
+              <button type="button" class="btn btn-prism btn-sm" data-copy="pw://个人/OpenAI/密钥">复制引用</button>
+            </article>
+
+            <article class="prism-card prism-item-row js-vault-item" data-id="ci-server" data-group="项目-ycc" data-template="服务器">
+              <div>
+                <div style="display:flex;align-items:center;gap:7px">
+                  <strong style="font-size:14px">Linux Mint 构建测试机</strong>
+                  <span class="badge badge-neutral">服务器</span>
+                </div>
+                <div style="font-size:12.5px;color:var(--ink-2)">192.168.50.21:22 · ci-runner</div>
+              </div>
+              <button type="button" class="btn btn-prism btn-sm" data-copy="服务器密码" data-secret="true">复制密码</button>
+            </article>
+
+            <article class="prism-card prism-item-row js-vault-item" data-id="emergency-note" data-group="个人" data-template="安全笔记">
+              <div>
+                <div style="display:flex;align-items:center;gap:7px">
+                  <strong style="font-size:14px">应急卡与新设备配对备忘</strong>
+                  <span class="badge badge-neutral">安全笔记</span>
+                </div>
+                <div style="font-size:12.5px;color:var(--ink-2)">离线应急卡存放与新设备 pw join 6 位码批准流程</div>
+              </div>
+              <a href="detail.html" class="btn btn-prism btn-sm" data-keep-theme>查看</a>
+            </article>
+
+            <div id="list-empty-state" style="display:none;padding:26px;text-align:center;color:var(--ink-2)">
+              没有找到匹配的条目。
+            </div>
+          </div>
+        </section>
+
+        <!-- 右侧焦点预览舱 -->
+        <aside class="prism-card" style="padding:18px;display:flex;flex-direction:column;justify-content:space-between;gap:14px" aria-label="焦点预览">
+          <div>
+            <span class="badge badge-accent">焦点检视</span>
+            <h2 id="preview-title" style="margin:8px 0 4px;font-size:18px">公司 VPN 核心网关</h2>
+            <div id="preview-meta" style="font-size:12.5px;color:var(--ink-2);margin-bottom:10px">公司 · 登录 · v4</div>
+
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px">
+              <span id="preview-sens" class="badge badge-warn">高敏感 · 每次读取需本机确认</span>
+              <span id="preview-ai" class="badge badge-neutral">AI 可读：关闭</span>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:9px;font-size:12.5px">
+              <div style="padding:10px;border-radius:12px;background:var(--opal-strong);border:1px solid var(--prism-line)">
+                <div style="color:var(--ink-3);font-weight:700;font-size:11px">账号</div>
+                <div id="preview-user" style="color:var(--ink-1)">lin.zhou@corp-demo.internal</div>
+              </div>
+              <div style="padding:10px;border-radius:12px;background:var(--opal-strong);border:1px solid var(--prism-line)">
+                <div style="color:var(--ink-3);font-weight:700;font-size:11px">网址</div>
+                <div id="preview-url" style="color:var(--ink-1)">https://vpn.corp-demo.internal</div>
+              </div>
+              <div style="padding:10px;border-radius:12px;background:var(--opal-strong);border:1px solid var(--prism-line)">
+                <div style="color:var(--ink-3);font-weight:700;font-size:11px">pw:// 引用</div>
+                <div id="preview-ref" style="font-family:var(--font-mono);font-size:12px;word-break:break-all">pw://公司/公司 VPN 核心网关/密码</div>
+              </div>
+              <div style="padding:10px;border-radius:12px;background:var(--opal-strong);border:1px solid var(--prism-line)">
+                <div style="color:var(--ink-3);font-weight:700;font-size:11px">最近修订</div>
+                <div id="preview-updated">今天 09:40 · Windows 11</div>
+              </div>
+            </div>
+          </div>
+
+          <a href="detail.html" class="btn btn-primary" style="width:100%" data-keep-theme>打开 Bento 详情与编辑 →</a>
+        </aside>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

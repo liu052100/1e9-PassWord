@@ -1,0 +1,318 @@
+import { invoke as invokeTauri } from "@tauri-apps/api/core";
+import {
+  createMockAgent,
+  defaultEndpointLabel,
+  detectDesktopOs,
+  translateErrorMessage,
+  type FieldTarget,
+  type HighSensitivityPromptInfo,
+  type Mode,
+  type PasswordPolicy,
+  type Request,
+  type Response
+} from "@1e9pw/ui-shared";
+
+/** 只有测试 / 开发构建（vite --mode mock 或 vite dev）才带假 agent 和假数据；正式构建里是 false，相关代码整个被摇掉。 */
+declare const __PW_DESKTOP_MOCK__: boolean;
+
+function normalizeResponseError(res: Response): Response {
+  if (res.type === "error") {
+    return {
+      ...res,
+      message: translateErrorMessage(res.code, res.message)
+    };
+  }
+  return res;
+}
+
+export interface DesktopInfo {
+  platform: string;
+  material: "mica" | "none";
+  pipe_path: string;
+  mock_mode: boolean;
+}
+
+export type SecretCopySource =
+  | { source: "field"; item_id: string; field_id: string; version?: number }
+  | { source: "totp"; target: FieldTarget }
+  | { source: "generated_password"; policy?: PasswordPolicy };
+
+export class AgentOfflineError extends Error {
+  readonly endpoint: string;
+  readonly detail: string;
+  constructor(endpoint: string, detail: string) {
+    super(`后台程序未运行（${endpoint}）：${detail}`);
+    this.name = "AgentOfflineError";
+    this.endpoint = endpoint;
+    this.detail = detail;
+  }
+}
+
+export interface DesktopBridge {
+  isTauri: boolean;
+  getDesktopInfo(): Promise<DesktopInfo>;
+  request(req: Request): Promise<Response>;
+  startAgent(): Promise<void>;
+  copySecret(src: SecretCopySource): Promise<number>;
+  /** 复制前端已经持有的机密文本（如初始化刚拿到的额外密钥）：同样排除剪贴板历史并 30 秒后清除。 */
+  copySecretText(text: string): Promise<number>;
+  copyPlain(text: string): Promise<void>;
+  pickOpenFile(title: string, extensions: string[]): Promise<string | null>;
+  pickSaveFile(title: string, defaultName: string): Promise<string | null>;
+  pickFolder(title: string): Promise<string | null>;
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function createDesktopBridge(
+  onConfirmHighSensitivity?: (info: HighSensitivityPromptInfo) => Promise<boolean>
+): DesktopBridge {
+  if (isTauriRuntime()) {
+    return {
+      isTauri: true,
+      getDesktopInfo: () => invokeTauri<DesktopInfo>("desktop_info"),
+      async request(req: Request): Promise<Response> {
+        try {
+          const res = await invokeTauri<Response>("agent_request", { request: req });
+          return normalizeResponseError(res);
+        } catch (err: unknown) {
+          if (err && typeof err === "object" && "kind" in err) {
+            const te = err as { kind: string; endpoint?: string; detail?: string; message?: string };
+            if (te.kind === "agent_offline") {
+              throw new AgentOfflineError(te.endpoint ?? defaultEndpointLabel(), te.detail ?? "未连接");
+            }
+            throw new Error(te.message ?? te.detail ?? "本机通道通讯失败");
+          }
+          throw err instanceof Error ? err : new Error(String(err));
+        }
+      },
+      async startAgent(): Promise<void> {
+        await invokeTauri("start_agent");
+      },
+      async copySecret(src: SecretCopySource): Promise<number> {
+        const ack = await invokeTauri<{ clear_after_secs: number }>("copy_secret", { source: src });
+        return ack.clear_after_secs;
+      },
+      async copySecretText(text: string): Promise<number> {
+        const ack = await invokeTauri<{ clear_after_secs: number }>("copy_secret_text", { text });
+        return ack.clear_after_secs;
+      },
+      async copyPlain(text: string): Promise<void> {
+        await invokeTauri("copy_plain", { text });
+      },
+      pickOpenFile: (title, extensions) =>
+        invokeTauri<string | null>("pick_open_file", { title, extensions }),
+      pickSaveFile: (title, defaultName) =>
+        invokeTauri<string | null>("pick_save_file", { title, defaultName }),
+      pickFolder: (title) => invokeTauri<string | null>("pick_folder", { title })
+    };
+  }
+
+  if (__PW_DESKTOP_MOCK__) {
+    return createMockBridge(onConfirmHighSensitivity);
+  }
+  return createUnavailableBridge();
+}
+
+/** 正式构建在普通浏览器里打开时：没有本机通道，也不提供任何假数据。 */
+function createUnavailableBridge(): DesktopBridge {
+  const fail = async (): Promise<never> => {
+    throw new AgentOfflineError(defaultEndpointLabel(), "请在 1e9-PassWord 桌面程序中打开");
+  };
+  return {
+    isTauri: false,
+    async getDesktopInfo(): Promise<DesktopInfo> {
+      return { platform: detectDesktopOs(), material: "none", pipe_path: defaultEndpointLabel(), mock_mode: false };
+    },
+    request: fail,
+    startAgent: fail,
+    copySecret: fail,
+    copySecretText: fail,
+    copyPlain: fail,
+    pickOpenFile: async () => null,
+    pickSaveFile: async () => null,
+    pickFolder: async () => null
+  };
+}
+
+function createMockBridge(
+  onConfirmHighSensitivity?: (info: HighSensitivityPromptInfo) => Promise<boolean>
+): DesktopBridge {
+  // 浏览器 / Playwright 预览与测试模式：使用共享假 agent，支持 URL 场景参数驱动
+  const params = new URLSearchParams(typeof window !== "undefined" ? window.location.search : "");
+  const scene = params.get("scene");
+  const urlMode = (params.get("mode") === "sync" ? "sync" : "local") as Mode;
+  let simulatedOffline = scene === "offline";
+  const simulateMissingPw = params.get("pw_missing") === "1";
+  // 测试用：fail_channel=set 让“切换本机接入”的请求抛异常一次（之后的查询正常）；
+  // fail_channel=all 让所有 channel_config 请求都抛异常（模拟查不到状态）
+  const failChannel = params.get("fail_channel");
+  let channelFailArmed = failChannel === "set";
+
+  const mock = createMockAgent({
+    initialized: scene === "setup" ? false : true,
+    locked: scene === "unlock" ? true : false,
+    mode: urlMode,
+    channel: "desktop",
+    onConfirmHighSensitivity
+  });
+
+  let clearTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // 测试控制台（只在假 agent 构建里存在）：让某类请求挂起、乱序或失败，并记下发出的请求。
+  // 请求分类：type；channel_config 再分 ":get" / ":set"。
+  // phase "before" = 请求还没到 agent 就挂起/失败；"after" = agent 已执行，回包挂起/丢失。
+  type Phase = "before" | "after";
+  interface Hold { id: string; key: string; phase: Phase; arrived: boolean; release?: (fail: boolean) => void; }
+  const holds: Hold[] = [];
+  const failing = new Map<string, Phase>();
+  const requestLog: { key: string; req: unknown }[] = [];
+  let holdSeq = 0;
+  const keyOf = (req: Request): string =>
+    req.type === "channel_config"
+      ? `channel_config:${req.cli !== undefined || req.mcp !== undefined ? "set" : "get"}`
+      : req.type;
+  const lostReply = () => new Error("模拟与 pw agent 的连接中断");
+  function armHold(key: string, phase: Phase, id = `h${++holdSeq}`): string {
+    holds.push({ id, key, phase, arrived: false });
+    return id;
+  }
+  for (const spec of params.getAll("hold")) {
+    // ?hold=list_groups 在页面一打开就挂起第一次该类请求，id 为 "url-<key>"
+    armHold(spec, "before", `url-${spec}`);
+  }
+  const ctl = {
+    hold: (key: string, phase: Phase = "before") => armHold(key, phase),
+    arrived: (id: string) => holds.find((h) => h.id === id)?.arrived ?? false,
+    release: (id: string, fail = false) => {
+      const h = holds.find((x) => x.id === id);
+      if (!h?.release) return false;
+      holds.splice(holds.indexOf(h), 1);
+      h.release(fail);
+      return true;
+    },
+    failWhile: (key: string, phase: Phase = "before") => void failing.set(key, phase),
+    stopFailing: (key: string) => void failing.delete(key),
+    requests: (key?: string) =>
+      JSON.parse(JSON.stringify(key ? requestLog.filter((r) => r.key === key) : requestLog)),
+    /** 绕过界面直接问 agent（改假数据或核对 agent 状态用） */
+    peek: async (req: Request) => mock.request(req, "desktop")
+  };
+  if (typeof window !== "undefined") {
+    (window as unknown as { __pwMockCtl: typeof ctl }).__pwMockCtl = ctl;
+  }
+
+  async function runWithControls(req: Request): Promise<Response> {
+    const key = keyOf(req);
+    requestLog.push({ key, req: JSON.parse(JSON.stringify(req)) });
+    const hold = holds.find((h) => h.key === key && !h.arrived);
+    const failPhase = failing.get(key);
+    if (failPhase === "before") throw lostReply();
+    const wait = (h: Hold) =>
+      new Promise<void>((resolve, reject) => {
+        h.arrived = true;
+        h.release = (fail) => (fail ? reject(lostReply()) : resolve());
+      });
+    if (hold?.phase === "before") await wait(hold);
+    const res = await mock.request(req, "desktop");
+    if (hold?.phase === "after") await wait(hold);
+    if (failPhase === "after") throw lostReply();
+    return res;
+  }
+
+  return {
+    isTauri: false,
+    async getDesktopInfo(): Promise<DesktopInfo> {
+      return {
+        platform: "linux",
+        material: "none",
+        pipe_path: defaultEndpointLabel(),
+        mock_mode: true
+      };
+    },
+    async request(req: Request): Promise<Response> {
+      if (simulatedOffline) {
+        throw new AgentOfflineError(defaultEndpointLabel(), "模拟后台代理未启动");
+      }
+      if (req.type === "channel_config") {
+        const isSet = req.cli !== undefined || req.mcp !== undefined;
+        if (failChannel === "all" && isSet) {
+          // 之后的所有查询也失败
+          channelFailArmed = true;
+        }
+        if (channelFailArmed && (isSet || failChannel === "all")) {
+          if (failChannel === "set") channelFailArmed = false;
+          throw new Error("模拟与 pw agent 的连接中断");
+        }
+      }
+      return normalizeResponseError(await runWithControls(req));
+    },
+    async startAgent(): Promise<void> {
+      if (simulateMissingPw) {
+        throw new Error(
+          "未找到 `pw` 可执行文件。请先构建/安装 `pw-cli`，将 `pw` 加入系统 PATH 或放到桌面程序同目录。"
+        );
+      }
+      simulatedOffline = false;
+    },
+    async copySecret(src: SecretCopySource): Promise<number> {
+      let req: Request;
+      if (src.source === "field") {
+        req = {
+          type: "reveal",
+          item_id: src.item_id,
+          field_ids: [src.field_id],
+          version: src.version,
+          purpose: "copy"
+        };
+      } else if (src.source === "totp") {
+        req = { type: "totp", target: src.target };
+      } else {
+        req = { type: "generate_password", ...(src.policy ?? {}) };
+      }
+      const res = await mock.request(req, "desktop");
+      let value = "";
+      if (res.type === "revealed") value = res.fields[0]?.value ?? "";
+      else if (res.type === "totp") value = res.code;
+      else if (res.type === "password") value = res.value;
+      else if (res.type === "denied") throw new Error(res.message || "已拒绝高敏感读取");
+      else if (res.type === "error") throw new Error(res.message);
+
+      return this.copySecretText(value);
+    },
+    async copySecretText(value: string): Promise<number> {
+      try {
+        await navigator.clipboard?.writeText(value);
+      } catch {
+        // 无剪贴板权限的无头浏览器环境下忽略底层写入失败
+      }
+      if (clearTimer) clearTimeout(clearTimer);
+      clearTimer = setTimeout(() => {
+        try {
+          void navigator.clipboard?.writeText("");
+        } catch {
+          // ignore
+        }
+      }, 30_000);
+      return 30;
+    },
+    async copyPlain(text: string): Promise<void> {
+      try {
+        await navigator.clipboard?.writeText(text);
+      } catch {
+        // ignore in headless test
+      }
+    },
+    async pickOpenFile(): Promise<string | null> {
+      return null;
+    },
+    async pickSaveFile(_title: string, defaultName: string): Promise<string | null> {
+      return defaultName;
+    },
+    async pickFolder(): Promise<string | null> {
+      return null;
+    }
+  };
+}

@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>首次启动向导 · 定稿融合版 (final) · 1e9-PassWord</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <link rel="stylesheet" href="layout.css" />
+  <script src="../shared/app.js"></script>
+</head>
+<body>
+  <div class="final-stage">
+    <header class="pw-island final-topbar">
+      <div style="display:flex;align-items:center;gap:10px;font-size:13px;font-weight:700">
+        <span class="pw-badge pw-badge--primary">★ 定稿规范 · final (A+B+C 融合)</span>
+        <span>1e9-PassWord</span>
+      </div>
+      <nav class="final-nav" aria-label="定稿样稿页面切换">
+        <a href="../index.html" data-keep-theme>← 对比总览</a>
+        <a href="setup.html" class="is-current" data-keep-theme>1. 首次向导</a>
+        <a href="unlock.html" data-keep-theme>2. 解锁页</a>
+        <a href="list.html" data-keep-theme>3. 列表与搜索</a>
+        <a href="detail.html" data-keep-theme>4. 详情与编辑</a>
+        <a href="popup.html" data-keep-theme>5. 插件弹窗</a>
+      </nav>
+      <div>
+        <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" data-action="toggle-theme">
+          <span class="js-icon-sun">☀</span>
+          <span class="js-icon-moon" style="display:none">☾</span>
+          <span class="js-theme-label">浅色</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="pw-window-shell final-window-shell" aria-label="1e9-PassWord 首次启动向导窗口">
+      <div class="final-titlebar">
+        <div style="display:flex;align-items:center;gap:8px;font-weight:700;color:var(--pw-ink-1)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><rect x="4" y="11" width="16" height="10" rx="3"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+          <span>1e9-PassWord · 首次初始化向导</span>
+          <span class="pw-badge pw-badge--neutral">tokens.css 标准组件</span>
+        </div>
+        <div style="display:flex;gap:10px" aria-hidden="true"><span>—</span><span>□</span><span>✕</span></div>
+      </div>
+
+      <div class="final-setup-grid">
+        <!-- 左岛：选模式 + 设主密码 -->
+        <section class="pw-island" style="padding:22px 26px;display:flex;flex-direction:column;gap:18px">
+          <div>
+            <span class="pw-badge pw-badge--primary">端到端零明文 · 本机加解密</span>
+            <h1 style="margin:8px 0 4px;font-size:var(--pw-text-xl);font-family:var(--pw-font-display)">欢迎使用 1e9-PassWord</h1>
+            <p style="margin:0;font-size:var(--pw-text-base);color:var(--pw-ink-2)">不到一分钟完成建库。本地模式与同步模式使用完全一致的加密数据格式，日后可随时无损切换。</p>
+          </div>
+
+          <div>
+            <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
+              <span class="final-step-num">1</span>
+              <strong style="font-size:15px">选择运行与存储模式</strong>
+            </div>
+            <div class="final-mode-choices" role="radiogroup" aria-label="选择运行模式">
+              <div class="pw-card final-mode-card is-selected" role="radio" aria-checked="true" tabindex="0" data-setup-mode="local">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                  <strong style="font-size:14px">仅本地使用</strong>
+                  <span class="pw-badge pw-badge--ai">推荐 · 无需服务器</span>
+                </div>
+                <div style="font-size:var(--pw-text-sm);color:var(--pw-ink-2)">
+                  密文仅存本机 SQLite。默认开启本地自动加密备份（保留最近 30 份），换电脑可用备份迁移。
+                </div>
+              </div>
+
+              <div class="pw-card final-mode-card" role="radio" aria-checked="false" tabindex="0" data-setup-mode="server">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                  <strong style="font-size:14px">连接我的服务器</strong>
+                  <span class="pw-badge pw-badge--neutral">多设备同步</span>
+                </div>
+                <div style="font-size:var(--pw-text-sm);color:var(--pw-ink-2)">
+                  连接自建 <code>pw-server</code> 同步密文（服务端看不到标题、网址与任何明文）。点击展开地址配置。
+                </div>
+              </div>
+            </div>
+
+            <div id="setup-server-fields" class="pw-card" style="display:none;flex-direction:column;gap:9px;margin-top:10px;padding:12px 14px;border-color:var(--pw-primary-border)">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <strong style="font-size:12.5px">自建同步服务端配置</strong>
+                <span class="pw-badge pw-badge--primary">首台 pw init / 新设备 pw join</span>
+              </div>
+              <div class="pw-input-group">
+                <input type="url" class="pw-input" value="https://vault.demo.example" aria-label="服务器地址" />
+              </div>
+              <div class="pw-input-group">
+                <input type="text" class="pw-input" placeholder="输入一次性初始化码，或已有设备批准的 6 位配对码" aria-label="配对码" />
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
+              <span class="final-step-num">2</span>
+              <strong style="font-size:15px">设置主密码</strong>
+              <span class="pw-badge pw-badge--amber">忘记主密码无法找回</span>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+              <div>
+                <label for="f-mp-1" style="font-size:12.5px;font-weight:600;color:var(--pw-ink-2);padding-left:6px">主密码</label>
+                <div class="pw-input-group" style="margin-top:4px">
+                  <input id="f-mp-1" type="password" class="pw-input" value="Demo-Final-Vault-2026!" />
+                  <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" data-action="toggle-input" data-target="f-mp-1">显示</button>
+                </div>
+              </div>
+              <div>
+                <label for="f-mp-2" style="font-size:12.5px;font-weight:600;color:var(--pw-ink-2);padding-left:6px">确认主密码</label>
+                <div class="pw-input-group" style="margin-top:4px">
+                  <input id="f-mp-2" type="password" class="pw-input" value="Demo-Final-Vault-2026!" />
+                </div>
+              </div>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px" aria-label="密码强度极高">
+              <span style="height:5px;border-radius:99px;background:var(--pw-ai)"></span>
+              <span style="height:5px;border-radius:99px;background:var(--pw-ai)"></span>
+              <span style="height:5px;border-radius:99px;background:var(--pw-ai)"></span>
+              <span style="height:5px;border-radius:99px;background:var(--pw-ai)"></span>
+            </div>
+            <p style="margin:6px 0 0;font-size:12px;color:var(--pw-ink-2)">
+              Argon2id 内存硬化派生 + 128 位额外密钥双重保护。解锁一次后有效至本机关机或手动锁定。
+            </p>
+          </div>
+
+          <div class="pw-card" style="padding:11px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px">
+            <div>
+              <div style="font-size:11.5px;font-weight:700;color:var(--pw-ink-3)">本地自动加密备份（两种模式均默认开启）</div>
+              <div class="pw-mono" style="font-size:12px;color:var(--pw-ink-1)">%USERPROFILE%\Documents\1e9-PassWord 备份（保留最近 30 份）</div>
+            </div>
+            <span class="pw-badge pw-badge--ai">已启用</span>
+          </div>
+        </section>
+
+        <!-- 右岛：应急卡生成（采用 C 的高敏琥珀折射边框强调机密重要性） -->
+        <aside class="pw-island" style="padding:22px 24px;display:flex;flex-direction:column;justify-content:space-between;gap:16px">
+          <div>
+            <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
+              <span class="final-step-num">3</span>
+              <strong style="font-size:15px">生成并保存离线应急卡</strong>
+            </div>
+            <p style="margin:0 0 14px;font-size:13px;color:var(--pw-ink-2)">
+              下方 128 位额外密钥仅保存在你的设备与这张应急卡上（琥珀边框标识最高机密）。迁移备份或重装系统时必须同时拥有<strong>主密码 + 额外密钥</strong>。
+            </p>
+
+            <div class="pw-card pw-card--high" style="padding:18px;display:flex;flex-direction:column;gap:11px">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <strong style="font-size:14px">1e9-PassWord 离线应急卡（演示样本）</strong>
+                <span class="pw-badge pw-badge--amber">高敏机密 · 离线保存</span>
+              </div>
+              <div>
+                <div style="font-size:11.5px;font-weight:700;color:var(--pw-ink-3);margin-bottom:4px">128 位额外密钥 (Secret Key · 虚构假数据)</div>
+                <div class="pw-mono pw-tabular" style="padding:11px 12px;border-radius:11px;background:var(--pw-glass-input-bg);border:1px solid var(--pw-amber-border);font-size:13.5px;font-weight:700;letter-spacing:0.04em;color:var(--pw-amber-text);text-align:center">
+                  1E9P - 7F2A - 94C1 - D803 - 55B9 - E147
+                </div>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:6px;font-size:12.5px">
+                <div style="display:flex;justify-content:space-between;border-bottom:1px solid var(--pw-line-subtle);padding-bottom:5px">
+                  <span style="color:var(--pw-ink-3)">运行模式</span>
+                  <strong id="kit-mode-val">仅本地使用（无需服务器 · 默认开启本地自动备份）</strong>
+                </div>
+                <div style="display:flex;justify-content:space-between;border-bottom:1px solid var(--pw-line-subtle);padding-bottom:5px">
+                  <span style="color:var(--pw-ink-3)">建库终端</span>
+                  <strong class="pw-tabular">2026-12-14 · Windows 11 工作站</strong>
+                </div>
+                <div style="display:flex;justify-content:space-between">
+                  <span style="color:var(--pw-ink-3)">主密码手写栏</span>
+                  <span style="color:var(--pw-ink-2);font-style:italic">［打印后手写填写，勿存明文电子档］</span>
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;margin-top:2px">
+                <button type="button" class="pw-btn pw-btn--amber pw-btn--sm" style="flex:1" data-action="save-emergency-kit">导出应急卡 PDF 并打印</button>
+                <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" data-copy="128 位额外密钥（演示）" data-secret="true">复制密钥</button>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:12px">
+            <label style="display:flex;align-items:flex-start;gap:9px;font-size:13px;cursor:pointer">
+              <input id="kit-saved-check" type="checkbox" checked style="margin-top:3px;accent-color:var(--pw-primary)" />
+              <span>我已导出或打印保存应急卡，知晓遗忘主密码或丢失额外密钥将无法找回数据。</span>
+            </label>
+            <button type="button" class="pw-btn pw-btn--primary" style="width:100%;padding:12px 18px;font-size:14.5px" data-action="finish-setup">
+              完成初始化并进入密码库 →
+            </button>
+          </div>
+        </aside>
+      </div>
+
+      <!-- 吸收自方向 B 的底部常驻工程状态条 -->
+      <footer class="pw-statusbar" aria-label="系统常驻状态条">
+        <div class="pw-statusbar-group">
+          <span style="display:inline-flex;align-items:center;gap:7px;font-weight:700;color:var(--pw-ink-1)">
+            <span class="pw-dot"></span>初始化就绪 · 默认本地模式
+          </span>
+          <span class="pw-statusbar-sep"></span>
+          <span>加密核心：RustCrypto (AEAD + Argon2id)</span>
+        </div>
+        <div class="pw-statusbar-group">
+          <span>本地自动备份：默认开启（保留 30 份）</span>
+          <span class="pw-statusbar-sep"></span>
+          <span>MCP 保护：默认禁止读取明文</span>
+        </div>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>
