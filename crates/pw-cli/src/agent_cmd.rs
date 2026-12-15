@@ -93,8 +93,24 @@ fn detached_log() -> Stdio {
         .unwrap_or_else(|_| Stdio::null())
 }
 
+#[cfg(windows)]
+fn prevent_inheritance(handle: std::os::windows::io::RawHandle) {
+    use windows_sys::Win32::Foundation::{
+        SetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+    };
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return;
+    }
+    // 特殊设备可能不支持修改继承标志，仍需继续启动代理。
+    // SAFETY: 仅请求系统清除句柄标志，不解引用或关闭句柄。
+    let _ = unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+}
+
 /// 在后台启动 `pw agent`，立即返回。
 pub async fn spawn_detached() -> std::io::Result<()> {
+    if pw_agent::store::newer_vault(&pw_agent::paths::Paths::from_env().vault_db()) {
+        return Err(std::io::Error::other(pw_agent::store::NEWER_VAULT));
+    }
     let exe = std::env::current_exe()?;
     #[cfg(unix)]
     if systemctl("cat").await.unwrap_or(false) && systemctl("start").await? {
@@ -107,7 +123,12 @@ pub async fn spawn_detached() -> std::io::Result<()> {
         .stderr(detached_log());
     #[cfg(windows)]
     {
+        use std::os::windows::io::AsRawHandle;
         use std::os::windows::process::CommandExt;
+        // 重定向标准流不会阻止 CreateProcess 额外继承原始管道句柄。
+        prevent_inheritance(std::io::stdin().as_raw_handle());
+        prevent_inheritance(std::io::stdout().as_raw_handle());
+        prevent_inheritance(std::io::stderr().as_raw_handle());
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -133,6 +154,31 @@ pub async fn spawn_detached() -> std::io::Result<()> {
 /// systemd 用户单元名（由 pw-agent 的开机自启安装）。
 #[cfg(unix)]
 pub const SYSTEMD_UNIT: &str = "1e9pw-agent.service";
+
+#[cfg(windows)]
+#[test]
+fn detached_agent_does_not_inherit_pipe() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{
+        GetHandleInformation, SetHandleInformation, HANDLE_FLAG_INHERIT,
+    };
+    let (_read, write) = std::io::pipe().unwrap();
+    let handle = write.as_raw_handle();
+    let mut flags = 0;
+    // 首个句柄不支持设置标志，也要继续处理后面的管道，不能让启动器收到错误。
+    let clear: fn(std::os::windows::io::RawHandle) = prevent_inheritance;
+    clear(std::ptr::without_provenance_mut(0x7fff_fffc));
+    // SAFETY: write 在测试期间一直持有这个句柄。
+    unsafe {
+        assert_ne!(
+            SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT),
+            0
+        );
+        clear(handle);
+        assert_ne!(GetHandleInformation(handle, &mut flags), 0);
+    }
+    assert_eq!(flags & HANDLE_FLAG_INHERIT, 0);
+}
 
 #[cfg(unix)]
 const SYSTEMCTL: &str = "/usr/bin/systemctl";

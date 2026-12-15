@@ -8,6 +8,7 @@ members = [
     "crates/pw-ssh",
     "crates/pw-cli",
     "crates/pw-import",
+    "crates/pw-update",
     "apps/desktop/src-tauri",
 ]
 
@@ -25,6 +26,7 @@ pw-proto = { path = "crates/pw-proto" }
 pw-ssh = { path = "crates/pw-ssh" }
 pw-agent = { path = "crates/pw-agent" }
 pw-import = { path = "crates/pw-import" }
+pw-update = { path = "crates/pw-update" }
 
 # 加密（只用 RustCrypto）
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }

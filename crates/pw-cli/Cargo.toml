@@ -22,6 +22,7 @@ subtle = "2"
 pw-core.workspace = true
 pw-proto = { workspace = true, features = ["tokio"] }
 pw-agent.workspace = true
+pw-update.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
@@ -39,6 +40,9 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation"] }
 
 [dev-dependencies]
 reqwest.workspace = true

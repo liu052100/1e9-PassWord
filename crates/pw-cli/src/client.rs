@@ -291,8 +291,8 @@ async fn open_or_start(
     launch: Option<impl std::future::Future<Output = std::io::Result<()>>>,
 ) -> Result<(Conn, HelloReply), ClientError> {
     match (open_conn(addr, channel, disabled.clone()).await, launch) {
-        (Err(ClientError::NotRunning(e)), Some(start)) => {
-            start.await.map_err(|_| ClientError::NotRunning(e))?;
+        (Err(ClientError::NotRunning(_)), Some(start)) => {
+            start.await.map_err(ClientError::NotRunning)?;
             loop {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 match open_conn(addr, channel, disabled.clone()).await {

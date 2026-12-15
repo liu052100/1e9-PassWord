@@ -1,0 +1,26 @@
+[package]
+name = "pw-update"
+description = "命令行和桌面共用的更新检查、签名验证和安装"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+chrono.workspace = true
+data-encoding.workspace = true
+minisign-verify = "0.3.2"
+reqwest = { workspace = true, features = ["rustls-tls"] }
+semver = "1"
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "rt"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+http = "1"
+tokio = { workspace = true, features = ["macros"] }

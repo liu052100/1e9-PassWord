@@ -33,6 +33,7 @@ pw-core.workspace = true
 pw-proto.workspace = true
 # 只用 `pw_agent::ipc` 的对端身份核验（与命令行、浏览器桥同一实现）
 pw-agent.workspace = true
+pw-update.workspace = true
 process-wrap = { workspace = true, features = ["std"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order", "arbitrary_precision"] }
