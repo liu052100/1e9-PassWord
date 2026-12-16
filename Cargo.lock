@@ -3557,7 +3557,7 @@ checksum = "33cb294fe86a74cbcf50d4445b37da762029549ebeea341421c7c70370f86cac"
 
 [[package]]
 name = "pw-agent"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "async-trait",
  "axum",
@@ -3590,7 +3590,7 @@ dependencies = [
 
 [[package]]
 name = "pw-cli"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "axum",
  "clap",
@@ -3621,7 +3621,7 @@ dependencies = [
 
 [[package]]
 name = "pw-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -3650,7 +3650,7 @@ dependencies = [
 
 [[package]]
 name = "pw-desktop"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "arboard",
  "gdkx11",
@@ -3677,7 +3677,7 @@ dependencies = [
 
 [[package]]
 name = "pw-import"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "pw-core",
  "pw-proto",
@@ -3691,7 +3691,7 @@ dependencies = [
 
 [[package]]
 name = "pw-proto"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "proptest",
  "pw-core",
@@ -3704,7 +3704,7 @@ dependencies = [
 
 [[package]]
 name = "pw-server"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "axum",
  "clap",
@@ -3727,7 +3727,7 @@ dependencies = [
 
 [[package]]
 name = "pw-ssh"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "data-encoding",
  "ed25519-dalek",
@@ -3749,7 +3749,7 @@ dependencies = [
 
 [[package]]
 name = "pw-update"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "chrono",
  "data-encoding",
