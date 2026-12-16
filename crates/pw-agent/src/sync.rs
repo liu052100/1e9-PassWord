@@ -96,13 +96,9 @@ impl Agent {
         let mut pulled = 0;
         let mut pushed = 0;
         for round in 1..=MAX_ROUNDS {
-            let groups = if modern {
-                Some(self.owned(remote.as_ref()).await?)
-            } else {
-                None
-            };
-            pulled += self.pull(remote.as_ref(), groups.as_deref()).await?;
-            if let Some(groups) = groups {
+            let (count, groups) = self.pull(remote.as_ref(), modern).await?;
+            pulled += count;
+            if modern {
                 lock(&self.state)
                     .as_mut()
                     .ok_or_else(AgentError::locked)?
@@ -162,18 +158,23 @@ impl Agent {
         Ok(())
     }
 
-    /// 拉取全部新版本。返回写入的版本数。
+    /// 用变化页前后两次名单确定授权版本，名单变化时不提交游标。
     pub(crate) async fn pull(
         &self,
         remote: &dyn Remote,
-        groups: Option<&[pw_proto::api::OwnedShare]>,
-    ) -> AgentResult<u64> {
-        let mut cursor: u64 = lock(&self.store)
+        modern: bool,
+    ) -> AgentResult<(u64, Vec<pw_proto::api::OwnedShare>)> {
+        let cursor: u64 = lock(&self.store)
             .meta_get(meta::CURSOR)?
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
-        let mut pulled = 0u64;
-        loop {
+        let mut previous = if modern {
+            self.owned(remote).await?
+        } else {
+            vec![]
+        };
+        for round in 1..=MAX_ROUNDS {
+            let mut pulled = 0u64;
             let mut resp = remote.changes(cursor, PAGE).await?;
             while resp.more {
                 if resp.next_seq <= cursor {
@@ -194,7 +195,17 @@ impl Agent {
             {
                 return Err(rollback("同步游标未前进".into()));
             }
-            if groups.is_some_and(|v| !v.is_empty()) && !resp.changes.is_empty() {
+            let current = if modern {
+                self.owned(remote).await?
+            } else {
+                vec![]
+            };
+            if !crate::sharing::owner::same_roster(&previous, &current) {
+                previous = current;
+                continue;
+            }
+            let groups = modern.then_some(current.as_slice());
+            if !current.is_empty() && !resp.changes.is_empty() {
                 if let Ok(devices) = remote.list_devices().await {
                     let mut st = lock(&self.state);
                     let u = st.as_mut().ok_or_else(AgentError::locked)?;
@@ -402,6 +413,12 @@ impl Agent {
                 if let Err(e) = result {
                     if u.reload(&store).is_err() {
                         *st = None;
+                    } else if modern
+                        && round < MAX_ROUNDS
+                        && e.code() == Some(&LocalErrorCode::Conflict)
+                    {
+                        previous = current;
+                        continue;
                     }
                     return Err(e);
                 }
@@ -411,12 +428,12 @@ impl Agent {
                     );
                 }
             }
-            cursor = resp.next_seq;
-            if !resp.more {
-                break;
-            }
+            return Ok((pulled, current));
         }
-        Ok(pulled)
+        Err(AgentError::new(
+            LocalErrorCode::Conflict,
+            "成员名单持续变化，请稍后重试",
+        ))
     }
 
     /// 推送发件箱。返回 (推上去的版本数, 是否遇到冲突)。

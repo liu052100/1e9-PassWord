@@ -17,11 +17,15 @@ fn origin(db: &Store) -> AgentResult<String> {
     Ok(value)
 }
 
-fn grants(u: &Unlocked, db: &Store, g: &OwnedShare) -> AgentResult<BTreeMap<Uuid, Grant>> {
-    let mut out = BTreeMap::new();
+fn grant_history(u: &Unlocked, db: &Store, g: &OwnedShare) -> AgentResult<Vec<Grant>> {
+    let mut out = Vec::new();
+    let mut ids = HashSet::new();
     let pubkey = owner(u)?.public();
     for m in &g.members {
-        let mut prev = None;
+        if !ids.insert(m.member_id) {
+            return Err(rollback());
+        }
+        let start = out.len();
         for row in db.versions(m.member_id)? {
             if row.group_id != g.group_id || row.kind != Kind::GroupShare {
                 return Err(rollback());
@@ -33,10 +37,13 @@ fn grants(u: &Unlocked, db: &Store, g: &OwnedShare) -> AgentResult<BTreeMap<Uuid
                 version: row.version,
             };
             let v = verify_group_share(&pubkey, &ctx, &row.ciphertext).map_err(|_| rollback())?;
-            check_grant_change(prev.as_ref(), &v).map_err(|_| rollback())?;
-            prev = Some(v);
+            check_grant_change(out[start..].last(), &v).map_err(|_| rollback())?;
+            out.push(v);
         }
-        let last = prev.ok_or_else(rollback)?;
+        let last = out[start..].last().ok_or_else(conflict)?;
+        if last.context.version < m.share_version {
+            return Err(conflict());
+        }
         if last.context.version != m.share_version || last.recipient.member_name != m.member_name {
             return Err(rollback());
         }
@@ -48,11 +55,36 @@ fn grants(u: &Unlocked, db: &Store, g: &OwnedShare) -> AgentResult<BTreeMap<Uuid
             GrantRole::Revoked if m.status != MemberStatus::Active => {}
             _ => return Err(rollback()),
         }
-        if out.insert(m.member_id, last).is_some() {
-            return Err(rollback());
-        }
     }
     Ok(out)
+}
+fn current_grant(u: &Unlocked, db: &Store, g: &OwnedShare, id: Uuid) -> AgentResult<Grant> {
+    grant_history(u, db, g)?
+        .into_iter()
+        .rev()
+        .find(|v| v.context.member_id == id)
+        .ok_or_else(conflict)
+}
+// 只比较会改变授权校验依据的字段，成员轮询更新 last_sync_at 不应导致重拉。
+pub(crate) fn same_roster(before: &[OwnedShare], after: &[OwnedShare]) -> bool {
+    before.len() == after.len()
+        && before.iter().all(|b| {
+            after.iter().any(|a| {
+                a.group_id == b.group_id
+                    && a.gk_version == b.gk_version
+                    && a.rotation_id == b.rotation_id
+                    && a.members.len() == b.members.len()
+                    && a.members.iter().all(|m| {
+                        b.members.iter().any(|n| {
+                            m.member_id == n.member_id
+                                && m.share_version == n.share_version
+                                && m.status == n.status
+                                && m.role == n.role
+                                && m.member_name == n.member_name
+                        })
+                    })
+            })
+        })
 }
 pub(crate) fn validate_owner(u: &Unlocked, db: &Store, groups: &[OwnedShare]) -> AgentResult<()> {
     for row in db.records_of_kind(Kind::GroupShare)? {
@@ -63,11 +95,18 @@ pub(crate) fn validate_owner(u: &Unlocked, db: &Store, groups: &[OwnedShare]) ->
         }
     }
     for g in groups {
-        if shared(g) && latest(db, key_record_id(g.group_id))?.version != g.gk_version {
-            return Err(rollback());
+        if shared(g) {
+            let version = latest(db, key_record_id(g.group_id))?.version;
+            if version != g.gk_version {
+                return Err(if version > g.gk_version {
+                    rollback()
+                } else {
+                    conflict()
+                });
+            }
         }
         if !g.members.is_empty() {
-            grants(u, db, g)?;
+            grant_history(u, db, g)?;
         }
     }
     Ok(())
@@ -255,20 +294,10 @@ impl Agent {
             .groups)
     }
     async fn frozen(&self, remote: &dyn Remote) -> AgentResult<Vec<OwnedShare>> {
-        let before = self.owned(remote).await?;
-        self.pull(remote, Some(&before)).await?;
-        let after = self.owned(remote).await?;
-        for g in &after {
-            if let Some(id) = g.rotation_id {
-                if group(&before, g.group_id)?.rotation_id != Some(id) {
-                    return Err(conflict());
-                }
-            }
-        }
+        let (_, after) = self.pull(remote, true).await?;
         let mut st = lock(&self.state);
         let u = st.as_mut().ok_or_else(AgentError::locked)?;
         let db = lock(&self.store);
-        validate_owner(u, &db, &after)?;
         u.remember_shares(&db, after.clone())?;
         for g in &after {
             if g.rotation_id.is_none() && g.members.iter().any(|m| m.status == MemberStatus::Active)
@@ -651,10 +680,8 @@ impl Agent {
                 } else {
                     None
                 };
-                let mut grant = self
-                    .with_state(|u| grants(u, &lock(&self.store), g))?
-                    .remove(&member_id)
-                    .ok_or_else(conflict)?;
+                let mut grant =
+                    self.with_state(|u| current_grant(u, &lock(&self.store), g, member_id))?;
                 if !g
                     .members
                     .iter()
@@ -681,10 +708,9 @@ impl Agent {
                     let fresh = self.frozen(remote).await?;
                     let current = group(&fresh, id)?;
                     if current.rotation_id != g.rotation_id
-                        || self
-                            .with_state(|u| grants(u, &lock(&self.store), current))?
-                            .get(&member_id)
-                            != Some(&grant)
+                        || self.with_state(|u| {
+                            current_grant(u, &lock(&self.store), current, member_id)
+                        })? != grant
                     {
                         return Err(conflict());
                     }
@@ -781,31 +807,39 @@ fn prepare(
         ));
         Ok(())
     };
-    let mut active = vec![];
-    for (mid, mut v) in grants(u, db, g)? {
+    let mut history = grant_history(u, db, g)?;
+    let mut roster = Vec::new();
+    for m in &g.members {
+        let mid = m.member_id;
+        if m.status == MemberStatus::Active {
+            roster.push((mid, m.role));
+            continue;
+        }
+        let mut v = history
+            .iter()
+            .rev()
+            .find(|v| v.context.member_id == mid)
+            .ok_or_else(rollback)?
+            .clone();
         if v.role == GrantRole::Revoked {
             continue;
         }
-        if g.members
-            .iter()
-            .any(|m| m.member_id == mid && m.status == MemberStatus::Active)
-        {
-            active.push(v);
-        } else {
-            v.context.version = next_version(v.context.version)?;
-            v.role = GrantRole::Revoked;
-            let data = sign_revocation(owner(u)?, &v)?;
-            if verify_group_share(&owner(u)?.public(), &v.context, &data)? != v {
-                return Err(rollback());
-            }
-            add(mid, Kind::GroupShare, data)?;
+        v.context.version = next_version(v.context.version)?;
+        v.role = GrantRole::Revoked;
+        let data = sign_revocation(owner(u)?, &v)?;
+        if verify_group_share(&owner(u)?.public(), &v.context, &data)? != v {
+            return Err(rollback());
         }
+        add(mid, Kind::GroupShare, data)?;
+        history.push(v);
     }
+    let active = rotation_recipients(account, id, g.gk_version, &history, &roster)
+        .map_err(|_| rollback())?;
     let row = confirmed(db, id)?;
     let plain = u.open_group_row(db, &row)?;
     let (gk, wrap, data) = rotate_group(&u.amk, account, id, row.version, &plain, rng)?;
     add(key_record_id(id), Kind::GroupKey, wrap)?;
-    for mut grant in active {
+    for mut grant in active.into_iter().cloned() {
         grant.context.version = next_version(grant.context.version)?;
         grant.gk_version = next_version(g.gk_version)?;
         add(
