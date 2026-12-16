@@ -672,6 +672,34 @@ mod reconnect_tests {
     }
 
     #[tokio::test]
+    async fn update_reads_status_even_when_cli_is_disabled() {
+        let mut agent = FakeAgent::new("update");
+        let addr = agent.addr.clone();
+        let reply = async {
+            let mut stream = agent.accept_hello().await;
+            let req: ClientMessage = read_frame_async(&mut stream).await.unwrap().unwrap();
+            assert_eq!(req.request, Request::Status);
+            let status = serde_json::from_value(serde_json::json!({
+                "agent_version": "test", "initialized": true, "locked": true,
+                "mode": "sync", "server_url": "https://vault.example.com",
+                "channels": {"cli": false, "mcp": false}
+            }))
+            .unwrap();
+            write_frame_async(
+                &mut stream,
+                &AgentMessage {
+                    id: req.id,
+                    response: Response::Status(status),
+                },
+            )
+            .await
+            .unwrap();
+        };
+        let (mirror, ()) = tokio::join!(crate::commands::update_mirror(&addr), reply);
+        assert_eq!(mirror.as_deref(), Some("https://vault.example.com"));
+    }
+
+    #[tokio::test]
     async fn mcp_rechecks_status_after_disconnect_without_notice() {
         let mut agent = FakeAgent::new("recheck");
         let addr = agent.addr.clone();

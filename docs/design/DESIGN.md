@@ -248,7 +248,7 @@
 
 - **版本与自动检查卡片**（`.pw-settings-card`）：
   - 第一行：程序名、当前版本号徽标（`.pw-tabular`）、状态徽标（已是最新 `--ai` / 有新版本 `--primary` / 检查失败 `--danger` / 检查中 `--neutral`）、上次检查时间（存在 `localStorage` 的 `pw.update.lastCheckedAt`）和「检查更新」按钮。
-  - 第二行：「自动检查更新」开关（存在 `localStorage` 的 `pw.update.autoCheck`，默认开启；开着时启动 10 秒后查一次，之后每 24 小时一次），说明只连 GitHub 查版本、不上传任何密码库数据，但 GitHub 会看到本机 IP 和当前版本号。
+  - 第二行：「自动检查更新」开关（存在 `localStorage` 的 `pw.update.autoCheck`，默认开启，开着时启动 10 秒后查一次，之后每 24 小时一次），说明会查询 GitHub，同步模式还会查询同步服务器。更新请求不上传密码库数据，接收请求的服务器能看到本机 IP 和当前版本号。
   - 第三行：「源代码」（`MIT 开源` 徽标），显示仓库短地址 `github.com/liu052100/1e9-PassWord`（可选中复制），右侧「复制链接」「打开」两个描边小按钮；「打开」调桌面命令 `open_repo` 用系统浏览器打开，打不开时 Toast 提示可复制链接自己打开。
   - 检查失败或已是最新时在卡内以 `.pw-banner--danger`（含「重试」按钮）或 `.pw-banner--ai` 反馈结果。
 - **可用更新卡片**（查到新版时显示）：
@@ -256,7 +256,7 @@
   - 更新说明按空行分段落以纯文本显示（`white-space: pre-line`，禁止作为 HTML 渲染）。
   - 点「更新」先弹程序内 `ConfirmModal`，说明会下载新版、验证签名、安装并重启后台代理（完成后需重新解锁）；有未保存的编辑内容时额外提醒继续更新会丢失。
   - 安装中显示阶段文案（`下载中 x%` / `验证签名…` / `正在安装…`）与 6px 圆角进度条（`.pw-progress-track` `--pw-wash-strong` 槽 + `.pw-progress-fill` `--pw-signal` 橙色填充，带 `aria-valuetext` 与阶段级 `aria-live="polite"`）；收到 `update-warning` 提示时以 `.pw-banner--amber` 展示警告（非错误）；安装失败以 `.pw-banner--danger` 显示中文原因与「重试」按钮，验签失败明确提示「签名验证失败，已停止安装」，不提供跳过验签选项。
-- **签名与校验说明卡片**：简要说明安装包来自 GitHub Releases 并用内置公钥校验 minisign 签名。
+- **签名与校验说明卡片**：简要说明同步模式优先从同步服务器下载，失败时回退到 GitHub Releases，每次下载都用内置公钥校验 minisign 签名和版本。
 
 ---
 

@@ -3,7 +3,7 @@
 mod sharing;
 use crate::agent_cmd;
 use crate::cli::*;
-use crate::client::{connect_or_spawn, AgentClient};
+use crate::client::{channel_address, connect_or_spawn, connect_raw, AgentClient};
 use crate::error::{expect_ok, CliError, Result};
 use crate::expect;
 use crate::lookup::{self, Requester, Scope};
@@ -106,13 +106,29 @@ pub async fn dispatch(command: Command, json: bool) -> Result<i32> {
     run(&s, command).await
 }
 
+pub(crate) async fn update_mirror(addr: &str) -> Option<String> {
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        // 在已有流上握手，断线时不会重连并拉起 agent。
+        let stream = connect_raw(addr).await.ok()?;
+        let client = AgentClient::handshake(stream, Channel::Cli).await.ok()?;
+        match client.request(Request::Status).await.ok()? {
+            Response::Status(status) if status.mode == Some(Mode::Sync) => status.server_url,
+            _ => None,
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 async fn update(check: bool, yes: bool, json: bool) -> Result<i32> {
     if !check && !yes && !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
         return Err(CliError::Usage(
             "非交互式终端安装更新请加 --yes，或用 --check 只检查版本".into(),
         ));
     }
-    let info = pw_update::check(env!("CARGO_PKG_VERSION")).await;
+    let mirror = update_mirror(&channel_address()).await;
+    let info = pw_update::check(env!("CARGO_PKG_VERSION"), mirror.as_deref()).await;
     if let Some(error) = &info.error {
         eprintln!("pw：{error}");
     } else if info.available {

@@ -85,7 +85,7 @@ export function createMockUpdateDriver(options: MockUpdateDriverOptions = {}) {
     checkCount() {
       return checks;
     },
-    async updateCheck(): Promise<UpdateInfo> {
+    async updateCheck(_mirror: string | null = null): Promise<UpdateInfo> {
       checks += 1;
       const checked_at = now();
       if (scene === "check_fail") {
@@ -138,6 +138,7 @@ export function createMockUpdateDriver(options: MockUpdateDriverOptions = {}) {
     },
     async updateInstall(
       expectedVersion: string,
+      _mirror: string | null = null,
       onProgress?: (progress: UpdateProgress) => void,
       onWarning?: (message: string) => void
     ): Promise<void> {

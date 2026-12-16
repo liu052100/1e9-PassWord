@@ -181,7 +181,7 @@
           </span>
         </div>
         <div class="pw-setting-description">
-          启动 10 秒后与之后每 24 小时自动检查。只连 GitHub 查版本，不上传任何密码库数据；GitHub 会看到本机 IP 和当前版本号。
+          启动 10 秒后及此后每 24 小时查询 GitHub，同步模式还会查询同步服务器。不会上传密码库数据，接收请求的服务器能看到本机 IP 和当前版本号。
         </div>
       </div>
     </div>
@@ -337,7 +337,7 @@
 <h3 class="pw-card-title">签名与校验</h3>
 <div class="pw-card pw-about-note-card">
   <p class="pw-about-note">
-    更新安装包来自 GitHub Releases，安装前会使用内置公钥校验 minisign 数字签名。签名验证失败、清单格式异常或版本号低于当前版本时将自动停止安装，不提供跳过验签的选项。
+    同步模式优先从同步服务器下载安装包，下载或验证失败时会从 GitHub Releases 重新下载。每次下载后都用内置公钥验证 minisign 签名，只有签名有效且版本与确认的新版一致时才会安装。
   </p>
 </div>
 

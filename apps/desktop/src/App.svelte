@@ -93,7 +93,9 @@
   // 本机接入开关状态放在这里，切换页面后写入中的状态不丢
   const channel = new ChannelState((req) => bridge.request(req));
   // 自动更新状态（启动 10 秒后与每 24 小时检查一次，跨页面保留结果和安装进度）
-  const update = new UpdateState(bridge);
+  const update = new UpdateState(bridge, undefined, () =>
+    status?.mode === "sync" ? status.server_url ?? null : null
+  );
   onDestroy(() => update.destroy());
   let requestedSettingsSection = $state<SettingsSection | null>(null);
 
