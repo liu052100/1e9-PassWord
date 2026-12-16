@@ -14,22 +14,36 @@
     formatBytes,
     formatTimeShort,
     templateDisplayName,
+    translateErrorMessage,
     type GroupSummary,
     type HighSensitivityPromptInfo,
     type InitResult,
     type ItemSummary,
     type JoinState,
     type Mode,
+    type SharedGroupStatus,
+    type ShareGroup,
+    type ShareJoinState,
     type StatusInfo,
     type Template
   } from "@1e9pw/ui-shared";
   import { AgentOfflineError, createDesktopBridge } from "./lib/transport";
   import { ChannelState } from "./lib/channelState.svelte";
+  import {
+    groupAccess,
+    isGroupSharedOwned,
+    LOCAL_ONLY_UPGRADE_HINT,
+    shareRoleLabel
+  } from "./lib/sharing";
   import { UPDATE_EDIT_BLOCKED_MSG } from "./lib/update";
   import { UpdateState } from "./lib/updateState.svelte";
   import { LOG_LIMIT } from "./lib/limits";
   import { collapsed, columns, compareValues, loadSort, menuKey, rowIndex, toggleCollapsed, toggleSort } from "./lib/vaultList";
   import ItemMenu from "./components/ItemMenu.svelte";
+  import GroupMenu from "./components/GroupMenu.svelte";
+  import ShareGroupModal from "./components/ShareGroupModal.svelte";
+  import ShareJoinModal from "./components/ShareJoinModal.svelte";
+  import ShareMemberModal from "./components/ShareMemberModal.svelte";
   import EmergencyKitPrintSheet from "./components/EmergencyKitPrintSheet.svelte";
   import AgentOfflineView from "./views/AgentOfflineView.svelte";
   import SetupWizardView from "./views/SetupWizardView.svelte";
@@ -122,6 +136,8 @@
 
   let status = $state<StatusInfo | null>(null);
   let groups = $state<GroupSummary[]>([]);
+  let ownedShares = $state<Record<string, ShareGroup>>({});
+  let activeJoins = $state<ShareJoinState[]>([]);
   let templates = $state<Template[]>([]);
   let templatesUserFile = $state<string | null>(null);
   let items = $state<ItemSummary[]>([]);
@@ -131,6 +147,25 @@
   let vaultDataReady = $state(false);
   // 详情页有没有未保存的输入（新建草稿或编辑中）
   let draftDirty = $state(false);
+
+  // 分组共享弹窗与右键菜单状态
+  let shareModalGroupId = $state<string | null>(null);
+  let memberModalGroupId = $state<string | null>(null);
+  let joinModalOpen = $state(false);
+  let groupMenu = $state<ReturnType<typeof GroupMenu>>();
+  let contextGroupId = $state<string | null>(null);
+
+  const sharedStatusesByGroup = $derived.by(() => {
+    const map: Record<string, SharedGroupStatus> = {};
+    for (const s of status?.shared_groups ?? []) map[s.group_id] = s;
+    return map;
+  });
+  const shareModalGroup = $derived(groups.find((g) => g.id === shareModalGroupId) ?? null);
+  const memberModalGroup = $derived(groups.find((g) => g.id === memberModalGroupId) ?? null);
+  const contextGroup = $derived(groups.find((g) => g.id === contextGroupId) ?? null);
+  const anyShareModalOpen = $derived(
+    shareModalGroupId !== null || memberModalGroupId !== null || joinModalOpen
+  );
 
   // 主工作区状态
   let workspace = $state<VaultWorkspace>("list");
@@ -169,7 +204,7 @@
   } | null>(null);
 
   async function refreshVaultData() {
-    const [grpRes, tplRes, listRes, trashRes, logRes] = await Promise.all([
+    const [grpRes, tplRes, listRes, trashRes, logRes, joinsRes, shareListRes] = await Promise.all([
       bridge.request({ type: "list_groups" }),
       bridge.request({ type: "templates" }),
       searchQuery.trim()
@@ -185,7 +220,9 @@
             template: activeTemplateFilter === "all" ? undefined : activeTemplateFilter
           }),
       bridge.request({ type: "list", trashed: true }),
-      bridge.request({ type: "log", limit: LOG_LIMIT })
+      bridge.request({ type: "log", limit: LOG_LIMIT }),
+      bridge.request({ type: "share_joins" }).catch(() => null),
+      status?.mode === "sync" ? bridge.request({ type: "share_list" }).catch(() => null) : Promise.resolve(null)
     ]);
 
     if (grpRes.type === "groups") groups = grpRes.groups;
@@ -205,6 +242,16 @@
     }
     if (trashRes.type === "items") trashedCount = trashRes.items.length;
     if (logRes.type === "log") logCount = logRes.entries.length;
+    if (joinsRes && joinsRes.type === "share_joins") {
+      activeJoins = joinsRes.joins;
+    }
+    if (shareListRes && shareListRes.type === "share_list") {
+      const nextMap: Record<string, ShareGroup> = {};
+      for (const sg of shareListRes.groups) nextMap[sg.group_id] = sg;
+      ownedShares = nextMap;
+    } else if (status?.mode !== "sync") {
+      ownedShares = {};
+    }
   }
 
   async function bootstrap() {
@@ -303,13 +350,17 @@
 
   // 全局快捷键：Ctrl+K 搜索、Ctrl+N 新建、Ctrl+L 锁定
   function handleGlobalKeydown(e: KeyboardEvent) {
-    // 确认框打开时背景不响应任何快捷键；Esc 等同拒绝（焦点意外跑到外面时也能关）
-    if (helloModalOpen || confirmState) {
+    // 确认框或共享弹窗打开时背景不响应快捷键；Esc 按栈顶顺序关闭
+    if (helloModalOpen || confirmState || anyShareModalOpen) {
       if (e.key === "Escape" && !e.defaultPrevented) {
         e.preventDefault();
-        // 只关最上层（两框互斥，同时只会有一个）
         if (confirmState) closeConfirm(false);
-        else resolveHelloModal(false);
+        else if (helloModalOpen) resolveHelloModal(false);
+        else {
+          shareModalGroupId = null;
+          memberModalGroupId = null;
+          joinModalOpen = false;
+        }
       } else if (e.ctrlKey || e.metaKey || e.altKey) {
         e.preventDefault();
       }
@@ -526,6 +577,11 @@
   function dropPendingUi() {
     if (confirmResolver || confirmState) closeConfirm(false);
     if (helloModalOpen) resolveHelloModal(false);
+    shareModalGroupId = null;
+    memberModalGroupId = null;
+    joinModalOpen = false;
+    ownedShares = {};
+    activeJoins = [];
     draftDirty = false;
   }
 
@@ -746,6 +802,21 @@
     void itemMenu?.show(row, x, y);
   }
 
+  function showGroupMenu(btn: HTMLElement, gid: string, x: number, y: number) {
+    contextGroupId = gid;
+    void groupMenu?.show(btn, x, y);
+  }
+
+  function accessForGroupId(gid: string) {
+    const g = groups.find((x) => x.id === gid);
+    return groupAccess(g, ownedShares[gid], sharedStatusesByGroup[gid]);
+  }
+
+  const activeGroup = $derived(activeGroupId === "all" ? undefined : groups.find((g) => g.id === activeGroupId));
+  const activeGroupAccess = $derived(activeGroup ? accessForGroupId(activeGroup.id) : null);
+  const activeGroupOwnedShare = $derived(activeGroup ? ownedShares[activeGroup.id] : undefined);
+  const activeGroupSharedStatus = $derived(activeGroup ? sharedStatusesByGroup[activeGroup.id] : undefined);
+
   function rowKeydown(e: KeyboardEvent, index: number) {
     const row = e.currentTarget as HTMLElement;
     const id = sortedItems[index].id;
@@ -786,7 +857,7 @@
 <svelte:window onkeydown={handleGlobalKeydown} />
 
 <div class="pw-app-stage">
-  <main class="pw-window-shell pw-window-shell--app pw-no-print" inert={helloModalOpen || confirmState !== null} aria-label="1e9-PassWord 桌面客户端主窗口">
+  <main class="pw-window-shell pw-window-shell--app pw-no-print" inert={helloModalOpen || confirmState !== null || anyShareModalOpen} aria-label="1e9-PassWord 桌面客户端主窗口">
     <!-- 顶部工具栏：左 程序标识 | 中 搜索整个密码库 | 右 新建 / 备份 / 锁定 -->
     <header class="pw-topbar" data-tauri-drag-region="deep">
       <div class="pw-topbar-left">
@@ -861,6 +932,19 @@
 
       <div class="pw-topbar-right">
         {#if screen === "vault"}
+          <button
+            type="button"
+            class="pw-btn pw-btn--outline pw-btn--sm"
+            data-testid="top-join-share-btn"
+            title="粘贴邀请链接加入共享分组，或查看进行中的申请"
+            onclick={() => (joinModalOpen = true)}
+          >
+            <Icon name="share" size={13} />
+            加入共享
+            {#if activeJoins.length > 0}
+              <span class="pw-badge pw-badge--primary" style="padding:0 4px;line-height:1.3">{activeJoins.length}</span>
+            {/if}
+          </button>
           <button
             type="button"
             class="pw-btn pw-btn--primary pw-btn--sm"
@@ -994,18 +1078,65 @@
             </div>
             {#if !groupsClosed || compact}
               {#each groups as g (g.id)}
+                {@const gOwned = ownedShares[g.id]}
+                {@const gStatus = sharedStatusesByGroup[g.id]}
+                {@const gAcc = groupAccess(g, gOwned, gStatus)}
+                {@const pendingCnt = gOwned?.pending.length ?? 0}
                 <button
                   type="button"
-                  class="pw-tree-item {workspace === 'list' && activeGroupId === g.id ? 'is-active' : ''}"
-                  title={g.default_sensitivity === "high" ? `${g.name}（默认高敏感）` : g.name}
+                  data-testid="sidebar-group-{g.id}"
+                  class="pw-tree-item {g.shared_from ? 'pw-tree-item--shared' : ''} {workspace === 'list' && activeGroupId === g.id ? 'is-active' : ''}"
+                  title={g.shared_from
+                    ? `${g.name} · 共享自 ${g.shared_from.owner_name}（${shareRoleLabel(g.shared_from.role)}${gAcc.isRotating ? " · 换钥匙冻结中" : ""}${gStatus?.error ? " · 同步出错" : ""}${gStatus?.local_only ? " · 仅存本机" : ""}）`
+                    : gAcc.isOwnedShared
+                      ? `${g.name}（已共享${gAcc.isRotating ? " · 换钥匙冻结中" : ""}${pendingCnt > 0 ? ` · ${pendingCnt} 条待批准` : ""}，右键打开共享管理）`
+                      : g.default_sensitivity === "high"
+                        ? `${g.name}（默认高敏感，右键打开共享）`
+                        : `${g.name}（右键打开共享）`}
                   onclick={() => showList(g.id)}
+                  oncontextmenu={(e) => {
+                    e.preventDefault();
+                    showGroupMenu(e.currentTarget, g.id, e.clientX, e.clientY);
+                  }}
+                  onkeydown={(e) => {
+                    if (menuKey(e.key, e.shiftKey) === "open") {
+                      e.preventDefault();
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      showGroupMenu(e.currentTarget, g.id, rect.right - 8, rect.bottom);
+                    }
+                  }}
                 >
-                  <Icon name={g.default_sensitivity === "high" ? "folder_high" : "folder"} size={15} />
-                  <span class="pw-tree-label">{g.name}</span>
-                  {#if g.default_sensitivity === "high"}
-                    <span class="pw-badge pw-badge--amber" style="padding:0 4px;line-height:1.4">高敏</span>
+                  <Icon
+                    name={g.shared_from ? "folder_shared" : g.default_sensitivity === "high" ? "folder_high" : "folder"}
+                    size={15}
+                  />
+                  {#if g.shared_from}
+                    <span class="pw-tree-main">
+                      <span class="pw-tree-label">{g.name}</span>
+                      <span class="pw-tree-sub" data-testid="sidebar-shared-from-{g.id}">共享自 {g.shared_from.owner_name}</span>
+                    </span>
+                  {:else}
+                    <span class="pw-tree-label">{g.name}</span>
                   {/if}
-                  <span class="pw-tree-count">{g.item_count}</span>
+                  <span class="pw-tree-meta">
+                    {#if gAcc.isOwnedShared}
+                      <span title="已共享出去"><Icon name="share" size={12} /></span>
+                    {/if}
+                    {#if gStatus?.error}
+                      <span class="pw-badge pw-badge--danger" style="padding:0 4px;line-height:1.4" data-testid="sidebar-error-badge-{g.id}">出错</span>
+                    {:else if gAcc.isRotating}
+                      <span class="pw-badge pw-badge--amber" style="padding:0 4px;line-height:1.4" data-testid="sidebar-rotating-badge-{g.id}">冻结</span>
+                    {:else if g.shared_from?.role === "read"}
+                      <span class="pw-badge pw-badge--neutral" style="padding:0 4px;line-height:1.4" data-testid="sidebar-ro-badge-{g.id}">只读</span>
+                    {:else if g.shared_from?.role === "edit"}
+                      <span class="pw-badge pw-badge--primary" style="padding:0 4px;line-height:1.4" data-testid="sidebar-edit-badge-{g.id}">可编</span>
+                    {:else if pendingCnt > 0}
+                      <span class="pw-badge pw-badge--amber" style="padding:0 4px;line-height:1.4" data-testid="sidebar-pending-badge-{g.id}">待批{pendingCnt}</span>
+                    {:else if g.default_sensitivity === "high"}
+                      <span class="pw-badge pw-badge--amber" style="padding:0 4px;line-height:1.4">高敏</span>
+                    {/if}
+                    <span class="pw-tree-count">{g.item_count}</span>
+                  </span>
                 </button>
               {/each}
             {/if}
@@ -1129,6 +1260,8 @@
                 editingBlocked={update.editingBlocked}
                 bind:dirty={draftDirty}
                 {groups}
+                {ownedShares}
+                sharedStatuses={sharedStatusesByGroup}
                 {templates}
                 onBack={() => goWorkspace("list")}
                 {askConfirm}
@@ -1141,6 +1274,57 @@
               />
             </div>
           {:else if workspace === "list"}
+            {#if activeGroup && activeGroupAccess && (activeGroupAccess.isIncoming || activeGroupAccess.isOwnedShared)}
+              <div
+                class="pw-banner {activeGroupSharedStatus?.error ? 'pw-banner--danger' : activeGroupAccess.isRotating || (activeGroupSharedStatus?.local_only && status?.mode === 'sync') ? 'pw-banner--amber' : 'pw-banner--neutral'} pw-group-banner"
+                data-testid="active-group-share-banner"
+              >
+                <div style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <Icon name={activeGroup.shared_from ? "folder_shared" : "share"} size={14} />
+                    {#if activeGroup.shared_from}
+                      <strong>共享自 {activeGroup.shared_from.owner_name}</strong>
+                      <span class="pw-badge {activeGroup.shared_from.role === 'edit' ? 'pw-badge--primary' : 'pw-badge--neutral'}">
+                        {shareRoleLabel(activeGroup.shared_from.role)}
+                      </span>
+                    {:else}
+                      <strong>已共享分组（{activeGroupOwnedShare?.members.filter((m) => m.status === "active").length ?? 0} 位成员）</strong>
+                      {#if (activeGroupOwnedShare?.pending.length ?? 0) > 0}
+                        <span class="pw-badge pw-badge--amber">{activeGroupOwnedShare!.pending.length} 条待批准申请</span>
+                      {/if}
+                    {/if}
+                    {#if activeGroupAccess.isRotating}
+                      <span class="pw-badge pw-badge--amber">换钥匙冻结中</span>
+                    {/if}
+                    {#if activeGroupSharedStatus?.error}
+                      <span class="pw-badge pw-badge--danger">同步出错：{translateErrorMessage(activeGroupSharedStatus.error, "")}</span>
+                    {/if}
+                  </div>
+                  {#if activeGroupSharedStatus?.local_only && status?.mode === "sync"}
+                    <div style="font-size:var(--pw-text-xs)">{LOCAL_ONLY_UPGRADE_HINT}</div>
+                  {/if}
+                </div>
+                {#if activeGroup.shared_from}
+                  <button
+                    type="button"
+                    class="pw-btn pw-btn--outline pw-btn--sm"
+                    data-testid="banner-member-share-btn"
+                    onclick={() => (memberModalGroupId = activeGroup!.id)}
+                  >
+                    共享详情 / 退出
+                  </button>
+                {:else}
+                  <button
+                    type="button"
+                    class="pw-btn pw-btn--outline pw-btn--sm"
+                    data-testid="banner-owner-share-btn"
+                    onclick={() => (shareModalGroupId = activeGroup!.id)}
+                  >
+                    管理共享…
+                  </button>
+                {/if}
+              </div>
+            {/if}
             <div class="pw-list-layout" class:with-inspector={inspect}>
               <div class="pw-main-scroll pw-items">
                 {#if items.length === 0}
@@ -1196,6 +1380,9 @@
                         }}
                       >
                         {#snippet badges()}
+                          {@const itemAcc = accessForGroupId(item.group_id)}
+                          {#if itemAcc.isReadOnly}<span class="pw-badge pw-badge--neutral" data-testid="item-readonly-badge"><Icon name="lock" size={10} tone="current" />只读</span>{/if}
+                          {#if itemAcc.isRotating}<span class="pw-badge pw-badge--amber">冻结</span>{/if}
                           {#if high}<span class="pw-badge pw-badge--amber">高敏感</span>{/if}
                           {#if item.ai_readable}<span class="pw-badge pw-badge--ai">AI 可读</span>{/if}
                           {#if item.has_totp}<span class="pw-badge pw-badge--primary" data-testid="item-2fa-badge">2FA</span>{/if}
@@ -1249,10 +1436,12 @@
                   </div>
                   {#if selectedItem}
                     {@const target = selectedItem}
+                    {@const targetAcc = accessForGroupId(target.group_id)}
                     <ItemMenu bind:this={itemMenu}
                       copySecret={secretField(target) ? () => copyField(target) : undefined}
                       copyUsername={username ? () => copyField(target, username) : undefined}
-                      copyRef={copyReference} details={() => openItemDetail(target.id)} trash={() => trashItem(target)} />
+                      copyRef={copyReference} details={() => openItemDetail(target.id)} trash={() => trashItem(target)}
+                      trashDisabled={!targetAcc.canEditItems} trashReason={targetAcc.readOnlyReason ?? undefined} />
                   {/if}
                 {/if}
               </div>
@@ -1298,8 +1487,13 @@
                 {bridge}
                 {status}
                 {groups}
+                {ownedShares}
+                sharedStatuses={sharedStatusesByGroup}
                 {templates}
                 {templatesUserFile}
+                onOpenShareGroup={(gid) => (shareModalGroupId = gid)}
+                onOpenMemberShare={(gid) => (memberModalGroupId = gid)}
+                onOpenJoinShare={() => (joinModalOpen = true)}
                 onRefreshGlobal={async () => {
                   const st = await bridge.request({ type: "status" });
                   if (st.type === "status") status = st;
@@ -1345,6 +1539,61 @@
   {/if}
 
   <Toast message={toastMessage} visible={toastVisible} countdownSecs={toastCountdown} />
+
+  <GroupMenu
+    bind:this={groupMenu}
+    isIncoming={Boolean(contextGroup?.shared_from)}
+    onShare={() => { if (contextGroup) shareModalGroupId = contextGroup.id; }}
+    onManageGroup={() => goWorkspace("groups")}
+    onMemberInfo={() => { if (contextGroup) memberModalGroupId = contextGroup.id; }}
+  />
+
+  <ShareGroupModal
+    open={shareModalGroupId !== null}
+    inert={helloModalOpen || confirmState !== null}
+    group={shareModalGroup}
+    {status}
+    {bridge}
+    {askConfirm}
+    onClose={() => (shareModalGroupId = null)}
+    onRefreshGlobal={async () => {
+      await Promise.all([refreshStatus(), refreshVaultData()]);
+    }}
+    onGoSyncSettings={() => openSettingsSection("sync")}
+    onGoDevices={() => goWorkspace("devices")}
+    onRequestRelock={() => requestLock()}
+    onOpenItem={(id) => openItemDetail(id)}
+    onToast={showToast}
+  />
+
+  <ShareJoinModal
+    open={joinModalOpen}
+    inert={helloModalOpen || confirmState !== null}
+    {status}
+    {bridge}
+    onClose={() => (joinModalOpen = false)}
+    onRefreshGlobal={async () => {
+      await Promise.all([refreshStatus(), refreshVaultData()]);
+    }}
+    onJoinsChanged={(joins) => (activeJoins = joins)}
+    onToast={showToast}
+  />
+
+  <ShareMemberModal
+    open={memberModalGroupId !== null}
+    inert={helloModalOpen || confirmState !== null}
+    group={memberModalGroup}
+    sharedStatus={memberModalGroup ? sharedStatusesByGroup[memberModalGroup.id] : undefined}
+    {status}
+    {bridge}
+    {askConfirm}
+    onClose={() => (memberModalGroupId = null)}
+    onLeft={async () => {
+      if (memberModalGroupId && activeGroupId === memberModalGroupId) activeGroupId = "all";
+      await Promise.all([refreshStatus(), refreshVaultData()]);
+    }}
+    onToast={showToast}
+  />
 
   <HelloConfirmModal
     open={helloModalOpen}

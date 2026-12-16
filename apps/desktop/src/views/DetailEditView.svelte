@@ -21,10 +21,19 @@
     type Request,
     type Response,
     type Sensitivity,
+    type SharedGroupStatus,
+    type ShareGroup,
     type Template,
     type TotpValue
   } from "@1e9pw/ui-shared";
   import type { DesktopBridge } from "../lib/transport";
+  import {
+    canChangeSensitivityTo,
+    canToggleAiReadableTo,
+    describeMoveNotice,
+    groupAccess,
+    shareRoleLabel
+  } from "../lib/sharing";
   import { UPDATE_EDIT_BLOCKED_MSG } from "../lib/update";
 
   interface Props {
@@ -39,6 +48,8 @@
     /** 有没有未保存的输入（给 App 判断再次新建时要不要确认） */
     dirty?: boolean;
     groups: GroupSummary[];
+    ownedShares?: Record<string, ShareGroup>;
+    sharedStatuses?: Record<string, SharedGroupStatus>;
     templates: Template[];
     onBack: () => void;
     /** 保存成功。origin 是提交时的条目 ID 和新建序号，App 用它核对保存的是否还是当前这份 */
@@ -64,6 +75,8 @@
     editingBlocked = false,
     dirty = $bindable(false),
     groups,
+    ownedShares = {},
+    sharedStatuses = {},
     templates,
     onBack,
     onSaved,
@@ -118,8 +131,28 @@
   // 附件手动路径兜底输入（浏览器无原生对话框模式）
   let showAttachInput = $state(false);
   let manualAttachPath = $state("");
+  let moveIncompleteNotice = $state<string | null>(null);
 
   const isNew = $derived(itemId === null);
+
+  function accessForGroup(groupId: string | undefined) {
+    const g = groups.find((x) => x.id === groupId);
+    return groupAccess(g, groupId ? ownedShares[groupId] : undefined, groupId ? sharedStatuses[groupId] : undefined);
+  }
+
+  const currentGroupId = $derived(editing ? editGroupId : detail?.group_id);
+  const currentGroup = $derived(groups.find((g) => g.id === currentGroupId));
+  const currentAccess = $derived(accessForGroup(currentGroupId));
+  const itemEditDisabled = $derived(editingBlocked || !currentAccess.canEditItems);
+  const itemEditDisabledReason = $derived(
+    editingBlocked ? UPDATE_EDIT_BLOCKED_MSG : (currentAccess.readOnlyReason ?? undefined)
+  );
+  const moveNotice = $derived.by(() => {
+    if (!editing || isNew || !detail || editGroupId === detail.group_id) return null;
+    const fromG = groups.find((g) => g.id === detail!.group_id);
+    const toG = groups.find((g) => g.id === editGroupId);
+    return describeMoveNotice(fromG, toG, ownedShares);
+  });
 
   function defaultSensitivity(tplId: string, grpId: string): Sensitivity {
     const tpl = templates.find((t) => t.id === tplId);
@@ -128,9 +161,14 @@
   }
 
   function initNewDraft(tplId: string, grpId: string) {
-    const grp = groups.find((g) => g.id === grpId) ?? groups[0];
+    const requested = groups.find((g) => g.id === grpId);
+    const grp =
+      (requested && accessForGroup(requested.id).canEditItems ? requested : undefined) ??
+      groups.find((g) => accessForGroup(g.id).canEditItems) ??
+      groups[0];
     const tpl = templates.find((t) => t.id === tplId) ?? templates[0];
     sensitivityChosen = false;
+    moveIncompleteNotice = null;
     editGroupId = grp?.id ?? "";
     editTemplate = tpl?.id ?? "login";
     editTitle = "";
@@ -158,6 +196,7 @@
     totpData = null;
     notesPlain = null;
     notesVisible = false;
+    moveIncompleteNotice = null;
     try {
       const res = await bridge.request({ type: "get_item", item_id: id });
       if (res.type !== "item") {
@@ -306,6 +345,10 @@
   function enterEditMode() {
     if (editingBlocked) {
       onToast(UPDATE_EDIT_BLOCKED_MSG);
+      return;
+    }
+    if (!currentAccess.canEditItems) {
+      onToast(currentAccess.readOnlyReason ?? "当前分组禁止编辑");
       return;
     }
     if (!detail) return;
@@ -645,8 +688,14 @@
       });
 
       if (res.type === "item_saved") {
-        const savedId = origin.itemId ?? detail.id;
-        onToast(`已保存为历史版本 v${res.version}（旧版本完整保留）`);
+        const savedId = res.item_id;
+        const movedToNewId = savedId !== detail.id;
+        moveIncompleteNotice = null;
+        onToast(
+          movedToNewId
+            ? "已移动到目标分组（已建新条目，原条目已移入回收站）"
+            : `已保存为历史版本 v${res.version}（旧版本完整保留）`
+        );
         if (stillSameDraft()) {
           editing = false;
           formBaseline = null;
@@ -656,7 +705,15 @@
         } else {
           onSaved(savedId, origin);
         }
-      } else if (res.type === "error" || res.type === "denied") {
+      } else if (res.type === "error") {
+        if (res.code === "move_incomplete") {
+          moveIncompleteNotice = res.message;
+          onToast(res.message);
+          onSaved(detail.id, origin);
+        } else {
+          onToast(res.message);
+        }
+      } else if (res.type === "denied") {
         onToast(res.message);
       }
     } catch (e: unknown) {
@@ -669,6 +726,21 @@
   async function handleQuickPolicyUpdate(nextSens: Sensitivity, nextAi: boolean) {
     // 编辑中只改草稿，随“保存修改”一起提交（否则立即保存会让编辑草稿的 base_version 过期）
     if (saving) return;
+    const sensDecision = canChangeSensitivityTo(
+      currentAccess,
+      activeSensitivity,
+      nextSens,
+      isNew ? currentGroup?.default_sensitivity : undefined
+    );
+    if (nextSens !== activeSensitivity && !sensDecision.allowed) {
+      onToast(sensDecision.reason ?? "当前无权修改敏感度");
+      return;
+    }
+    const aiDecision = canToggleAiReadableTo(currentAccess, activeAiReadable, nextAi);
+    if (nextAi !== activeAiReadable && !aiDecision.allowed) {
+      onToast(aiDecision.reason ?? "当前无权修改 AI 可读设置");
+      return;
+    }
     if (isNew || editing) {
       if (nextSens !== editSensitivity) sensitivityChosen = true;
       editSensitivity = nextSens;
@@ -703,6 +775,10 @@
       onToast(UPDATE_EDIT_BLOCKED_MSG);
       return;
     }
+    if (!currentAccess.canEditItems) {
+      onToast(currentAccess.readOnlyReason ?? "当前分组禁止回滚");
+      return;
+    }
     if (!detail) return;
     const res = await bridge.request({
       type: "restore_item",
@@ -722,6 +798,10 @@
   async function handleTrash() {
     // 编辑中不能移入回收站（回收站只能恢复已保存的版本，未保存的修改会丢）
     if (!detail || editing) return;
+    if (!currentAccess.canEditItems) {
+      onToast(currentAccess.readOnlyReason ?? "当前分组禁止删除");
+      return;
+    }
     const res = await bridge.request({ type: "trash_item", item_id: detail.id });
     if (res.type === "item_saved") {
       onToast("已移入回收站（保留 30 天，期间可连同全部历史版本恢复）");
@@ -734,6 +814,10 @@
   async function handleUploadAttachment() {
     if (editingBlocked) {
       onToast(UPDATE_EDIT_BLOCKED_MSG);
+      return;
+    }
+    if (!currentAccess.canEditItems) {
+      onToast(currentAccess.readOnlyReason ?? "当前分组禁止上传附件");
       return;
     }
     if (!detail) return;
@@ -793,6 +877,25 @@
   const activeSensitivity = $derived(editing ? editSensitivity : (detail?.sensitivity ?? "normal"));
   const activeAiReadable = $derived(editing ? editAiReadable : (detail?.ai_readable ?? false));
   const activeTemplate = $derived(editing ? editTemplate : (detail?.template ?? "login"));
+  const normalSensDecision = $derived(
+    canChangeSensitivityTo(
+      currentAccess,
+      activeSensitivity,
+      "normal",
+      isNew ? currentGroup?.default_sensitivity : undefined
+    )
+  );
+  const highSensDecision = $derived(
+    canChangeSensitivityTo(
+      currentAccess,
+      activeSensitivity,
+      "high",
+      isNew ? currentGroup?.default_sensitivity : undefined
+    )
+  );
+  const aiToggleDecision = $derived(
+    canToggleAiReadableTo(currentAccess, activeAiReadable, !activeAiReadable)
+  );
   const primaryRef = $derived.by(() => {
     if (!detail) return "";
     const targetField =
@@ -836,6 +939,21 @@
               <span class="pw-badge pw-badge--neutral pw-tabular" data-testid="detail-version-badge">
                 版本 v{detail.version}
               </span>
+              {#if currentGroup?.shared_from}
+                <span class="pw-badge pw-badge--neutral" data-testid="detail-shared-from-badge">
+                  共享自 {currentGroup.shared_from.owner_name} · {shareRoleLabel(currentGroup.shared_from.role)}
+                </span>
+              {/if}
+              {#if currentAccess.isReadOnly}
+                <span class="pw-badge pw-badge--amber" data-testid="detail-readonly-badge">
+                  <Icon name="lock" size={11} tone="current" /> 只读
+                </span>
+              {/if}
+              {#if currentAccess.isRotating}
+                <span class="pw-badge pw-badge--amber" data-testid="detail-rotating-badge">
+                  换钥匙冻结中
+                </span>
+              {/if}
             {:else}
               <span class="pw-badge pw-badge--primary">新建加密条目</span>
             {/if}
@@ -899,8 +1017,8 @@
             type="button"
             class="pw-btn pw-btn--primary pw-btn--sm"
             data-testid="enter-edit-btn"
-            disabled={editingBlocked}
-            title={editingBlocked ? UPDATE_EDIT_BLOCKED_MSG : undefined}
+            disabled={itemEditDisabled}
+            title={itemEditDisabledReason}
             onclick={enterEditMode}
           >
             编辑条目
@@ -908,6 +1026,18 @@
         {/if}
       </div>
     </div>
+
+    {#if !isNew && !editing && currentAccess.readOnlyReason}
+      <div class="pw-banner pw-banner--amber" data-testid="detail-readonly-banner">
+        {currentAccess.readOnlyReason}
+      </div>
+    {/if}
+
+    {#if moveIncompleteNotice}
+      <div class="pw-banner pw-banner--amber" data-testid="move-incomplete-banner">
+        <strong>跨组移动未完全完成：</strong>{moveIncompleteNotice}
+      </div>
+    {/if}
 
     <!-- 历史版本抽屉 -->
     {#if historyOpen && detail}
@@ -938,6 +1068,8 @@
                   type="button"
                   class="pw-btn pw-btn--glass pw-btn--sm"
                   data-testid="rollback-btn-v{h.version}"
+                  disabled={itemEditDisabled}
+                  title={itemEditDisabledReason}
                   onclick={() => handleRollback(h.version)}
                 >
                   回滚到 v{h.version}
@@ -960,7 +1092,7 @@
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
           <div>
             <label for="edit-group-sel" style="font-size:var(--pw-text-sm);font-weight:600;color:var(--pw-ink-3);display:block;margin-bottom:4px">
-              所属分组
+              {isNew ? "所属分组" : "所属分组（可移动到其他分组）"}
             </label>
             <select
               id="edit-group-sel"
@@ -973,7 +1105,10 @@
               }}
             >
               {#each groups as g (g.id)}
-                <option value={g.id}>{g.icon} {g.name}</option>
+                {@const gAcc = accessForGroup(g.id)}
+                <option value={g.id} disabled={!gAcc.canEditItems && g.id !== detail?.group_id}>
+                  {g.icon} {g.name}{!gAcc.canEditItems ? (gAcc.isRotating ? "（换钥匙中）" : "（只读）") : ""}
+                </option>
               {/each}
             </select>
           </div>
@@ -994,6 +1129,12 @@
             </select>
           </div>
         </div>
+
+        {#if moveNotice}
+          <div class="pw-banner pw-banner--amber" data-testid="shared-move-notice">
+            {moveNotice}
+          </div>
+        {/if}
 
         <div style="display:flex;justify-content:space-between;align-items:center">
           <strong style="font-size:var(--pw-text-base)">字段列表（可自由增删改）</strong>
@@ -1282,7 +1423,13 @@
             <div style="font-size:var(--pw-text-sm);font-weight:600;color:var(--pw-ink-3)">
               加密附件（≤ 100 MB · 独立 AttachmentKey 加密）与备注
             </div>
-            <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" onclick={handleUploadAttachment}>
+            <button
+              type="button"
+              class="pw-btn pw-btn--glass pw-btn--sm"
+              disabled={itemEditDisabled}
+              title={itemEditDisabledReason}
+              onclick={handleUploadAttachment}
+            >
               + 上传附件
             </button>
           </div>
@@ -1365,7 +1512,10 @@
           <button
             type="button"
             class="pw-segmented-btn {activeSensitivity === 'normal' ? 'is-active' : ''}"
+            data-testid="sensitivity-normal-btn"
             aria-pressed={activeSensitivity === "normal"}
+            disabled={!normalSensDecision.allowed}
+            title={normalSensDecision.reason}
             onclick={() => handleQuickPolicyUpdate("normal", activeAiReadable)}
           >
             普通
@@ -1373,12 +1523,20 @@
           <button
             type="button"
             class="pw-segmented-btn {activeSensitivity === 'high' ? 'is-active-amber' : ''}"
+            data-testid="sensitivity-high-btn"
             aria-pressed={activeSensitivity === "high"}
+            disabled={!highSensDecision.allowed}
+            title={highSensDecision.reason}
             onclick={() => handleQuickPolicyUpdate("high", activeAiReadable)}
           >
             高敏感
           </button>
         </div>
+        {#if !normalSensDecision.allowed && normalSensDecision.reason}
+          <p data-testid="sensitivity-member-hint" style="margin:5px 0 0;font-size:var(--pw-text-xs);color:var(--pw-amber-text)">
+            {normalSensDecision.reason}
+          </p>
+        {/if}
         <p style="margin:7px 0 0;font-size:var(--pw-text-sm);color:var(--pw-ink-2)">
           {activeSensitivity === "high"
             ? `每次显示、复制、pw run 注入、浏览器填充或 SSH 签名均需 ${confirmMethodLabel()} 人工确认。`
@@ -1394,11 +1552,18 @@
               ? "已开启：允许 pw mcp 的 get / totp 工具读取明文（高敏感仍需人工确认）"
               : "已关闭：MCP 仅能检索标题、字段名与 pw:// 引用，拒绝返回任何明文值"}
           </span>
+          {#if !aiToggleDecision.allowed && aiToggleDecision.reason}
+            <div data-testid="ai-member-hint" style="margin-top:4px;font-size:var(--pw-text-xs);color:var(--pw-amber-text)">
+              {aiToggleDecision.reason}
+            </div>
+          {/if}
         </div>
-        <label class="pw-switch pw-switch--ai" aria-label="AI 可读开关">
+        <label class="pw-switch pw-switch--ai" aria-label="AI 可读开关" title={aiToggleDecision.reason}>
           <input
             type="checkbox"
+            data-testid="ai-readable-toggle"
             checked={activeAiReadable}
+            disabled={!aiToggleDecision.allowed}
             onchange={async (e) => {
               const box = e.currentTarget as HTMLInputElement;
               await handleQuickPolicyUpdate(activeSensitivity, box.checked);
@@ -1416,8 +1581,8 @@
             type="button"
             class="pw-btn pw-btn--danger-outline pw-btn--sm"
             data-testid="trash-item-btn"
-            disabled={editing}
-            title={editing ? "编辑中不能移入回收站：请先保存或放弃修改" : "移入回收站（30 天内可恢复）"}
+            disabled={editing || itemEditDisabled}
+            title={editing ? "编辑中不能移入回收站：请先保存或放弃修改" : (itemEditDisabledReason ?? "移入回收站（30 天内可恢复）")}
             onclick={handleTrash}
           >
             移入回收站

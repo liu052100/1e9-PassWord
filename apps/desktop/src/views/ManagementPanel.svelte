@@ -21,11 +21,14 @@
     type LogEntry,
     type PendingEnrollment,
     type Sensitivity,
+    type SharedGroupStatus,
+    type ShareGroup,
     type StatusInfo,
     type Template
   } from "@1e9pw/ui-shared";
   import type { DesktopBridge } from "../lib/transport";
   import type { ChannelState } from "../lib/channelState.svelte";
+  import { groupAccess, isGroupSharedOwned, shareRoleLabel } from "../lib/sharing";
   import { UPDATE_EDIT_BLOCKED_MSG } from "../lib/update";
   import type { UpdateState } from "../lib/updateState.svelte";
   import { LOG_LIMIT } from "../lib/limits";
@@ -50,12 +53,17 @@
     bridge: DesktopBridge;
     status: StatusInfo | null;
     groups: GroupSummary[];
+    ownedShares?: Record<string, ShareGroup>;
+    sharedStatuses?: Record<string, SharedGroupStatus>;
     templates: Template[];
     templatesUserFile: string | null;
     onRefreshGlobal: () => Promise<void>;
     onCreateWithTemplate: (templateId: string) => void;
     onSwitchTab: (tab: AdminTab) => void;
     onOpenItem: (itemId: string) => void;
+    onOpenShareGroup?: (groupId: string) => void;
+    onOpenMemberShare?: (groupId: string) => void;
+    onOpenJoinShare?: () => void;
     askConfirm: (opts: {
       title: string;
       message: string;
@@ -85,12 +93,17 @@
     bridge,
     status,
     groups,
+    ownedShares = {},
+    sharedStatuses = {},
     templates,
     templatesUserFile,
     onRefreshGlobal,
     onCreateWithTemplate,
     onSwitchTab,
     onOpenItem,
+    onOpenShareGroup,
+    onOpenMemberShare,
+    onOpenJoinShare,
     askConfirm,
     onPrintEmergencyKit,
     onToast,
@@ -586,6 +599,8 @@
       <h2 class="pw-card-title">已删除条目 · {trashedItems.length}</h2>
       <div class="pw-card pw-card-list">
         {#each trashedItems as item (item.id)}
+          {@const itemGroup = groups.find((g) => g.id === item.group_id)}
+          {@const itemAcc = groupAccess(itemGroup, ownedShares[item.group_id], sharedStatuses[item.group_id])}
           <div class="pw-card" style="padding:8px 12px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
             <div>
               <div style="font-weight:600;font-size:var(--pw-text-base);display:flex;align-items:center;gap:7px">
@@ -601,6 +616,8 @@
               <button
                 type="button"
                 class="pw-btn pw-btn--primary pw-btn--sm"
+                disabled={!itemAcc.canEditItems}
+                title={itemAcc.readOnlyReason ?? undefined}
                 onclick={() => handleRestoreTrashed(item.id)}
               >
                 恢复条目
@@ -624,6 +641,8 @@
                 <button
                   type="button"
                   class="pw-btn pw-btn--danger-outline pw-btn--sm"
+                  disabled={itemAcc.isIncoming}
+                  title={itemAcc.isIncoming ? "只有分组主人能彻底删除共享分组里的条目" : undefined}
                   onclick={() => (confirmingPurgeId = item.id)}
                 >
                   彻底删除
@@ -636,15 +655,22 @@
     {/if}
 
   {:else if tab === "groups"}
-    <div>
-      <h1 class="pw-section-title">
-        <Icon name="group" size={24} />
-        <span>分组管理</span>
-        <span class="pw-badge pw-badge--primary">独立分组密钥 (GroupKey)</span>
-      </h1>
-      <p style="margin:0;font-size:var(--pw-text-sm);color:var(--pw-ink-2)">
-        每个分组拥有独立 256 位对称密钥（GK）。「公司」等核心分组建议将默认敏感度设为高敏感。
-      </p>
+    <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap">
+      <div>
+        <h1 class="pw-section-title">
+          <Icon name="group" size={24} />
+          <span>分组管理</span>
+          <span class="pw-badge pw-badge--primary">独立分组密钥 (GroupKey)</span>
+        </h1>
+        <p style="margin:0;font-size:var(--pw-text-sm);color:var(--pw-ink-2)">
+          每个分组拥有独立 256 位对称密钥（GK）。「公司」等核心分组建议将默认敏感度设为高敏感。
+        </p>
+      </div>
+      {#if onOpenJoinShare}
+        <button type="button" class="pw-btn pw-btn--outline pw-btn--sm" onclick={onOpenJoinShare}>
+          <Icon name="share" size={14} /> 加入共享分组
+        </button>
+      {/if}
     </div>
 
     <h2 class="pw-card-title">新建分组</h2>
@@ -693,9 +719,27 @@
               <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" onclick={() => (editingGroupId = null)}>取消</button>
             </div>
           {:else}
+            {@const gOwned = ownedShares[g.id]}
+            {@const gStatus = sharedStatuses[g.id]}
+            {@const gSharedOut = isGroupSharedOwned(gOwned)}
             <div>
-              <div style="font-weight:600;font-size:var(--pw-text-md);display:flex;align-items:center;gap:8px">
+              <div style="font-weight:600;font-size:var(--pw-text-md);display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                 <span>{g.icon || "◇"} {g.name}</span>
+                {#if g.shared_from}
+                  <span class="pw-badge pw-badge--primary">
+                    共享自 {g.shared_from.owner_name} · {shareRoleLabel(g.shared_from.role)}
+                  </span>
+                {:else if gSharedOut}
+                  <span class="pw-badge pw-badge--ai">
+                    已共享（{gOwned?.members.filter((m) => m.status === "active").length ?? 0} 成员）
+                  </span>
+                {/if}
+                {#if g.shared_from?.rotating || gStatus?.rotating || gOwned?.rotation_id}
+                  <span class="pw-badge pw-badge--amber">换钥匙冻结中</span>
+                {/if}
+                {#if gStatus?.error}
+                  <span class="pw-badge pw-badge--danger">同步出错</span>
+                {/if}
                 {#if g.default_sensitivity === "high"}
                   <span class="pw-badge pw-badge--amber">默认高敏感</span>
                 {:else}
@@ -707,9 +751,28 @@
                 有效条目：{g.item_count} 项
               </div>
             </div>
-            <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" disabled={update.editingBlocked} onclick={() => startEditGroup(g)}>
-              编辑分组
-            </button>
+            <div style="display:flex;gap:6px;align-items:center">
+              {#if g.shared_from}
+                <button
+                  type="button"
+                  class="pw-btn pw-btn--outline pw-btn--sm"
+                  onclick={() => onOpenMemberShare?.(g.id)}
+                >
+                  <Icon name="share" size={13} /> 共享详情 / 退出
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  class="pw-btn pw-btn--outline pw-btn--sm"
+                  onclick={() => onOpenShareGroup?.(g.id)}
+                >
+                  <Icon name="share" size={13} /> 共享…
+                </button>
+                <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" disabled={update.editingBlocked} onclick={() => startEditGroup(g)}>
+                  编辑分组
+                </button>
+              {/if}
+            </div>
           {/if}
         </div>
       {/each}
@@ -1105,6 +1168,20 @@
                 {/each}
               </div>
             {/if}
+            {#if onOpenJoinShare}
+              <div class="pw-setting-row">
+                <Icon name="share" />
+                <div style="flex:1">
+                  <div>分组共享</div>
+                  <div class="pw-setting-description">
+                    粘贴同事发来的一次性邀请链接即可加入共享分组（本地模式和同步模式均可加入）；在侧栏分组上右键点「共享…」可管理自己共享出去的分组。
+                  </div>
+                </div>
+                <button type="button" class="pw-btn pw-btn--outline pw-btn--sm" data-testid="settings-join-share-btn" onclick={onOpenJoinShare}>
+                  <Icon name="share" size={13} /> 加入共享…
+                </button>
+              </div>
+            {/if}
           </div>
 
         {:else if settingsSection === "migration"}
@@ -1145,6 +1222,20 @@
                 {/if}
               </div>
             {/if}
+            {#if onOpenJoinShare}
+              <div class="pw-setting-row">
+                <Icon name="share" />
+                <div style="flex:1">
+                  <div>分组共享</div>
+                  <div class="pw-setting-description">
+                    粘贴同事发来的一次性邀请链接即可加入共享分组（本地模式和同步模式均可加入）；在侧栏分组上右键点「共享…」可管理自己共享出去的分组。
+                  </div>
+                </div>
+                <button type="button" class="pw-btn pw-btn--outline pw-btn--sm" data-testid="settings-join-share-btn" onclick={onOpenJoinShare}>
+                  <Icon name="share" size={13} /> 加入共享…
+                </button>
+              </div>
+            {/if}
           </div>
 
         {:else if settingsSection === "sync"}
@@ -1181,6 +1272,20 @@
                 </div>
                 <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" disabled={update.editingBlocked} onclick={handleConnectServer}>
                   上传并开启同步
+                </button>
+              </div>
+            {/if}
+            {#if onOpenJoinShare}
+              <div class="pw-setting-row">
+                <Icon name="share" />
+                <div style="flex:1">
+                  <div>分组共享</div>
+                  <div class="pw-setting-description">
+                    粘贴同事发来的一次性邀请链接即可加入共享分组（本地模式和同步模式均可加入）；在侧栏分组上右键点「共享…」可管理自己共享出去的分组。
+                  </div>
+                </div>
+                <button type="button" class="pw-btn pw-btn--outline pw-btn--sm" data-testid="settings-join-share-btn" onclick={onOpenJoinShare}>
+                  <Icon name="share" size={13} /> 加入共享…
                 </button>
               </div>
             {/if}

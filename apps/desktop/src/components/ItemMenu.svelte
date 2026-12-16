@@ -9,9 +9,11 @@
     copyRef: () => void;
     details: () => void;
     trash: () => void;
+    trashDisabled?: boolean;
+    trashReason?: string;
   }
 
-  let { copySecret, copyUsername, copyRef, details, trash }: Props = $props();
+  let { copySecret, copyUsername, copyRef, details, trash, trashDisabled = false, trashReason }: Props = $props();
   let menu: HTMLDivElement;
   let anchor: HTMLElement;
   let open = $state(false);
@@ -90,7 +92,14 @@
     <Icon name="link" tone="current" size={16} />复制 pw:// 引用
   </button>
   <hr />
-  <button role="menuitem" tabindex="-1" class="pw-menu-row pw-menu-danger" onclick={() => run(trash)}>
+  <button
+    role="menuitem"
+    tabindex="-1"
+    class="pw-menu-row pw-menu-danger"
+    disabled={trashDisabled}
+    title={trashDisabled ? trashReason : undefined}
+    onclick={() => !trashDisabled && run(trash)}
+  >
     <Icon name="trash" tone="current" size={16} />移入回收站
   </button>
 </div>
