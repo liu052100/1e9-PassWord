@@ -5,9 +5,11 @@ import {
   createMockAgent,
   defaultEndpointLabel,
   detectDesktopOs,
+  translateDeniedMessage,
   translateErrorMessage,
   type FieldTarget,
   type HighSensitivityPromptInfo,
+  type MockShareScenario,
   type Mode,
   type PasswordPolicy,
   type Request,
@@ -26,6 +28,12 @@ function normalizeResponseError(res: Response): Response {
     return {
       ...res,
       message: translateErrorMessage(res.code, res.message)
+    };
+  }
+  if (res.type === "denied") {
+    return {
+      ...res,
+      message: translateDeniedMessage(res.reason, res.message)
     };
   }
   return res;
@@ -244,11 +252,13 @@ function createMockBridge(
     stepDelayMs: params.has("update_step_ms") && Number.isFinite(parsedStepMs) && parsedStepMs >= 0 ? parsedStepMs : 80
   });
 
+  const shareSceneParam = params.get("share_scene") as MockShareScenario | null;
   const mock = createMockAgent({
     initialized: scene === "setup" ? false : true,
     locked: scene === "unlock" ? true : false,
     mode: urlMode,
     channel: "desktop",
+    shareScenario: shareSceneParam ?? undefined,
     onConfirmHighSensitivity
   });
 

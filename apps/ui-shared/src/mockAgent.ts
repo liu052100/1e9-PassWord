@@ -21,10 +21,19 @@ import {
   type Mode,
   type PasswordPolicy,
   type PendingEnrollment,
+  type PendingStatus,
   type Request,
   type Response,
   type Sensitivity,
-  type Template
+  type SharedFrom,
+  type SharedGroupStatus,
+  type ShareGroup,
+  type ShareJoinState,
+  type ShareMember,
+  type SharePending,
+  type ShareRole,
+  type Template,
+  type UnclaimedInvite
 } from "./proto";
 import {
   createSystemClock,
@@ -73,6 +82,20 @@ export interface HighSensitivityPromptInfo {
   channel: Channel;
 }
 
+export type MockShareScenario =
+  | "default"
+  | "rotating"
+  | "rotating_empty"
+  | "blocked"
+  | "awaiting"
+  | "outdated"
+  | "local_only"
+  | "sync_error"
+  | "editable_member"
+  | "first_share"
+  | "move_incomplete"
+  | "reunlock_required";
+
 export interface MockAgentOptions {
   initialized?: boolean;
   locked?: boolean;
@@ -81,6 +104,7 @@ export interface MockAgentOptions {
   channel?: Channel;
   clock?: Clock;
   rng?: Rng;
+  shareScenario?: MockShareScenario;
   onConfirmHighSensitivity?: (info: HighSensitivityPromptInfo) => Promise<boolean>;
 }
 
@@ -287,18 +311,143 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
     }
   ];
 
+  const shareScenario: MockShareScenario = opts.shareScenario ?? "default";
+  let ownerIdentityEnabled = shareScenario !== "first_share";
+  let reunlockPending = shareScenario === "reunlock_required";
+
   const groups: Array<{
     id: string;
     name: string;
     icon: string;
     default_sensitivity: Sensitivity;
     version: number;
+    shared_from?: SharedFrom;
   }> = [
     { id: "11111111-1111-4111-8111-000000000001", name: "个人", icon: "○", default_sensitivity: "normal", version: 1 },
     { id: "11111111-1111-4111-8111-000000000002", name: "公司", icon: "◆", default_sensitivity: "high", version: 2 },
     { id: "11111111-1111-4111-8111-000000000003", name: "项目-ycc", icon: "◇", default_sensitivity: "normal", version: 1 },
-    { id: "11111111-1111-4111-8111-000000000004", name: "基础设施", icon: "⬡", default_sensitivity: "high", version: 1 }
+    { id: "11111111-1111-4111-8111-000000000004", name: "基础设施", icon: "⬡", default_sensitivity: "high", version: 1 },
+    {
+      id: "11111111-1111-4111-8111-000000000005",
+      name: "团队运维",
+      icon: "◈",
+      default_sensitivity: "normal",
+      version: 1,
+      shared_from: {
+        link_id: "33333333-3333-4333-8333-000000000001",
+        owner_name: "陈明",
+        role: shareScenario === "editable_member" ? "edit" : "read",
+        rotating: shareScenario === "rotating"
+      }
+    }
   ];
+
+  const sharedGroupStatuses = new Map<string, SharedGroupStatus>([
+    [
+      "33333333-3333-4333-8333-000000000001",
+      {
+        group_id: "11111111-1111-4111-8111-000000000005",
+        link_id: "33333333-3333-4333-8333-000000000001",
+        role: shareScenario === "editable_member" ? "edit" : "read",
+        rotating: shareScenario === "rotating",
+        local_only: shareScenario === "local_only",
+        last_sync_at: "2026-12-14T09:10:00Z",
+        error: shareScenario === "sync_error" ? "server_unreachable" : null
+      }
+    ]
+  ]);
+
+  interface MockPendingRecord extends SharePending {
+    expected_code: string;
+    failed_attempts: number;
+  }
+
+  interface MockOwnedShare {
+    group_id: string;
+    rotation_id: string | null;
+    blocked_item_id: string | null;
+    invites: UnclaimedInvite[];
+    awaiting_invites: string[];
+    confirm_recipients?: ShareMember[];
+    members: ShareMember[];
+    pending: MockPendingRecord[];
+  }
+
+  const seededMembers: ShareMember[] = [
+    {
+      member_id: "99999999-9999-4999-8999-000000000001",
+      member_name: "林晓",
+      role: "edit",
+      status: "active",
+      joined_at: "2026-12-10T08:30:00Z",
+      last_sync_at: "2026-12-14T09:08:00Z",
+      share_version: 2
+    },
+    {
+      member_id: "99999999-9999-4999-8999-000000000002",
+      member_name: "周涛",
+      role: "read",
+      status: "active",
+      joined_at: "2026-12-12T14:20:00Z",
+      last_sync_at: "2026-12-14T08:50:00Z",
+      share_version: 1
+    }
+  ];
+
+  const ownedShares = new Map<string, MockOwnedShare>([
+    [
+      "11111111-1111-4111-8111-000000000003",
+      {
+        group_id: "11111111-1111-4111-8111-000000000003",
+        rotation_id:
+          shareScenario === "rotating" || shareScenario === "rotating_empty" || shareScenario === "blocked"
+            ? "44444444-4444-4444-8444-000000000001"
+            : null,
+        blocked_item_id: shareScenario === "blocked" ? "22222222-2222-4222-8222-000000000004" : null,
+        invites: [
+          {
+            inv: "88888888-8888-4888-8888-000000000001",
+            role: "read",
+            expires_at: "2026-12-16T09:00:00Z",
+            state: "open"
+          }
+        ],
+        awaiting_invites: shareScenario === "awaiting" ? ["88888888-8888-4888-8888-000000000099"] : [],
+        confirm_recipients:
+          shareScenario === "rotating"
+            ? [seededMembers[0]!]
+            : shareScenario === "rotating_empty"
+              ? []
+              : undefined,
+        members: seededMembers.map((m) => ({ ...m })),
+        pending: [
+          {
+            status: (shareScenario === "awaiting" ? "waiting_reveal" : "ready") as PendingStatus,
+            member_id: "99999999-9999-4999-8999-000000000003",
+            member_name: "王敏",
+            role: "read",
+            expires_at: "2026-12-16T09:00:00Z",
+            expected_code: "048291",
+            failed_attempts: 0
+          }
+        ]
+      }
+    ]
+  ]);
+
+  interface MockJoinRecord {
+    join_id: string;
+    status: ShareJoinState["status"];
+    owner_name: string;
+    group_name: string;
+    role: ShareRole;
+    expires_at: string;
+    code?: string;
+    link_id?: string;
+    url_hint: string;
+  }
+
+  const pendingJoins = new Map<string, MockJoinRecord>();
 
   const templates: Template[] = BUILTIN_TEMPLATES.map((t) => ({ ...t, fields: [...t.fields] }));
 
@@ -581,7 +730,7 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
       versions: [
         {
           version: 1,
-          group_id: groups[2]!.id,
+          group_id: groups[4]!.id,
           template: "server",
           title: "Linux Mint 构建测试机",
           urls: ["ssh://192.168.50.21:22"],
@@ -837,6 +986,90 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
     };
   }
 
+  function isSharedBoundaryGroup(groupId: string): boolean {
+    const grp = groups.find((g) => g.id === groupId);
+    if (grp?.shared_from) return true;
+    const owned = ownedShares.get(groupId);
+    if (!owned) return false;
+    return (
+      owned.rotation_id !== null ||
+      owned.invites.length > 0 ||
+      owned.pending.length > 0 ||
+      owned.awaiting_invites.length > 0 ||
+      owned.members.some((m) => m.status === "active")
+    );
+  }
+
+  function checkGroupWriteAccess(groupId: string): Response | null {
+    const grp = groups.find((g) => g.id === groupId);
+    if (grp?.shared_from) {
+      if (grp.shared_from.role === "read") {
+        return {
+          type: "denied",
+          reason: "share_read_only",
+          message: "当前共享分组为只读权限，无法修改、删除或移动条目"
+        };
+      }
+      if (grp.shared_from.rotating) {
+        return {
+          type: "error",
+          code: "group_rotating",
+          message: "该共享分组正在换钥匙，暂时冻结写入"
+        };
+      }
+    }
+    const owned = ownedShares.get(groupId);
+    if (owned?.rotation_id) {
+      return {
+        type: "error",
+        code: "group_rotating",
+        message: "该分组正在换钥匙，暂时冻结写入"
+      };
+    }
+    return null;
+  }
+
+  function toShareJoinState(rec: MockJoinRecord): ShareJoinState {
+    const base = {
+      join_id: rec.join_id,
+      owner_name: rec.owner_name,
+      group_name: rec.group_name,
+      role: rec.role,
+      expires_at: rec.expires_at
+    };
+    if (rec.status === "pending") {
+      return { ...base, status: "pending", code: rec.code ?? "053819" };
+    }
+    if (rec.status === "approved") {
+      return { ...base, status: "approved", link_id: rec.link_id ?? rng.uuid() };
+    }
+    return { ...base, status: rec.status };
+  }
+
+  function toShareGroup(o: MockOwnedShare): ShareGroup {
+    const out: ShareGroup = {
+      group_id: o.group_id,
+      rotation_id: o.rotation_id,
+      blocked_item_id: o.blocked_item_id,
+      invites: o.invites.map((i) => ({ ...i })),
+      members: o.members.map((m) => ({ ...m })),
+      pending: o.pending.map((p) => ({
+        status: p.status,
+        member_id: p.member_id,
+        member_name: p.member_name,
+        role: p.role,
+        expires_at: p.expires_at
+      }))
+    };
+    if (o.awaiting_invites.length > 0) {
+      out.awaiting_invites = [...o.awaiting_invites];
+    }
+    if (o.confirm_recipients !== undefined) {
+      out.confirm_recipients = o.confirm_recipients.map((m) => ({ ...m }));
+    }
+    return out;
+  }
+
   function currentStatus(): Response {
     return {
       type: "status",
@@ -851,6 +1084,10 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
       last_sync_at: initialized && mode === "sync" ? lastSyncAt : null,
       sync_error: null,
       pending_changes: 0,
+      shared_groups:
+        initialized && !locked
+          ? [...sharedGroupStatuses.values()].map((s) => ({ ...s }))
+          : undefined,
       last_backup_at: initialized ? lastBackupAt : null,
       backup_error: null,
       channels: { ...channelSettings },
@@ -1064,12 +1301,17 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
           return { type: "error", code: "unlock_failed", message: "请输入主密码" };
         }
         locked = false;
+        reunlockPending = false;
         recordLog(channel, "unlock", "allowed", { detail: "主密码解锁成功" });
         return { type: "ok" };
       }
 
       if (req.type === "lock") {
         locked = true;
+        // 锁定清预览缓存，保留已落盘的进行中待办
+        for (const [id, rec] of pendingJoins.entries()) {
+          if (rec.status === "preview") pendingJoins.delete(id);
+        }
         recordLog(channel, "lock", "allowed", { detail: "手动锁定，内存密钥已擦除" });
         return { type: "ok" };
       }
@@ -1236,8 +1478,18 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
 
         case "create_item": {
           const group = groups.find((g) => g.id === req.group_id) ?? groups[0]!;
+          const writeBlocked = checkGroupWriteAccess(group.id);
+          if (writeBlocked) return writeBlocked;
           const tpl = templates.find((t) => t.id === req.item.template);
           const sens = req.item.sensitivity ?? tpl?.sensitivity ?? group.default_sensitivity;
+          if (group.shared_from) {
+            if (req.item.ai_readable) {
+              return { type: "denied", reason: "owner_required", message: "只有分组主人能开启 AI 可读" };
+            }
+            if (group.default_sensitivity === "high" && sens === "normal") {
+              return { type: "denied", reason: "owner_required", message: "只有分组主人能降低条目敏感度" };
+            }
+          }
           const draftFields =
             req.item.fields && req.item.fields.length > 0
               ? req.item.fields.map((f) => ({
@@ -1294,12 +1546,31 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
           const item = items.find((x) => x.id === req.item_id);
           if (!item) return { type: "error", code: "not_found", message: "找不到该条目" };
           const base = latestVersion(item);
+          const srcBlocked = checkGroupWriteAccess(base.group_id);
+          if (srcBlocked) return srcBlocked;
+          if (req.move_to_group && req.move_to_group !== base.group_id) {
+            if (!groups.some((g) => g.id === req.move_to_group)) {
+              return { type: "error", code: "not_found", message: "目标分组不存在" };
+            }
+            const dstBlocked = checkGroupWriteAccess(req.move_to_group);
+            if (dstBlocked) return dstBlocked;
+          }
           if (req.base_version !== undefined && req.base_version !== base.version) {
             return {
               type: "error",
               code: "conflict",
               message: `版本冲突：当前最新为 v${base.version}`
             };
+          }
+          const srcGroup = groups.find((g) => g.id === base.group_id);
+          const dstGroup = req.move_to_group ? groups.find((g) => g.id === req.move_to_group) : srcGroup;
+          if (srcGroup?.shared_from || dstGroup?.shared_from) {
+            if (base.sensitivity === "high" && req.patch?.sensitivity === "normal") {
+              return { type: "denied", reason: "owner_required", message: "只有分组主人能将高敏感条目降为普通" };
+            }
+            if (!base.ai_readable && req.patch?.ai_readable === true) {
+              return { type: "denied", reason: "owner_required", message: "只有分组主人能开启 AI 可读" };
+            }
           }
           const patched = applyPatchToVersion(base, req.patch, req.move_to_group);
           if ("type" in patched) return patched;
@@ -1313,6 +1584,54 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
               "已拒绝修改高敏感条目"
             );
             if (denied) return denied;
+          }
+          const isCrossSharedMove =
+            Boolean(req.move_to_group) &&
+            req.move_to_group !== base.group_id &&
+            (isSharedBoundaryGroup(base.group_id) || isSharedBoundaryGroup(req.move_to_group!));
+          if (isCrossSharedMove) {
+            const newItemId = rng.uuid();
+            const now = clock.iso();
+            const copiedVer: StoredVersion = {
+              ...patched,
+              version: 1,
+              group_id: req.move_to_group!,
+              trashed: false,
+              updated_at: now
+            };
+            items.unshift({
+              id: newItemId,
+              created_at: now,
+              versions: [copiedVer]
+            });
+            if (shareScenario === "move_incomplete") {
+              return {
+                type: "error",
+                code: "move_incomplete",
+                message: "两份都在，请检查原条目"
+              };
+            }
+            item.versions.push({
+              ...base,
+              fields: cloneFields(base.fields),
+              attachments: base.attachments.map((a) => ({ ...a })),
+              version: base.version + 1,
+              trashed: true,
+              updated_at: now,
+              updated_by_device: deviceId,
+              device_name: deviceName
+            });
+            recordLog(channel, "update", "allowed", {
+              item_id: newItemId,
+              item_title: copiedVer.title,
+              detail: `跨共享分组移动：新建条目并回收原条目`
+            });
+            return {
+              type: "item_saved",
+              item_id: newItemId,
+              group_id: req.move_to_group!,
+              version: 1
+            };
           }
           item.versions.push(patched);
           recordLog(channel, "update", "allowed", {
@@ -1332,6 +1651,8 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
           const item = items.find((x) => x.id === req.item_id);
           if (!item) return { type: "error", code: "not_found", message: "找不到该条目" };
           const base = latestVersion(item);
+          const writeBlocked = checkGroupWriteAccess(base.group_id);
+          if (writeBlocked) return writeBlocked;
           const next: StoredVersion = {
             ...base,
             fields: cloneFields(base.fields),
@@ -1360,11 +1681,22 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
           const item = items.find((x) => x.id === req.item_id);
           if (!item) return { type: "error", code: "not_found", message: "找不到该条目" };
           const latest = latestVersion(item);
+          const writeBlocked = checkGroupWriteAccess(latest.group_id);
+          if (writeBlocked) return writeBlocked;
           const source = req.version
             ? item.versions.find((v) => v.version === req.version)
             : latest;
           if (!source) {
             return { type: "error", code: "not_found", message: "找不到要回滚的历史版本" };
+          }
+          const grp = groups.find((g) => g.id === latest.group_id);
+          if (grp?.shared_from && req.version) {
+            if (latest.sensitivity === "high" && source.sensitivity === "normal") {
+              return { type: "denied", reason: "owner_required", message: "只有分组主人能降低条目敏感度" };
+            }
+            if (!latest.ai_readable && source.ai_readable) {
+              return { type: "denied", reason: "owner_required", message: "只有分组主人能开启 AI 可读" };
+            }
           }
           // 第 60 条：回滚到高敏感版本（或当前为高敏感）需确认
           if (req.version && (source.sensitivity === "high" || latest.sensitivity === "high")) {
@@ -1409,6 +1741,10 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
           const idx = items.findIndex((x) => x.id === req.item_id);
           if (idx < 0) return { type: "error", code: "not_found", message: "找不到该条目" };
           const ver = latestVersion(items[idx]!);
+          const grp = groups.find((g) => g.id === ver.group_id);
+          if (grp?.shared_from) {
+            return { type: "denied", reason: "owner_required", message: "只有分组主人能彻底删除条目" };
+          }
           if (!ver.trashed) {
             return { type: "error", code: "invalid_request", message: "只能彻底删除回收站内的条目" };
           }
@@ -1448,6 +1784,7 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
             icon: g.icon,
             default_sensitivity: g.default_sensitivity,
             version: g.version,
+            ...(g.shared_from ? { shared_from: { ...g.shared_from } } : {}),
             item_count: items.filter((it) => {
               const v = latestVersion(it);
               return !v.trashed && v.group_id === g.id;
@@ -1474,6 +1811,9 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
         case "update_group": {
           const g = groups.find((x) => x.id === req.group_id);
           if (!g) return { type: "error", code: "not_found", message: "找不到该分组" };
+          if (g.shared_from) {
+            return { type: "denied", reason: "owner_required", message: "只有分组主人能修改分组设置" };
+          }
           if (req.name !== undefined && req.name.trim()) g.name = req.name.trim();
           if (req.icon !== undefined) g.icon = req.icon;
           if (req.default_sensitivity !== undefined) g.default_sensitivity = req.default_sensitivity;
@@ -1939,6 +2279,8 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
           const item = items.find((x) => x.id === req.item_id);
           if (!item) return { type: "error", code: "not_found", message: "找不到该条目" };
           const base = latestVersion(item);
+          const writeBlocked = checkGroupWriteAccess(base.group_id);
+          if (writeBlocked) return writeBlocked;
           const fileName =
             req.name?.trim() ||
             req.path.split(/[\\/]/).filter(Boolean).pop() ||
@@ -1996,6 +2338,444 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
             detail: `解密保存附件 ${att.name} -> ${req.path}`
           });
           return { type: "ok" };
+        }
+
+        // ---- 分组共享 12 个本机请求（接口说明 §8.2）----
+        case "share_list":
+        case "share_invite":
+        case "share_invite_cancel":
+        case "share_approve":
+        case "share_reject":
+        case "share_set_role":
+        case "share_remove":
+        case "share_rotation":
+        case "share_join":
+        case "share_join_status":
+        case "share_joins":
+        case "share_leave": {
+          if (channel !== "desktop" && channel !== "cli") {
+            return {
+              type: "denied",
+              reason: "channel_not_allowed",
+              message: "分组共享操作仅限桌面程序与命令行"
+            };
+          }
+          if (channel === "cli" && !channelSettings.cli) {
+            return {
+              type: "denied",
+              reason: "channel_disabled",
+              message: "命令行入口已在桌面程序里关闭"
+            };
+          }
+
+          if (req.type === "share_joins") {
+            const active = [...pendingJoins.values()]
+              .filter((r) => r.status === "submitting" || r.status === "waiting_owner" || r.status === "pending")
+              .map(toShareJoinState);
+            return { type: "share_joins", joins: active };
+          }
+
+          if (req.type === "share_join") {
+            if (req.action === "preview") {
+              const rawUrl = req.url.trim();
+              if (!rawUrl || !rawUrl.includes("#")) {
+                return {
+                  type: "error",
+                  code: "invalid_request",
+                  message: "邀请链接格式不正确，请粘贴包含 # 片段的完整链接"
+                };
+              }
+              if (rawUrl.includes("occupied")) {
+                return {
+                  type: "error",
+                  code: "conflict",
+                  message: "该邀请已被占用，请让主人拒绝待批准申请并重发邀请"
+                };
+              }
+              const joinId = rng.uuid();
+              const isEdit = rawUrl.includes("role=edit") || rawUrl.includes("edit");
+              const ownerName = rawUrl.includes("owner=")
+                ? decodeURIComponent(rawUrl.split("owner=")[1]!.split("&")[0]!)
+                : "林周";
+              const groupName = rawUrl.includes("group=")
+                ? decodeURIComponent(rawUrl.split("group=")[1]!.split("&")[0]!)
+                : "后端联调组";
+              const rec: MockJoinRecord = {
+                join_id: joinId,
+                status: "preview",
+                owner_name: ownerName,
+                group_name: groupName,
+                role: isEdit ? "edit" : "read",
+                expires_at: new Date(clock.now().getTime() + 24 * 3600 * 1000).toISOString(),
+                url_hint: rawUrl
+              };
+              pendingJoins.set(joinId, rec);
+              return { type: "share_join_state", ...toShareJoinState(rec) };
+            }
+            if (req.action === "accept") {
+              const rec = pendingJoins.get(req.join_id);
+              if (!rec) return { type: "error", code: "not_found", message: "找不到该加入预览，请重新粘贴链接" };
+              if (rec.url_hint.includes("submitting")) {
+                rec.status = "submitting";
+              } else if (rec.url_hint.includes("fail_claim")) {
+                rec.status = "failed";
+              } else {
+                rec.status = "waiting_owner";
+              }
+              recordLog(channel, "admin", "allowed", { detail: `已提交加入共享申请：${rec.group_name}` });
+              return { type: "share_join_state", ...toShareJoinState(rec) };
+            }
+            if (req.action === "cancel") {
+              const rec = pendingJoins.get(req.join_id);
+              if (!rec) return { type: "error", code: "not_found", message: "找不到该加入申请" };
+              rec.status = "cancelled";
+              pendingJoins.delete(req.join_id);
+              recordLog(channel, "admin", "allowed", { detail: `已取消加入共享申请：${rec.group_name}` });
+              return { type: "share_join_state", ...toShareJoinState(rec) };
+            }
+          }
+
+          if (req.type === "share_join_status") {
+            const rec = pendingJoins.get(req.join_id);
+            if (!rec) return { type: "error", code: "not_found", message: "找不到该加入申请" };
+            if (rec.status === "submitting") {
+              rec.status = "waiting_owner";
+            } else if (rec.status === "waiting_owner") {
+              rec.status = "pending";
+              rec.code = String(rng.below(1000000)).padStart(6, "0");
+            } else if (rec.status === "pending" && !rec.url_hint.includes("hold_pending")) {
+              const linkId = rng.uuid();
+              const newGroupId = rng.uuid();
+              rec.status = "approved";
+              rec.link_id = linkId;
+              groups.push({
+                id: newGroupId,
+                name: rec.group_name,
+                icon: "◈",
+                default_sensitivity: "normal",
+                version: 1,
+                shared_from: {
+                  link_id: linkId,
+                  owner_name: rec.owner_name,
+                  role: rec.role,
+                  rotating: false
+                }
+              });
+              sharedGroupStatuses.set(linkId, {
+                group_id: newGroupId,
+                link_id: linkId,
+                role: rec.role,
+                rotating: false,
+                local_only: shareScenario === "local_only",
+                last_sync_at: clock.iso(),
+                error: null
+              });
+              pendingJoins.delete(req.join_id);
+              recordLog(channel, "admin", "allowed", { detail: `已加入共享分组：${rec.group_name}` });
+            }
+            return { type: "share_join_state", ...toShareJoinState(rec) };
+          }
+
+          if (req.type === "share_leave") {
+            const idx = groups.findIndex((g) => g.shared_from?.link_id === req.link_id);
+            if (idx < 0) return { type: "error", code: "not_found", message: "找不到该共享连接" };
+            const target = groups[idx]!;
+            if (req.force_local && opts.onConfirmHighSensitivity) {
+              const ok = await opts.onConfirmHighSensitivity({
+                actionLabel: `仅本机强制退出共享分组「${target.name}」`,
+                itemId: target.id,
+                itemTitle: target.name,
+                channel
+              });
+              if (!ok) {
+                return { type: "denied", reason: "user_rejected", message: "已取消强制退出共享" };
+              }
+            }
+            groups.splice(idx, 1);
+            sharedGroupStatuses.delete(req.link_id);
+            for (let i = items.length - 1; i >= 0; i--) {
+              if (latestVersion(items[i]!).group_id === target.id) {
+                items.splice(i, 1);
+              }
+            }
+            recordLog(channel, "admin", req.force_local ? "confirmed" : "allowed", {
+              detail: `${req.force_local ? "仅本机强制退出" : "退出"}共享分组：${target.name}`
+            });
+            return { type: "ok" };
+          }
+
+          // 主人侧管理操作需要同步模式
+          if (mode !== "sync") {
+            return {
+              type: "error",
+              code: "wrong_mode",
+              message: "本地模式不支持共享管理，请先连接自建同步服务器（pw server connect）"
+            };
+          }
+
+          if (req.type === "share_list") {
+            return {
+              type: "share_list",
+              groups: [...ownedShares.values()].map(toShareGroup)
+            };
+          }
+
+          if (reunlockPending) {
+            return {
+              type: "error",
+              code: "reunlock_required",
+              message: "钥匙包已更新，请重新解锁"
+            };
+          }
+
+          if (req.type === "share_invite") {
+            const grp = groups.find((g) => g.id === req.group_id);
+            if (!grp) return { type: "error", code: "not_found", message: "找不到该分组" };
+            if (grp.shared_from) {
+              return { type: "denied", reason: "owner_required", message: "只有分组主人能发起共享邀请" };
+            }
+            if (!req.owner_name.trim()) {
+              return { type: "error", code: "invalid_request", message: "请填写显示给成员的主人名称" };
+            }
+            if (shareScenario === "outdated") {
+              return {
+                type: "error",
+                code: "devices_outdated",
+                message: "有旧版主人设备尚未升级，请先升级并同步一次或作废后再发起邀请",
+                devices: devices.filter((d) => !d.is_current).map((d) => ({ ...d }))
+              };
+            }
+            if (!ownerIdentityEnabled) {
+              if (!req.current_password) {
+                return {
+                  type: "error",
+                  code: "invalid_request",
+                  message: "首次共享需要当前主密码"
+                };
+              }
+              if (masterPassword && req.current_password !== masterPassword) {
+                return { type: "error", code: "unlock_failed", message: "当前主密码不正确" };
+              }
+              ownerIdentityEnabled = true;
+            }
+            if (opts.onConfirmHighSensitivity) {
+              const ok = await opts.onConfirmHighSensitivity({
+                actionLabel: `为分组「${grp.name}」生成${req.role === "edit" ? "可编辑" : "只读"}共享邀请`,
+                itemId: grp.id,
+                itemTitle: grp.name,
+                channel
+              });
+              if (!ok) {
+                return { type: "denied", reason: "user_rejected", message: "已取消生成共享邀请" };
+              }
+            }
+            const invId = rng.uuid();
+            const expiresAt = new Date(clock.now().getTime() + 24 * 3600 * 1000).toISOString();
+            let owned = ownedShares.get(grp.id);
+            if (!owned) {
+              owned = {
+                group_id: grp.id,
+                rotation_id: null,
+                blocked_item_id: null,
+                invites: [],
+                awaiting_invites: [],
+                members: [],
+                pending: []
+              };
+              ownedShares.set(grp.id, owned);
+            }
+            owned.invites.push({
+              inv: invId,
+              role: req.role,
+              expires_at: expiresAt,
+              state: "open"
+            });
+            const fakeSecret = generateHexToken().slice(0, 32);
+            const fakeCard = generateHexToken().slice(0, 24);
+            const baseOrigin = (serverUrl ?? "https://vault.demo.example").replace(/\/$/, "");
+            const url = `${baseOrigin}/s#i=${invId}&k=${fakeSecret}&c=${fakeCard}&role=${req.role}&owner=${encodeURIComponent(req.owner_name.trim())}&group=${encodeURIComponent(grp.name)}`;
+            recordLog(channel, "admin", "confirmed", {
+              detail: `创建分组「${grp.name}」共享邀请（权限：${req.role}）`
+            });
+            return {
+              type: "share_invited",
+              url,
+              expires_at: expiresAt
+            };
+          }
+
+          if (req.type === "share_invite_cancel") {
+            const owned = ownedShares.get(req.group_id);
+            if (!owned) return { type: "error", code: "not_found", message: "找不到该共享分组" };
+            const idx = owned.invites.findIndex((i) => i.inv === req.inv);
+            if (idx < 0) {
+              return { type: "error", code: "conflict", message: "该邀请已被领取或不存在，请刷新后改为拒绝申请" };
+            }
+            owned.invites.splice(idx, 1);
+            recordLog(channel, "admin", "allowed", { detail: `撤回未领取的共享邀请` });
+            return { type: "ok" };
+          }
+
+          if (req.type === "share_approve") {
+            const owned = ownedShares.get(req.group_id);
+            if (!owned) return { type: "error", code: "not_found", message: "找不到该共享分组" };
+            const pIdx = owned.pending.findIndex((p) => p.member_id === req.member_id);
+            if (pIdx < 0) return { type: "error", code: "not_found", message: "找不到该待批准申请" };
+            const p = owned.pending[pIdx]!;
+            if (p.status === "waiting_reveal") {
+              return { type: "error", code: "conflict", message: "尚未完成随机数公布，请稍后再试" };
+            }
+            if (p.status === "reject_only") {
+              return { type: "error", code: "invalid_request", message: "已连续输错 5 次核对码，只能拒绝并重新邀请" };
+            }
+            if (!/^\d{6}$/.test(req.code) || req.code !== p.expected_code) {
+              p.failed_attempts += 1;
+              if (p.failed_attempts >= 5) {
+                p.status = "reject_only";
+                return {
+                  type: "error",
+                  code: "invalid_request",
+                  message: "核对码连续输错 5 次，此申请已锁定为仅可拒绝，请拒绝后重新发送邀请"
+                };
+              }
+              return {
+                type: "error",
+                code: "invalid_request",
+                message: `核对码不匹配（已输错 ${p.failed_attempts}/5 次）`
+              };
+            }
+            if (opts.onConfirmHighSensitivity) {
+              const ok = await opts.onConfirmHighSensitivity({
+                actionLabel: `批准「${p.member_name}」加入共享分组（${p.role === "edit" ? "可编辑" : "只读"}）`,
+                itemId: req.group_id,
+                itemTitle: groupNameById(req.group_id),
+                channel
+              });
+              if (!ok) {
+                return { type: "denied", reason: "user_rejected", message: "已取消批准加入申请" };
+              }
+            }
+            owned.pending.splice(pIdx, 1);
+            owned.members.push({
+              member_id: p.member_id,
+              member_name: p.member_name,
+              role: p.role,
+              status: "active",
+              joined_at: clock.iso(),
+              last_sync_at: null,
+              share_version: 1
+            });
+            recordLog(channel, "admin", "confirmed", {
+              detail: `批准成员「${p.member_name}」加入分组「${groupNameById(req.group_id)}」`
+            });
+            return { type: "ok" };
+          }
+
+          if (req.type === "share_reject") {
+            const owned = ownedShares.get(req.group_id);
+            if (!owned) return { type: "error", code: "not_found", message: "找不到该共享分组" };
+            const pIdx = owned.pending.findIndex((p) => p.member_id === req.member_id);
+            if (pIdx < 0) return { type: "error", code: "not_found", message: "找不到该待批准申请" };
+            const [removed] = owned.pending.splice(pIdx, 1);
+            recordLog(channel, "admin", "allowed", {
+              detail: `拒绝「${removed!.member_name}」加入共享分组`
+            });
+            return { type: "ok" };
+          }
+
+          if (req.type === "share_set_role") {
+            const owned = ownedShares.get(req.group_id);
+            if (!owned) return { type: "error", code: "not_found", message: "找不到该共享分组" };
+            if (owned.rotation_id) {
+              return { type: "error", code: "group_rotating", message: "换钥匙期间无法修改成员权限" };
+            }
+            const m = owned.members.find((x) => x.member_id === req.member_id && x.status === "active");
+            if (!m) return { type: "error", code: "not_found", message: "找不到该有效成员" };
+            const upgrading = m.role === "read" && req.role === "edit";
+            if (upgrading && opts.onConfirmHighSensitivity) {
+              const ok = await opts.onConfirmHighSensitivity({
+                actionLabel: `将「${m.member_name}」在「${groupNameById(req.group_id)}」的权限升为可编辑`,
+                itemId: req.group_id,
+                itemTitle: groupNameById(req.group_id),
+                channel
+              });
+              if (!ok) {
+                return { type: "denied", reason: "user_rejected", message: "已取消升级成员权限" };
+              }
+            }
+            m.role = req.role;
+            m.share_version += 1;
+            recordLog(channel, "admin", upgrading ? "confirmed" : "allowed", {
+              detail: `调整成员「${m.member_name}」权限为 ${req.role}`
+            });
+            return { type: "ok" };
+          }
+
+          if (req.type === "share_remove") {
+            const owned = ownedShares.get(req.group_id);
+            if (!owned) return { type: "error", code: "not_found", message: "找不到该共享分组" };
+            const m = owned.members.find((x) => x.member_id === req.member_id && x.status === "active");
+            if (!m) return { type: "error", code: "not_found", message: "找不到该有效成员" };
+            if (opts.onConfirmHighSensitivity) {
+              const ok = await opts.onConfirmHighSensitivity({
+                actionLabel: `从「${groupNameById(req.group_id)}」移除成员「${m.member_name}」并换钥匙`,
+                itemId: req.group_id,
+                itemTitle: groupNameById(req.group_id),
+                channel
+              });
+              if (!ok) {
+                return { type: "denied", reason: "user_rejected", message: "已取消移除成员" };
+              }
+            }
+            m.status = "removed";
+            m.share_version += 1;
+            owned.rotation_id = rng.uuid();
+            owned.blocked_item_id = null;
+            owned.confirm_recipients = undefined;
+            recordLog(channel, "admin", "confirmed", {
+              detail: `移除成员「${m.member_name}」并启动分组换钥匙`
+            });
+            return { type: "ok" };
+          }
+
+          if (req.type === "share_rotation") {
+            const owned = ownedShares.get(req.group_id);
+            if (!owned || !owned.rotation_id) {
+              return { type: "error", code: "not_found", message: "当前没有进行中的换钥匙任务" };
+            }
+            if (owned.rotation_id !== req.rotation_id) {
+              return { type: "error", code: "conflict", message: "换钥匙任务编号已变化，请刷新后再试" };
+            }
+            if (req.action === "abort") {
+              recordLog(channel, "admin", "allowed", {
+                detail: `中止本机换钥匙批次（分组仍保持冻结）`
+              });
+              return { type: "ok" };
+            }
+            if (owned.confirm_recipients !== undefined && opts.onConfirmHighSensitivity) {
+              const names =
+                owned.confirm_recipients.length === 0
+                  ? "无人"
+                  : owned.confirm_recipients.map((r) => `${r.member_name}(${r.role})`).join("、");
+              const ok = await opts.onConfirmHighSensitivity({
+                actionLabel: `确认新组钥匙收件人（${names}）并继续换钥匙`,
+                itemId: req.group_id,
+                itemTitle: groupNameById(req.group_id),
+                channel
+              });
+              if (!ok) {
+                return { type: "denied", reason: "user_rejected", message: "已取消确认收件人名单，分组保持冻结" };
+              }
+            }
+            owned.rotation_id = null;
+            owned.blocked_item_id = null;
+            owned.confirm_recipients = undefined;
+            recordLog(channel, "admin", "allowed", {
+              detail: `完成分组「${groupNameById(req.group_id)}」换钥匙并恢复写入`
+            });
+            return { type: "ok" };
+          }
+          return { type: "error", code: "internal", message: "未处理的共享请求" };
         }
       }
     }

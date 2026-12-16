@@ -97,6 +97,17 @@ export interface ServerSetup {
   setup_code: string;
 }
 
+export type ShareRole = "read" | "edit";
+export type MemberStatus = "active" | "left" | "removed";
+export type InviteState = "preparing" | "open";
+export type PendingStatus = "waiting_reveal" | "ready" | "reject_only";
+export type RotationAction = "abort" | "retry";
+
+export type ShareJoinRequest =
+  | { action: "preview"; url: string; member_name: string }
+  | { action: "accept"; join_id: string }
+  | { action: "cancel"; join_id: string };
+
 export type Request =
   | { type: "hello"; channel: Channel; client_version: string; protocol_version?: number }
   | { type: "status" }
@@ -143,7 +154,19 @@ export type Request =
   | { type: "sync" }
   | { type: "emergency_kit" }
   | { type: "add_attachment"; item_id: string; path: string; name?: string }
-  | { type: "save_attachment"; item_id: string; blob_id: string; path: string };
+  | { type: "save_attachment"; item_id: string; blob_id: string; path: string }
+  | { type: "share_invite"; group_id: string; role: ShareRole; owner_name: string; current_password?: string }
+  | { type: "share_invite_cancel"; group_id: string; inv: string }
+  | { type: "share_list" }
+  | { type: "share_approve"; group_id: string; member_id: string; code: string }
+  | { type: "share_reject"; group_id: string; member_id: string }
+  | { type: "share_set_role"; group_id: string; member_id: string; role: ShareRole }
+  | { type: "share_remove"; group_id: string; member_id: string }
+  | { type: "share_rotation"; group_id: string; rotation_id: string; action: RotationAction }
+  | ({ type: "share_join" } & ShareJoinRequest)
+  | { type: "share_join_status"; join_id: string }
+  | { type: "share_joins" }
+  | { type: "share_leave"; link_id: string; force_local?: boolean };
 
 export interface HelloReply {
   agent_version: string;
@@ -159,6 +182,16 @@ export interface SshAgentStatus {
   error?: string | null;
 }
 
+export interface SharedGroupStatus {
+  group_id: string;
+  link_id: string;
+  role: ShareRole;
+  rotating: boolean;
+  local_only: boolean;
+  last_sync_at: string | null;
+  error: LocalErrorCode | null;
+}
+
 export interface StatusInfo {
   agent_version: string;
   initialized: boolean;
@@ -171,15 +204,7 @@ export interface StatusInfo {
   last_sync_at?: string | null;
   sync_error?: string | null;
   pending_changes?: number;
-  shared_groups?: {
-    group_id: string;
-    link_id: string;
-    role: "read" | "edit";
-    rotating: boolean;
-    local_only: boolean;
-    last_sync_at: string | null;
-    error: LocalErrorCode | null;
-  }[];
+  shared_groups?: SharedGroupStatus[];
   last_backup_at?: string | null;
   backup_error?: string | null;
   ssh_agent?: SshAgentStatus | null;
@@ -284,13 +309,20 @@ export interface HistoryEntry {
   trashed: boolean;
 }
 
+export interface SharedFrom {
+  link_id: string;
+  owner_name: string;
+  role: ShareRole;
+  rotating: boolean;
+}
+
 export interface GroupSummary {
   id: string;
   name: string;
   icon: string;
   default_sensitivity: Sensitivity;
   item_count: number;
-  shared_from?: { link_id: string; owner_name: string; role: "read" | "edit"; rotating: boolean };
+  shared_from?: SharedFrom;
   version: number;
 }
 
@@ -448,11 +480,77 @@ export interface EmergencyKitInfo {
   server_url?: string | null;
 }
 
+export interface ShareInvited {
+  url: string;
+  expires_at: string;
+}
+
+export interface UnclaimedInvite {
+  inv: string;
+  role: ShareRole;
+  expires_at: string;
+  state: InviteState;
+}
+
+export interface ShareMember {
+  member_id: string;
+  member_name: string;
+  role: ShareRole;
+  status: MemberStatus;
+  joined_at: string;
+  last_sync_at: string | null;
+  share_version: number;
+}
+
+export interface SharePending {
+  status: PendingStatus;
+  member_id: string;
+  member_name: string;
+  role: ShareRole;
+  expires_at: string;
+}
+
+export interface ShareGroup {
+  group_id: string;
+  rotation_id: string | null;
+  blocked_item_id: string | null;
+  invites: UnclaimedInvite[];
+  awaiting_invites?: string[];
+  confirm_recipients?: ShareMember[];
+  members: ShareMember[];
+  pending: SharePending[];
+}
+
+export interface ShareList {
+  groups: ShareGroup[];
+}
+
+export type ShareJoinStatus =
+  | { status: "preview" }
+  | { status: "submitting" }
+  | { status: "waiting_owner" }
+  | { status: "pending"; code: string }
+  | { status: "approved"; link_id: string }
+  | { status: "rejected" }
+  | { status: "expired" }
+  | { status: "failed" }
+  | { status: "cancelled" };
+
+export type ShareJoinState = ShareJoinStatus & {
+  join_id: string;
+  owner_name: string;
+  group_name: string;
+  role: ShareRole;
+  expires_at: string;
+};
+
 export type DeniedReason =
   | "user_rejected"
   | "timeout"
   | "channel_not_allowed"
-    | "not_ai_readable"
+  | "not_ai_readable"
+  | "share_read_only"
+  | "owner_required"
   | "channel_disabled";
 
 export interface Denied {
@@ -470,6 +568,11 @@ export type LocalErrorCode =
   | "not_found"
   | "ambiguous"
   | "conflict"
+  | "reunlock_required"
+  | "devices_outdated"
+  | "group_rotating"
+  | "move_incomplete"
+  | "rotation_blocked"
   | "wrong_mode"
   | "server_unreachable"
   | "server_error"
@@ -482,6 +585,7 @@ export type LocalErrorCode =
 export interface LocalError {
   code: LocalErrorCode;
   message: string;
+  devices?: DeviceSummary[];
 }
 
 export type Response =
@@ -512,6 +616,10 @@ export type Response =
   | ({ type: "restored" } & RestoreReport)
   | ({ type: "initialized" } & InitResult)
   | ({ type: "join_state" } & JoinState)
+  | ({ type: "share_invited" } & ShareInvited)
+  | ({ type: "share_list" } & ShareList)
+  | ({ type: "share_join_state" } & ShareJoinState)
+  | { type: "share_joins"; joins: ShareJoinState[] }
   | ({ type: "synced" } & SyncResult)
   | ({ type: "emergency_kit" } & EmergencyKitInfo)
   | ({ type: "denied" } & Denied)

@@ -12,15 +12,20 @@ use pw_core::secret_key::SecretKey;
 use pw_core::template::{builtin_templates, Template};
 use pw_core::totp::Totp;
 use pw_core::uuid::Uuid;
-use pw_proto::api::{DeviceSummary, PendingEnrollment, Platform};
+use pw_proto::api::{
+    DeviceSummary, InviteState, MemberStatus, PendingEnrollment, Platform, ShareMember, ShareRole,
+    UnclaimedInvite,
+};
 use pw_proto::local::{
-    AttachmentMeta, BackupInfo, BackupListing, BackupSettings, Channel, DeviceList,
-    EmergencyKitInfo, ExportResult, FieldMeta, FieldTarget, FillCandidate, FillCandidateList,
-    GeneratedPassword, GroupList, GroupSaved, GroupSummary, HelloReply, HistoryEntry, HistoryList,
-    ImportReport, ImportedVault, InitResult, ItemDetail, ItemList, ItemSaved, ItemSummary,
-    JoinProgress, JoinState, LocalError, LocalErrorCode, LogAction, LogEntries, LogEntry,
-    LogOutcome, Mode, Request, Response, RevealedField, RevealedValues, SyncResult, TemplateList,
-    TotpValue, UrlMatch, PROTOCOL_VERSION,
+    AttachmentMeta, BackupInfo, BackupListing, BackupSettings, Channel, Denied, DeniedReason,
+    DeviceList, EmergencyKitInfo, ExportResult, FieldMeta, FieldTarget, FillCandidate,
+    FillCandidateList, GeneratedPassword, GroupList, GroupSaved, GroupSummary, HelloReply,
+    HistoryEntry, HistoryList, ImportReport, ImportedVault, InitResult, ItemDetail, ItemList,
+    ItemSaved, ItemSummary, JoinProgress, JoinState, LocalError, LocalErrorCode, LogAction,
+    LogEntries, LogEntry, LogOutcome, Mode, PendingStatus, Request, Response, RevealedField,
+    RevealedValues, RotationAction, ShareGroup, ShareInvited, ShareJoinRequest, ShareJoinState,
+    ShareJoinStatus, ShareList, SharePending, SharedFrom, SharedGroupStatus, SyncResult,
+    TemplateList, TotpValue, UrlMatch, PROTOCOL_VERSION,
 };
 
 /// `reveal` 里代表备注的伪字段编号（与 `pw-agent` 一致，接口说明第 44 条）。
@@ -58,6 +63,37 @@ struct StoredGroup {
     icon: String,
     default_sensitivity: Sensitivity,
     version: u64,
+    shared_from: Option<SharedFrom>,
+}
+
+struct MockPendingShare {
+    status: PendingStatus,
+    member_id: Uuid,
+    member_name: String,
+    role: ShareRole,
+    expires_at: DateTime<Utc>,
+    expected_code: String,
+    failed_attempts: u8,
+}
+
+struct MockOwnedShare {
+    group_id: Uuid,
+    rotation_id: Option<Uuid>,
+    blocked_item_id: Option<Uuid>,
+    invites: Vec<UnclaimedInvite>,
+    awaiting_invites: Vec<Uuid>,
+    confirm_recipients: Option<Vec<ShareMember>>,
+    members: Vec<ShareMember>,
+    pending: Vec<MockPendingShare>,
+}
+
+struct MockPendingJoin {
+    join_id: Uuid,
+    status: ShareJoinStatus,
+    owner_name: String,
+    group_name: String,
+    role: ShareRole,
+    expires_at: DateTime<Utc>,
 }
 
 /// 内存假 agent 状态机。
@@ -79,6 +115,9 @@ pub struct MockAgentCore {
     http: pw_proto::local::McpHttpStatus,
     http_token: Option<SecretString>,
     groups: Vec<StoredGroup>,
+    shared_group_statuses: Vec<SharedGroupStatus>,
+    owned_shares: Vec<MockOwnedShare>,
+    pending_joins: Vec<MockPendingJoin>,
     templates: Vec<Template>,
     items: Vec<StoredMockItem>,
     devices: Vec<DeviceSummary>,
@@ -99,6 +138,8 @@ impl MockAgentCore {
         let g_company = Uuid::from_u128(0x11111111_1111_4111_8111_000000000002);
         let g_ycc = Uuid::from_u128(0x11111111_1111_4111_8111_000000000003);
         let g_infra = Uuid::from_u128(0x11111111_1111_4111_8111_000000000004);
+        let g_shared_ro = Uuid::from_u128(0x11111111_1111_4111_8111_000000000005);
+        let link_ro = Uuid::from_u128(0x33333333_3333_4333_8333_000000000001);
 
         let groups = vec![
             StoredGroup {
@@ -107,6 +148,7 @@ impl MockAgentCore {
                 icon: "○".into(),
                 default_sensitivity: Sensitivity::Normal,
                 version: 1,
+                shared_from: None,
             },
             StoredGroup {
                 id: g_company,
@@ -114,6 +156,7 @@ impl MockAgentCore {
                 icon: "◆".into(),
                 default_sensitivity: Sensitivity::High,
                 version: 2,
+                shared_from: None,
             },
             StoredGroup {
                 id: g_ycc,
@@ -121,6 +164,7 @@ impl MockAgentCore {
                 icon: "◇".into(),
                 default_sensitivity: Sensitivity::Normal,
                 version: 1,
+                shared_from: None,
             },
             StoredGroup {
                 id: g_infra,
@@ -128,8 +172,75 @@ impl MockAgentCore {
                 icon: "⬡".into(),
                 default_sensitivity: Sensitivity::High,
                 version: 1,
+                shared_from: None,
+            },
+            StoredGroup {
+                id: g_shared_ro,
+                name: "团队运维".into(),
+                icon: "◈".into(),
+                default_sensitivity: Sensitivity::Normal,
+                version: 1,
+                shared_from: Some(SharedFrom {
+                    link_id: link_ro,
+                    owner_name: "陈明".into(),
+                    role: ShareRole::Read,
+                    rotating: false,
+                }),
             },
         ];
+
+        let shared_group_statuses = vec![SharedGroupStatus {
+            group_id: g_shared_ro,
+            link_id: link_ro,
+            role: ShareRole::Read,
+            rotating: false,
+            local_only: false,
+            last_sync_at: Some(now),
+            error: None,
+        }];
+
+        let owned_shares = vec![MockOwnedShare {
+            group_id: g_ycc,
+            rotation_id: None,
+            blocked_item_id: None,
+            invites: vec![UnclaimedInvite {
+                inv: Uuid::from_u128(0x88888888_8888_4888_8888_000000000001),
+                role: ShareRole::Read,
+                expires_at: now + ChronoDuration::hours(24),
+                state: InviteState::Open,
+            }],
+            awaiting_invites: vec![],
+            confirm_recipients: None,
+            members: vec![
+                ShareMember {
+                    member_id: Uuid::from_u128(0x99999999_9999_4999_8999_000000000001),
+                    member_name: "林晓".into(),
+                    role: ShareRole::Edit,
+                    status: MemberStatus::Active,
+                    joined_at: now - ChronoDuration::days(4),
+                    last_sync_at: Some(now - ChronoDuration::minutes(5)),
+                    share_version: 2,
+                },
+                ShareMember {
+                    member_id: Uuid::from_u128(0x99999999_9999_4999_8999_000000000002),
+                    member_name: "周涛".into(),
+                    role: ShareRole::Read,
+                    status: MemberStatus::Active,
+                    joined_at: now - ChronoDuration::days(2),
+                    last_sync_at: Some(now - ChronoDuration::minutes(20)),
+                    share_version: 1,
+                },
+            ],
+            pending: vec![MockPendingShare {
+                status: PendingStatus::Ready,
+                member_id: Uuid::from_u128(0x99999999_9999_4999_8999_000000000003),
+                member_name: "王敏".into(),
+                role: ShareRole::Read,
+                expires_at: now + ChronoDuration::hours(24),
+                expected_code: "048291".into(),
+                failed_attempts: 0,
+            }],
+        }];
 
         let mk_field = |id: &str, label: &str, kind: FieldKind, val: &str| Field {
             id: id.into(),
@@ -253,6 +364,26 @@ impl MockAgentCore {
             ),
         ];
 
+        let srv_id = Uuid::from_u128(0x22222222_2222_4222_8222_000000000007);
+        let mut srv_v1 = Item::new(
+            "server",
+            "Linux Mint 构建测试机",
+            Sensitivity::Normal,
+            now,
+            linux_dev,
+        );
+        srv_v1.urls = vec!["ssh://192.168.50.21:22".into()];
+        srv_v1.fields = vec![
+            mk_field("f_srvhost1", "主机", FieldKind::Text, "192.168.50.21"),
+            mk_field("f_srvuser1", "用户名", FieldKind::Text, "ci-runner"),
+            mk_field(
+                "f_srvpwd01",
+                "密码",
+                FieldKind::Password,
+                "Demo_MintRunner#8821_Fake",
+            ),
+        ];
+
         let items = vec![
             StoredMockItem {
                 id: vpn_id,
@@ -295,6 +426,16 @@ impl MockAgentCore {
                     item: pg_v1,
                     attachment_metas: vec![],
                     device_name: "1e9 笔记本 (Linux Mint)".into(),
+                }],
+            },
+            StoredMockItem {
+                id: srv_id,
+                versions: vec![VersionRecord {
+                    version: 1,
+                    group_id: g_shared_ro,
+                    item: srv_v1,
+                    attachment_metas: vec![],
+                    device_name: "陈明的开发机".into(),
                 }],
             },
         ];
@@ -374,6 +515,9 @@ impl MockAgentCore {
             },
             http_token: None,
             groups,
+            shared_group_statuses,
+            owned_shares,
+            pending_joins: vec![],
             templates: builtin_templates(),
             items,
             devices,
@@ -451,9 +595,64 @@ impl MockAgentCore {
         }
     }
 
+    fn is_shared_boundary(&self, gid: Uuid) -> bool {
+        if self
+            .groups
+            .iter()
+            .any(|g| g.id == gid && g.shared_from.is_some())
+        {
+            return true;
+        }
+        self.owned_shares.iter().any(|o| {
+            o.group_id == gid
+                && (o.rotation_id.is_some()
+                    || !o.invites.is_empty()
+                    || !o.pending.is_empty()
+                    || !o.awaiting_invites.is_empty()
+                    || o.members.iter().any(|m| m.status == MemberStatus::Active))
+        })
+    }
+
+    fn check_group_write_access(&self, gid: Uuid) -> Option<Response> {
+        if let Some(sf) = self
+            .groups
+            .iter()
+            .find(|g| g.id == gid)
+            .and_then(|g| g.shared_from.as_ref())
+        {
+            if sf.role == ShareRole::Read {
+                return Some(Response::Denied(Denied {
+                    reason: DeniedReason::ShareReadOnly,
+                    message: "当前共享分组为只读权限，无法修改、删除或移动条目".into(),
+                }));
+            }
+            if sf.rotating {
+                return Some(Response::Error(LocalError::new(
+                    LocalErrorCode::GroupRotating,
+                    "该共享分组正在换钥匙，暂时冻结写入",
+                )));
+            }
+        }
+        if self
+            .owned_shares
+            .iter()
+            .any(|o| o.group_id == gid && o.rotation_id.is_some())
+        {
+            return Some(Response::Error(LocalError::new(
+                LocalErrorCode::GroupRotating,
+                "该分组正在换钥匙，暂时冻结写入",
+            )));
+        }
+        None
+    }
+
     fn status_response(&self) -> Response {
         Response::Status(pw_proto::local::StatusInfo {
-            shared_groups: Vec::new(),
+            shared_groups: if self.initialized && !self.locked {
+                self.shared_group_statuses.clone()
+            } else {
+                Vec::new()
+            },
             agent_version: "0.1.0-mock".into(),
             initialized: self.initialized,
             locked: self.locked,
@@ -680,6 +879,8 @@ impl MockAgentCore {
             }
             Request::Lock => {
                 self.locked = true;
+                self.pending_joins
+                    .retain(|j| !matches!(j.status, ShareJoinStatus::Preview {}));
                 self.push_log(
                     now,
                     LogAction::Lock,
@@ -856,13 +1057,25 @@ impl MockAgentCore {
                 })
             }
             Request::CreateItem(c) => {
-                let group_default = self
+                if let Some(err) = self.check_group_write_access(c.group_id) {
+                    return err;
+                }
+                let (group_default, is_member_group) = self
                     .groups
                     .iter()
                     .find(|g| g.id == c.group_id)
-                    .map(|g| g.default_sensitivity)
-                    .unwrap_or(Sensitivity::Normal);
+                    .map(|g| (g.default_sensitivity, g.shared_from.is_some()))
+                    .unwrap_or((Sensitivity::Normal, false));
                 let sens = c.item.sensitivity.unwrap_or(group_default);
+                if is_member_group
+                    && (c.item.ai_readable
+                        || (group_default == Sensitivity::High && sens == Sensitivity::Normal))
+                {
+                    return Response::Denied(Denied {
+                        reason: DeniedReason::OwnerRequired,
+                        message: "只有分组主人能降低敏感度或开启 AI 可读".into(),
+                    });
+                }
                 let mut new_item = Item::new(
                     c.item.template.clone(),
                     c.item.title.clone(),
@@ -922,21 +1135,54 @@ impl MockAgentCore {
                 })
             }
             Request::UpdateItem(u) => {
-                let Some(stored) = self.items.iter_mut().find(|x| x.id == u.item_id) else {
+                let Some(pos) = self.items.iter().position(|x| x.id == u.item_id) else {
                     return Response::Error(LocalError::new(
                         LocalErrorCode::NotFound,
                         "找不到条目",
                     ));
                 };
-                let base = stored.latest();
+                let src_gid = self.items[pos].latest().group_id;
+                let base_ver = self.items[pos].latest().version;
+                let base_sens = self.items[pos].latest().item.sensitivity;
+                let base_ai = self.items[pos].latest().item.ai_readable;
+                if let Some(err) = self.check_group_write_access(src_gid) {
+                    return err;
+                }
+                if let Some(dst_gid) = u.move_to_group {
+                    if dst_gid != src_gid {
+                        if let Some(err) = self.check_group_write_access(dst_gid) {
+                            return err;
+                        }
+                    }
+                }
                 if let Some(bv) = u.base_version {
-                    if bv != base.version {
+                    if bv != base_ver {
                         return Response::Error(LocalError::new(
                             LocalErrorCode::Conflict,
-                            format!("版本冲突：当前最新为 v{}", base.version),
+                            format!("版本冲突：当前最新为 v{base_ver}"),
                         ));
                     }
                 }
+                let src_is_member = self
+                    .groups
+                    .iter()
+                    .any(|g| g.id == src_gid && g.shared_from.is_some());
+                let dst_is_member = u.move_to_group.is_some_and(|dst| {
+                    self.groups
+                        .iter()
+                        .any(|g| g.id == dst && g.shared_from.is_some())
+                });
+                if (src_is_member || dst_is_member)
+                    && ((base_sens == Sensitivity::High
+                        && u.patch.sensitivity == Some(Sensitivity::Normal))
+                        || (!base_ai && u.patch.ai_readable == Some(true)))
+                {
+                    return Response::Denied(Denied {
+                        reason: DeniedReason::OwnerRequired,
+                        message: "只有分组主人能降低敏感度或开启 AI 可读".into(),
+                    });
+                }
+                let base = self.items[pos].latest();
                 let mut next_item = base.item.clone();
                 let mut next_atts = base.attachment_metas.clone();
                 if !u.patch.remove_attachments.is_empty() {
@@ -947,10 +1193,53 @@ impl MockAgentCore {
                 if let Err(e) = next_item.apply_patch(&patch, now, self.device_id, rng) {
                     return Response::Error(LocalError::from(&e));
                 }
-                let new_ver = base.version + 1;
-                let new_gid = u.move_to_group.unwrap_or(base.group_id);
+                let new_gid = u.move_to_group.unwrap_or(src_gid);
+                let cross_shared = new_gid != src_gid
+                    && (self.is_shared_boundary(src_gid) || self.is_shared_boundary(new_gid));
                 let title = next_item.title.clone();
-                stored.versions.push(VersionRecord {
+                if cross_shared {
+                    let new_item_id = pw_core::model::new_id(rng);
+                    let mut trashed_orig = self.items[pos].latest().item.clone();
+                    let orig_atts = self.items[pos].latest().attachment_metas.clone();
+                    trashed_orig.trashed = true;
+                    trashed_orig.touch(now, self.device_id);
+                    self.items[pos].versions.push(VersionRecord {
+                        version: base_ver + 1,
+                        group_id: src_gid,
+                        item: trashed_orig,
+                        attachment_metas: orig_atts,
+                        device_name: self.device_name.clone(),
+                    });
+                    next_item.trashed = false;
+                    self.items.insert(
+                        0,
+                        StoredMockItem {
+                            id: new_item_id,
+                            versions: vec![VersionRecord {
+                                version: 1,
+                                group_id: new_gid,
+                                item: next_item,
+                                attachment_metas: next_atts,
+                                device_name: self.device_name.clone(),
+                            }],
+                        },
+                    );
+                    self.push_log(
+                        now,
+                        LogAction::Update,
+                        LogOutcome::Allowed,
+                        Some(new_item_id),
+                        Some(title),
+                        "跨共享分组移动：新建条目并回收原条目",
+                    );
+                    return Response::ItemSaved(ItemSaved {
+                        item_id: new_item_id,
+                        group_id: new_gid,
+                        version: 1,
+                    });
+                }
+                let new_ver = base_ver + 1;
+                self.items[pos].versions.push(VersionRecord {
                     version: new_ver,
                     group_id: new_gid,
                     item: next_item,
@@ -972,21 +1261,24 @@ impl MockAgentCore {
                 })
             }
             Request::TrashItem(t) => {
-                let Some(stored) = self.items.iter_mut().find(|x| x.id == t.item_id) else {
+                let Some(pos) = self.items.iter().position(|x| x.id == t.item_id) else {
                     return Response::Error(LocalError::new(
                         LocalErrorCode::NotFound,
                         "找不到条目",
                     ));
                 };
-                let base = stored.latest();
+                let gid = self.items[pos].latest().group_id;
+                if let Some(err) = self.check_group_write_access(gid) {
+                    return err;
+                }
+                let base = self.items[pos].latest();
                 let mut next_item = base.item.clone();
                 next_item.trashed = true;
                 next_item.touch(now, self.device_id);
                 let new_ver = base.version + 1;
-                let gid = base.group_id;
                 let atts = base.attachment_metas.clone();
                 let title = next_item.title.clone();
-                stored.versions.push(VersionRecord {
+                self.items[pos].versions.push(VersionRecord {
                     version: new_ver,
                     group_id: gid,
                     item: next_item,
@@ -1008,12 +1300,17 @@ impl MockAgentCore {
                 })
             }
             Request::RestoreItem(r) => {
-                let Some(stored) = self.items.iter_mut().find(|x| x.id == r.item_id) else {
+                let Some(pos) = self.items.iter().position(|x| x.id == r.item_id) else {
                     return Response::Error(LocalError::new(
                         LocalErrorCode::NotFound,
                         "找不到条目",
                     ));
                 };
+                let gid = self.items[pos].latest().group_id;
+                if let Some(err) = self.check_group_write_access(gid) {
+                    return err;
+                }
+                let stored = &mut self.items[pos];
                 let latest_ver = stored.latest().version;
                 let src = match r.version {
                     Some(v) => stored.versions.iter().find(|x| x.version == v),
@@ -1060,6 +1357,17 @@ impl MockAgentCore {
                         "找不到条目",
                     ));
                 };
+                let gid = self.items[pos].latest().group_id;
+                if self
+                    .groups
+                    .iter()
+                    .any(|g| g.id == gid && g.shared_from.is_some())
+                {
+                    return Response::Denied(Denied {
+                        reason: DeniedReason::OwnerRequired,
+                        message: "只有分组主人能彻底删除条目".into(),
+                    });
+                }
                 if !self.items[pos].latest().item.trashed {
                     return Response::Error(LocalError::new(
                         LocalErrorCode::InvalidRequest,
@@ -1117,7 +1425,7 @@ impl MockAgentCore {
                             })
                             .count() as u32;
                         GroupSummary {
-                            shared_from: None,
+                            shared_from: g.shared_from.clone(),
                             id: g.id,
                             name: g.name.clone(),
                             icon: g.icon.clone(),
@@ -1141,6 +1449,7 @@ impl MockAgentCore {
                     },
                     default_sensitivity: cg.default_sensitivity,
                     version: 1,
+                    shared_from: None,
                 });
                 Response::GroupSaved(GroupSaved {
                     group_id: gid,
@@ -1154,6 +1463,12 @@ impl MockAgentCore {
                         "找不到分组",
                     ));
                 };
+                if g.shared_from.is_some() {
+                    return Response::Denied(Denied {
+                        reason: DeniedReason::OwnerRequired,
+                        message: "只有分组主人能修改分组设置".into(),
+                    });
+                }
                 if let Some(n) = ug.name {
                     g.name = n;
                 }
@@ -1469,21 +1784,530 @@ impl MockAgentCore {
                     blobs: 1,
                 })
             }
-            Request::ShareInvite(_)
-            | Request::ShareInviteCancel(_)
-            | Request::ShareList
-            | Request::ShareApprove(_)
-            | Request::ShareReject(_)
-            | Request::ShareSetRole(_)
-            | Request::ShareRemove(_)
-            | Request::ShareRotation(_)
-            | Request::ShareJoin(_)
-            | Request::ShareJoinStatus(_)
-            | Request::ShareJoins
-            | Request::ShareLeave(_) => Response::Error(LocalError::new(
-                LocalErrorCode::InvalidRequest,
-                "分组共享尚未实现",
-            )),
+            Request::ShareJoins => {
+                let joins = self
+                    .pending_joins
+                    .iter()
+                    .filter(|j| {
+                        matches!(
+                            j.status,
+                            ShareJoinStatus::Submitting {}
+                                | ShareJoinStatus::WaitingOwner {}
+                                | ShareJoinStatus::Pending { .. }
+                        )
+                    })
+                    .map(|j| ShareJoinState {
+                        join_id: j.join_id,
+                        status: j.status.clone(),
+                        owner_name: j.owner_name.clone(),
+                        group_name: j.group_name.clone(),
+                        role: j.role,
+                        expires_at: j.expires_at,
+                    })
+                    .collect();
+                Response::ShareJoins { joins }
+            }
+            Request::ShareJoin(req) => match req {
+                ShareJoinRequest::Preview { url, .. } => {
+                    let raw = url.expose().trim();
+                    if raw.is_empty() || !raw.contains('#') {
+                        return Response::Error(LocalError::new(
+                            LocalErrorCode::InvalidRequest,
+                            "邀请链接格式不正确，请粘贴完整链接",
+                        ));
+                    }
+                    let join_id = pw_core::model::new_id(rng);
+                    let role = if raw.contains("role=edit") {
+                        ShareRole::Edit
+                    } else {
+                        ShareRole::Read
+                    };
+                    let rec = MockPendingJoin {
+                        join_id,
+                        status: ShareJoinStatus::Preview {},
+                        owner_name: "林周".into(),
+                        group_name: "后端联调组".into(),
+                        role,
+                        expires_at: now + ChronoDuration::hours(24),
+                    };
+                    let state = ShareJoinState {
+                        join_id: rec.join_id,
+                        status: rec.status.clone(),
+                        owner_name: rec.owner_name.clone(),
+                        group_name: rec.group_name.clone(),
+                        role: rec.role,
+                        expires_at: rec.expires_at,
+                    };
+                    self.pending_joins.push(rec);
+                    Response::ShareJoinState(state)
+                }
+                ShareJoinRequest::Accept { join_id } => {
+                    let Some(rec) = self
+                        .pending_joins
+                        .iter_mut()
+                        .find(|j| j.join_id == join_id)
+                    else {
+                        return Response::Error(LocalError::new(
+                            LocalErrorCode::NotFound,
+                            "找不到该加入预览",
+                        ));
+                    };
+                    rec.status = ShareJoinStatus::WaitingOwner {};
+                    Response::ShareJoinState(ShareJoinState {
+                        join_id: rec.join_id,
+                        status: rec.status.clone(),
+                        owner_name: rec.owner_name.clone(),
+                        group_name: rec.group_name.clone(),
+                        role: rec.role,
+                        expires_at: rec.expires_at,
+                    })
+                }
+                ShareJoinRequest::Cancel { join_id } => {
+                    let Some(pos) = self
+                        .pending_joins
+                        .iter()
+                        .position(|j| j.join_id == join_id)
+                    else {
+                        return Response::Error(LocalError::new(
+                            LocalErrorCode::NotFound,
+                            "找不到该加入申请",
+                        ));
+                    };
+                    let rec = self.pending_joins.remove(pos);
+                    Response::ShareJoinState(ShareJoinState {
+                        join_id: rec.join_id,
+                        status: ShareJoinStatus::Cancelled {},
+                        owner_name: rec.owner_name,
+                        group_name: rec.group_name,
+                        role: rec.role,
+                        expires_at: rec.expires_at,
+                    })
+                }
+            },
+            Request::ShareJoinStatus(req) => {
+                let Some(pos) = self
+                    .pending_joins
+                    .iter()
+                    .position(|j| j.join_id == req.join_id)
+                else {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::NotFound,
+                        "找不到该加入申请",
+                    ));
+                };
+                match self.pending_joins[pos].status {
+                    ShareJoinStatus::Submitting {} => {
+                        self.pending_joins[pos].status = ShareJoinStatus::WaitingOwner {};
+                    }
+                    ShareJoinStatus::WaitingOwner {} => {
+                        let code = format!("{:06}", rng.next_u32() % 1_000_000);
+                        self.pending_joins[pos].status = ShareJoinStatus::Pending {
+                            code: SecretString::new(code),
+                        };
+                    }
+                    ShareJoinStatus::Pending { .. } => {
+                        let link_id = pw_core::model::new_id(rng);
+                        let new_gid = pw_core::model::new_id(rng);
+                        let rec = self.pending_joins.remove(pos);
+                        self.groups.push(StoredGroup {
+                            id: new_gid,
+                            name: rec.group_name.clone(),
+                            icon: "◈".into(),
+                            default_sensitivity: Sensitivity::Normal,
+                            version: 1,
+                            shared_from: Some(SharedFrom {
+                                link_id,
+                                owner_name: rec.owner_name.clone(),
+                                role: rec.role,
+                                rotating: false,
+                            }),
+                        });
+                        self.shared_group_statuses.push(SharedGroupStatus {
+                            group_id: new_gid,
+                            link_id,
+                            role: rec.role,
+                            rotating: false,
+                            local_only: false,
+                            last_sync_at: Some(now),
+                            error: None,
+                        });
+                        return Response::ShareJoinState(ShareJoinState {
+                            join_id: rec.join_id,
+                            status: ShareJoinStatus::Approved { link_id },
+                            owner_name: rec.owner_name,
+                            group_name: rec.group_name,
+                            role: rec.role,
+                            expires_at: rec.expires_at,
+                        });
+                    }
+                    _ => {}
+                }
+                let rec = &self.pending_joins[pos];
+                Response::ShareJoinState(ShareJoinState {
+                    join_id: rec.join_id,
+                    status: rec.status.clone(),
+                    owner_name: rec.owner_name.clone(),
+                    group_name: rec.group_name.clone(),
+                    role: rec.role,
+                    expires_at: rec.expires_at,
+                })
+            }
+            Request::ShareLeave(req) => {
+                let Some(pos) = self.groups.iter().position(|g| {
+                    g.shared_from
+                        .as_ref()
+                        .is_some_and(|sf| sf.link_id == req.link_id)
+                }) else {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::NotFound,
+                        "找不到该共享连接",
+                    ));
+                };
+                let removed = self.groups.remove(pos);
+                self.shared_group_statuses
+                    .retain(|s| s.link_id != req.link_id);
+                self.items.retain(|it| it.latest().group_id != removed.id);
+                self.push_log(
+                    now,
+                    LogAction::Admin,
+                    if req.force_local {
+                        LogOutcome::Confirmed
+                    } else {
+                        LogOutcome::Allowed
+                    },
+                    None,
+                    None,
+                    format!(
+                        "{}共享分组：{}",
+                        if req.force_local {
+                            "仅本机强制退出"
+                        } else {
+                            "退出"
+                        },
+                        removed.name
+                    ),
+                );
+                Response::Ok
+            }
+            Request::ShareList => {
+                if self.mode != Mode::Sync {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::WrongMode,
+                        "本地模式不支持共享管理，请先连接自建同步服务器",
+                    ));
+                }
+                let groups = self
+                    .owned_shares
+                    .iter()
+                    .map(|o| ShareGroup {
+                        group_id: o.group_id,
+                        rotation_id: o.rotation_id,
+                        blocked_item_id: o.blocked_item_id,
+                        invites: o.invites.clone(),
+                        awaiting_invites: o.awaiting_invites.clone(),
+                        confirm_recipients: o.confirm_recipients.clone(),
+                        members: o.members.clone(),
+                        pending: o
+                            .pending
+                            .iter()
+                            .map(|p| SharePending {
+                                status: p.status,
+                                member_id: p.member_id,
+                                member_name: p.member_name.clone(),
+                                role: p.role,
+                                expires_at: p.expires_at,
+                            })
+                            .collect(),
+                    })
+                    .collect();
+                Response::ShareList(ShareList { groups })
+            }
+            Request::ShareInvite(req) => {
+                if self.mode != Mode::Sync {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::WrongMode,
+                        "本地模式不支持共享邀请，请先连接自建同步服务器",
+                    ));
+                }
+                let Some(grp) = self.groups.iter().find(|g| g.id == req.group_id) else {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::NotFound,
+                        "找不到分组",
+                    ));
+                };
+                if grp.shared_from.is_some() {
+                    return Response::Denied(Denied {
+                        reason: DeniedReason::OwnerRequired,
+                        message: "只有分组主人能发起共享邀请".into(),
+                    });
+                }
+                if req.owner_name.trim().is_empty() {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::InvalidRequest,
+                        "请填写显示给成员的主人名称",
+                    ));
+                }
+                let inv = pw_core::model::new_id(rng);
+                let expires_at = now + ChronoDuration::hours(24);
+                let invite = UnclaimedInvite {
+                    inv,
+                    role: req.role,
+                    expires_at,
+                    state: InviteState::Open,
+                };
+                if let Some(owned) = self
+                    .owned_shares
+                    .iter_mut()
+                    .find(|o| o.group_id == req.group_id)
+                {
+                    owned.invites.push(invite);
+                } else {
+                    self.owned_shares.push(MockOwnedShare {
+                        group_id: req.group_id,
+                        rotation_id: None,
+                        blocked_item_id: None,
+                        invites: vec![invite],
+                        awaiting_invites: vec![],
+                        confirm_recipients: None,
+                        members: vec![],
+                        pending: vec![],
+                    });
+                }
+                let mut key_bytes = [0u8; 16];
+                rng.fill_bytes(&mut key_bytes);
+                let secret_hex = pw_core::encoding::encode_b64(&key_bytes);
+                let base = self
+                    .server_url
+                    .as_deref()
+                    .unwrap_or("https://vault.demo.example")
+                    .trim_end_matches('/');
+                let role_str = match req.role {
+                    ShareRole::Read => "read",
+                    ShareRole::Edit => "edit",
+                };
+                let url = format!("{base}/s#i={inv}&k={secret_hex}&c=demo&role={role_str}");
+                Response::ShareInvited(ShareInvited {
+                    url: SecretString::new(url),
+                    expires_at,
+                })
+            }
+            Request::ShareInviteCancel(req) => {
+                if self.mode != Mode::Sync {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::WrongMode,
+                        "本地模式不支持共享管理",
+                    ));
+                }
+                let Some(owned) = self
+                    .owned_shares
+                    .iter_mut()
+                    .find(|o| o.group_id == req.group_id)
+                else {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::NotFound,
+                        "找不到共享分组",
+                    ));
+                };
+                let before = owned.invites.len();
+                owned.invites.retain(|i| i.inv != req.inv);
+                if owned.invites.len() == before {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::Conflict,
+                        "该邀请已被领取或不存在",
+                    ));
+                }
+                Response::Ok
+            }
+            Request::ShareApprove(req) => {
+                if self.mode != Mode::Sync {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::WrongMode,
+                        "本地模式不支持共享管理",
+                    ));
+                }
+                let Some(owned) = self
+                    .owned_shares
+                    .iter_mut()
+                    .find(|o| o.group_id == req.group_id)
+                else {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::NotFound,
+                        "找不到共享分组",
+                    ));
+                };
+                let Some(pos) = owned
+                    .pending
+                    .iter()
+                    .position(|p| p.member_id == req.member_id)
+                else {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::NotFound,
+                        "找不到待批准申请",
+                    ));
+                };
+                let p = &mut owned.pending[pos];
+                if p.status == PendingStatus::WaitingReveal {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::Conflict,
+                        "尚未公布随机数，请稍后再试",
+                    ));
+                }
+                if p.status == PendingStatus::RejectOnly {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::InvalidRequest,
+                        "连续输错 5 次，只能拒绝并重新邀请",
+                    ));
+                }
+                if req.code.expose() != p.expected_code {
+                    p.failed_attempts += 1;
+                    if p.failed_attempts >= 5 {
+                        p.status = PendingStatus::RejectOnly;
+                    }
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::InvalidRequest,
+                        format!("核对码不匹配（已输错 {}/5 次）", p.failed_attempts),
+                    ));
+                }
+                let approved = owned.pending.remove(pos);
+                owned.members.push(ShareMember {
+                    member_id: approved.member_id,
+                    member_name: approved.member_name,
+                    role: approved.role,
+                    status: MemberStatus::Active,
+                    joined_at: now,
+                    last_sync_at: None,
+                    share_version: 1,
+                });
+                Response::Ok
+            }
+            Request::ShareReject(req) => {
+                if self.mode != Mode::Sync {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::WrongMode,
+                        "本地模式不支持共享管理",
+                    ));
+                }
+                let Some(owned) = self
+                    .owned_shares
+                    .iter_mut()
+                    .find(|o| o.group_id == req.group_id)
+                else {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::NotFound,
+                        "找不到共享分组",
+                    ));
+                };
+                let before = owned.pending.len();
+                owned.pending.retain(|p| p.member_id != req.member_id);
+                if owned.pending.len() == before {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::NotFound,
+                        "找不到待批准申请",
+                    ));
+                }
+                Response::Ok
+            }
+            Request::ShareSetRole(req) => {
+                if self.mode != Mode::Sync {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::WrongMode,
+                        "本地模式不支持共享管理",
+                    ));
+                }
+                let Some(owned) = self
+                    .owned_shares
+                    .iter_mut()
+                    .find(|o| o.group_id == req.group_id)
+                else {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::NotFound,
+                        "找不到共享分组",
+                    ));
+                };
+                if owned.rotation_id.is_some() {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::GroupRotating,
+                        "换钥匙期间无法修改权限",
+                    ));
+                }
+                let Some(m) = owned
+                    .members
+                    .iter_mut()
+                    .find(|m| m.member_id == req.member_id && m.status == MemberStatus::Active)
+                else {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::NotFound,
+                        "找不到有效成员",
+                    ));
+                };
+                m.role = req.role;
+                m.share_version += 1;
+                Response::Ok
+            }
+            Request::ShareRemove(req) => {
+                if self.mode != Mode::Sync {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::WrongMode,
+                        "本地模式不支持共享管理",
+                    ));
+                }
+                let Some(owned) = self
+                    .owned_shares
+                    .iter_mut()
+                    .find(|o| o.group_id == req.group_id)
+                else {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::NotFound,
+                        "找不到共享分组",
+                    ));
+                };
+                let Some(m) = owned
+                    .members
+                    .iter_mut()
+                    .find(|m| m.member_id == req.member_id && m.status == MemberStatus::Active)
+                else {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::NotFound,
+                        "找不到有效成员",
+                    ));
+                };
+                m.status = MemberStatus::Removed;
+                m.share_version += 1;
+                owned.rotation_id = Some(pw_core::model::new_id(rng));
+                owned.blocked_item_id = None;
+                owned.confirm_recipients = None;
+                Response::Ok
+            }
+            Request::ShareRotation(req) => {
+                if self.mode != Mode::Sync {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::WrongMode,
+                        "本地模式不支持共享管理",
+                    ));
+                }
+                let Some(owned) = self
+                    .owned_shares
+                    .iter_mut()
+                    .find(|o| o.group_id == req.group_id)
+                else {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::NotFound,
+                        "找不到共享分组",
+                    ));
+                };
+                if owned.rotation_id != Some(req.rotation_id) {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::Conflict,
+                        "换钥匙任务已变化，请刷新后再试",
+                    ));
+                }
+                if req.action == RotationAction::Retry {
+                    owned.rotation_id = None;
+                    owned.blocked_item_id = None;
+                    owned.confirm_recipients = None;
+                }
+                Response::Ok
+            }
             Request::EmergencyKit => Response::EmergencyKit(EmergencyKitInfo {
                 account_id: self.account_id,
                 secret_key: self.secret_key_display.clone(),
@@ -1491,12 +2315,17 @@ impl MockAgentCore {
                 server_url: self.server_url.clone(),
             }),
             Request::AddAttachment(add) => {
-                let Some(stored) = self.items.iter_mut().find(|x| x.id == add.item_id) else {
+                let Some(pos) = self.items.iter().position(|x| x.id == add.item_id) else {
                     return Response::Error(LocalError::new(
                         LocalErrorCode::NotFound,
                         "找不到条目",
                     ));
                 };
+                let gid = self.items[pos].latest().group_id;
+                if let Some(err) = self.check_group_write_access(gid) {
+                    return err;
+                }
+                let stored = &mut self.items[pos];
                 let base = stored.latest();
                 let mut atts = base.attachment_metas.clone();
                 let name = add.name.unwrap_or_else(|| {
@@ -1872,5 +2701,228 @@ mod tests {
         }
         .expect("假数据里应有 GitHub 条目");
         assert!(gh.has_totp);
+    }
+
+    #[test]
+    fn mock_group_sharing_full_lifecycle() {
+        use pw_proto::local::{
+            ServerConnectRequest, ShareApproveRequest, ShareInviteCancelRequest,
+            ShareInviteRequest, ShareJoinStatusRequest, ShareLeaveRequest, ShareMemberRequest,
+            ShareRotationRequest, ShareSetRoleRequest,
+        };
+        let clock = ManualClock::new("2026-12-15T10:00:00Z".parse().unwrap());
+        let mut rng = DeterministicRng::from_seed_u64(888);
+        let mut core = MockAgentCore::new_seeded(true, false, &clock);
+
+        // 本地模式：共享进来的只读分组可见且禁止编辑
+        let g_ro = Uuid::from_u128(0x11111111_1111_4111_8111_000000000005);
+        let srv_id = Uuid::from_u128(0x22222222_2222_4222_8222_000000000007);
+        let Response::Groups(grps) = core.handle(Request::ListGroups, &clock, &mut rng) else {
+            panic!()
+        };
+        assert!(grps
+            .groups
+            .iter()
+            .any(|g| g.id == g_ro && g.shared_from.as_ref().is_some_and(|s| s.role == ShareRole::Read)));
+        assert!(matches!(
+            core.handle(
+                Request::UpdateItem(UpdateItemRequest {
+                    item_id: srv_id,
+                    base_version: None,
+                    patch: ItemPatch {
+                        title: Some("改名".into()),
+                        ..Default::default()
+                    },
+                    move_to_group: None,
+                }),
+                &clock,
+                &mut rng
+            ),
+            Response::Denied(Denied {
+                reason: DeniedReason::ShareReadOnly,
+                ..
+            })
+        ));
+
+        // 切同步模式管理主人侧共享
+        core.handle(
+            Request::ServerConnect(ServerConnectRequest {
+                server_url: "https://vault.demo.example".into(),
+                setup_code: "demo-code".into(),
+                device_name: None,
+            }),
+            &clock,
+            &mut rng,
+        );
+        let g_ycc = Uuid::from_u128(0x11111111_1111_4111_8111_000000000003);
+        let Response::ShareList(list) = core.handle(Request::ShareList, &clock, &mut rng) else {
+            panic!()
+        };
+        let ycc = list.groups.iter().find(|g| g.group_id == g_ycc).unwrap();
+        assert_eq!(ycc.members.len(), 2);
+        assert_eq!(ycc.pending.len(), 1);
+        let pending_id = ycc.pending[0].member_id;
+
+        // 邀请 + 撤回
+        let Response::ShareInvited(inv) = core.handle(
+            Request::ShareInvite(ShareInviteRequest {
+                group_id: g_ycc,
+                role: ShareRole::Edit,
+                owner_name: "林周".into(),
+                current_password: None,
+            }),
+            &clock,
+            &mut rng,
+        ) else {
+            panic!()
+        };
+        assert!(inv.url.expose().contains("/s#i="));
+        let Response::ShareList(list2) = core.handle(Request::ShareList, &clock, &mut rng) else {
+            panic!()
+        };
+        let new_inv = list2.groups[0].invites.last().unwrap().inv;
+        assert_eq!(
+            core.handle(
+                Request::ShareInviteCancel(ShareInviteCancelRequest {
+                    group_id: g_ycc,
+                    inv: new_inv,
+                }),
+                &clock,
+                &mut rng
+            ),
+            Response::Ok
+        );
+
+        // 错 5 次进 RejectOnly，然后拒绝
+        for _ in 0..5 {
+            assert!(matches!(
+                core.handle(
+                    Request::ShareApprove(ShareApproveRequest {
+                        group_id: g_ycc,
+                        member_id: pending_id,
+                        code: SecretString::new("000000"),
+                    }),
+                    &clock,
+                    &mut rng
+                ),
+                Response::Error(LocalError {
+                    code: LocalErrorCode::InvalidRequest,
+                    ..
+                })
+            ));
+        }
+        let Response::ShareList(list3) = core.handle(Request::ShareList, &clock, &mut rng) else {
+            panic!()
+        };
+        assert_eq!(list3.groups[0].pending[0].status, PendingStatus::RejectOnly);
+        assert_eq!(
+            core.handle(
+                Request::ShareReject(ShareMemberRequest {
+                    group_id: g_ycc,
+                    member_id: pending_id,
+                }),
+                &clock,
+                &mut rng
+            ),
+            Response::Ok
+        );
+
+        // 改权限 + 移除 -> 换钥匙 -> retry
+        let m_id = ycc.members[1].member_id;
+        assert_eq!(
+            core.handle(
+                Request::ShareSetRole(ShareSetRoleRequest {
+                    group_id: g_ycc,
+                    member_id: m_id,
+                    role: ShareRole::Edit,
+                }),
+                &clock,
+                &mut rng
+            ),
+            Response::Ok
+        );
+        assert_eq!(
+            core.handle(
+                Request::ShareRemove(ShareMemberRequest {
+                    group_id: g_ycc,
+                    member_id: m_id,
+                }),
+                &clock,
+                &mut rng
+            ),
+            Response::Ok
+        );
+        let Response::ShareList(list4) = core.handle(Request::ShareList, &clock, &mut rng) else {
+            panic!()
+        };
+        let rot_id = list4.groups[0].rotation_id.unwrap();
+        assert_eq!(
+            core.handle(
+                Request::ShareRotation(ShareRotationRequest {
+                    group_id: g_ycc,
+                    rotation_id: rot_id,
+                    action: RotationAction::Retry,
+                }),
+                &clock,
+                &mut rng
+            ),
+            Response::Ok
+        );
+
+        // 加入共享流程 + 退出
+        let Response::ShareJoinState(pv) = core.handle(
+            Request::ShareJoin(ShareJoinRequest::Preview {
+                url: SecretString::new("https://vault.demo.example/s#i=1&k=2&c=3"),
+                member_name: "赵宇".into(),
+            }),
+            &clock,
+            &mut rng,
+        ) else {
+            panic!()
+        };
+        assert!(matches!(pv.status, ShareJoinStatus::Preview {}));
+        let Response::ShareJoinState(acc) = core.handle(
+            Request::ShareJoin(ShareJoinRequest::Accept {
+                join_id: pv.join_id,
+            }),
+            &clock,
+            &mut rng,
+        ) else {
+            panic!()
+        };
+        assert!(matches!(acc.status, ShareJoinStatus::WaitingOwner {}));
+        let Response::ShareJoinState(p1) = core.handle(
+            Request::ShareJoinStatus(ShareJoinStatusRequest {
+                join_id: pv.join_id,
+            }),
+            &clock,
+            &mut rng,
+        ) else {
+            panic!()
+        };
+        assert!(matches!(p1.status, ShareJoinStatus::Pending { .. }));
+        let Response::ShareJoinState(p2) = core.handle(
+            Request::ShareJoinStatus(ShareJoinStatusRequest {
+                join_id: pv.join_id,
+            }),
+            &clock,
+            &mut rng,
+        ) else {
+            panic!()
+        };
+        let ShareJoinStatus::Approved { link_id } = p2.status else {
+            panic!()
+        };
+        assert_eq!(
+            core.handle(
+                Request::ShareLeave(ShareLeaveRequest {
+                    link_id,
+                    force_local: false,
+                }),
+                &clock,
+                &mut rng
+            ),
+            Response::Ok
+        );
     }
 }

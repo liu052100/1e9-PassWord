@@ -295,7 +295,29 @@ const ERROR_CODE_ZH: Record<string, string> = {
   unlock_failed: "主密码或额外密钥不正确",
   not_initialized: "密码库尚未初始化",
   already_initialized: "密码库已经初始化",
-  conflict: "版本冲突：条目已被更新，请刷新后再修改"
+  conflict: "版本冲突：状态或条目已被更新，请刷新后再操作",
+  share_read_only: "当前共享分组为只读权限，无法修改、删除或移动条目",
+  owner_required: "只有分组主人才能执行此操作",
+  group_rotating: "该分组正在换钥匙，暂时冻结写入，请等待换钥匙完成后重试",
+  devices_outdated: "部分主人设备版本过旧，请先升级并同步一次，或作废旧设备后再试",
+  reunlock_required: "钥匙包已更新，请锁定后重新解锁再试",
+  move_incomplete: "条目已复制到目标分组，但原条目尚未移入回收站（两份都在），请检查原条目",
+  rotation_blocked: "有条目无法解密，换钥匙已暂停，本组暂时不能写入",
+  member_state: "成员或邀请状态已变化，请刷新后再操作",
+  share_state_changed: "分组共享状态已变化，请刷新后再重试",
+  rotation_conflict: "换钥匙任务状态已变化，请刷新后再操作",
+  gk_stale: "分组钥匙已更新，正在同步最新版本，请稍后重试",
+  share_v1_required: "该账户已启用分组共享，请升级 1e9-PassWord 后重新配对"
+};
+
+const DENIED_REASON_ZH: Record<string, string> = {
+  user_rejected: "已取消本机确认",
+  timeout: "60 秒内未确认，请求已取消",
+  channel_not_allowed: "当前入口不允许执行该操作",
+  not_ai_readable: "该条目未开启 AI 可读",
+  channel_disabled: "该入口已在桌面程序里关闭",
+  share_read_only: ERROR_CODE_ZH.share_read_only!,
+  owner_required: ERROR_CODE_ZH.owner_required!
 };
 
 export function translateErrorMessage(code: string | undefined, message?: string): string {
@@ -304,6 +326,7 @@ export function translateErrorMessage(code: string | undefined, message?: string
     if (!raw || raw === code || /^[a-z0-9_:\s.-]+$/i.test(raw)) {
       return ERROR_CODE_ZH[code]!;
     }
+    if (raw.includes(ERROR_CODE_ZH[code]!)) return raw;
     return `${ERROR_CODE_ZH[code]}（${raw}）`;
   }
   for (const [k, zh] of Object.entries(ERROR_CODE_ZH)) {
@@ -312,6 +335,18 @@ export function translateErrorMessage(code: string | undefined, message?: string
     }
   }
   return raw || "操作失败，请稍后重试";
+}
+
+export function translateDeniedMessage(reason: string | undefined, message?: string): string {
+  const raw = (message ?? "").trim();
+  if (reason && DENIED_REASON_ZH[reason]) {
+    if (!raw || raw === reason || /^[a-z0-9_:\s.-]+$/i.test(raw)) {
+      return DENIED_REASON_ZH[reason]!;
+    }
+    if (raw.includes(DENIED_REASON_ZH[reason]!)) return raw;
+    return `${DENIED_REASON_ZH[reason]}（${raw}）`;
+  }
+  return raw || "操作被拒绝";
 }
 
 // ---------------------------------------------------------------------------
