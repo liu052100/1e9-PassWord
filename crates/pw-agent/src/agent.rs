@@ -1556,7 +1556,7 @@ impl Agent {
                 u.revision.clone(),
             ))
         })?;
-        let resuming = r.move_to_group.is_some() && self.pending_move(r.item_id)?.is_some();
+        let resuming = r.move_to_group.is_some() && self.resume_move(&r)?.is_some();
         if let Some(b) = r.base_version {
             if b != version && !(resuming && trashed) {
                 return Err(AgentError::new(

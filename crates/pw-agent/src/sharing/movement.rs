@@ -25,6 +25,19 @@ impl Agent {
             Ok(None)
         })
     }
+    pub(crate) fn resume_move(
+        &self,
+        r: &UpdateItemRequest,
+    ) -> AgentResult<Option<(u64, ItemSaved)>> {
+        let prior = self.pending_move(r.item_id)?;
+        if prior.is_some() && !r.patch.is_empty() {
+            return Err(AgentError::new(
+                LocalErrorCode::MoveIncomplete,
+                "先完成移动再修改",
+            ));
+        }
+        Ok(prior)
+    }
     fn clear_move(&self, id: Uuid, dest: Uuid) -> AgentResult<()> {
         self.with_state(|u| {
             let marker = format!("move:{id}");
@@ -58,7 +71,7 @@ impl Agent {
         let epoch = self.epoch();
         let _gate = self.sync_gate.lock().await;
         self.check_epoch(epoch)?;
-        let prior = self.pending_move(id)?;
+        let prior = self.resume_move(r)?;
         if !moving && prior.is_none() {
             return Ok(None);
         }
@@ -72,7 +85,6 @@ impl Agent {
         self.check_epoch(epoch)?;
         let saved = if let Some((original, saved)) = prior {
             if src == dest
-                && r.patch.is_empty()
                 && r.base_version == Some(version)
                 && matches!(caller.channel, Channel::Desktop | Channel::Cli)
             {
@@ -104,7 +116,6 @@ impl Agent {
             })?;
             if changed {
                 if r.base_version != Some(version)
-                    || !r.patch.is_empty()
                     || !matches!(caller.channel, Channel::Desktop | Channel::Cli)
                 {
                     return Err(incomplete());
