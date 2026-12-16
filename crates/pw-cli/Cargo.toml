@@ -42,7 +42,8 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net"
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Pipes", "Win32_System_Threading"] }
+winreg = "0.56"
 
 [dev-dependencies]
 reqwest.workspace = true

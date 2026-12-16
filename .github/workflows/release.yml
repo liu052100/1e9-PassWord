@@ -131,3 +131,46 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --title "1e9-PassWord $GITHUB_REF_NAME" \
             --notes-file notes.md
+
+      # 给国内用户的下载副本：传到同步服务器的 /updates/（目录布局见 docs/自动更新.md）。
+      # 客户端照样验签，副本只是加速；没配置这几个 secrets 就跳过。服务器端账号只能用 SFTP 写这个目录。
+      - name: 同步到更新镜像
+        timeout-minutes: 20
+        env:
+          MIRROR_TARGET: ${{ secrets.MIRROR_TARGET }}
+          MIRROR_PORT: ${{ secrets.MIRROR_PORT }}
+          MIRROR_SSH_KEY: ${{ secrets.MIRROR_SSH_KEY }}
+          MIRROR_KNOWN_HOSTS: ${{ secrets.MIRROR_KNOWN_HOSTS }}
+        run: |
+          if [[ -z "$MIRROR_TARGET" || -z "$MIRROR_SSH_KEY" || -z "$MIRROR_KNOWN_HOSTS" ]]; then
+            echo "::notice::没有配置更新镜像，跳过"
+            exit 0
+          fi
+          test -s out/latest.json
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$MIRROR_SSH_KEY" > ~/.ssh/mirror_key
+          printf '%s\n' "$MIRROR_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/mirror_key ~/.ssh/known_hosts
+          tag="$GITHUB_REF_NAME"
+          {
+            echo "-mkdir updates/download"
+            echo "-mkdir updates/download/$tag"
+            for f in out/*.exe out/*.exe.sig out/*.deb out/*.deb.sig; do
+              echo "put $f updates/download/$tag/$(basename "$f")"
+            done
+            # 清单最后传、原子替换：客户端不会看到指向还没传完文件的清单
+            echo "put out/latest.json updates/latest.json.tmp"
+            echo "rename updates/latest.json.tmp updates/latest.json"
+          } > mirror.batch
+          for i in 1 2 3; do
+            if sftp -b mirror.batch -i ~/.ssh/mirror_key -P "${MIRROR_PORT:-22}" \
+                 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=30 \
+                 "$MIRROR_TARGET"; then
+              rm -f ~/.ssh/mirror_key
+              exit 0
+            fi
+            echo "第 $i 次上传失败，稍后重试" >&2
+            sleep 20
+          done
+          rm -f ~/.ssh/mirror_key
+          exit 1

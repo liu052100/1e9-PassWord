@@ -347,6 +347,8 @@ async fn run(s: &Session, command: Command) -> Result<i32> {
         }
         #[cfg(target_os = "linux")]
         Command::SetupIntegration { .. } => unreachable!("注册不走会话"),
+        #[cfg(windows)]
+        Command::Installer { .. } => unreachable!("安装程序步骤不走会话"),
         Command::Update { .. }
         | Command::Agent { .. }
         | Command::Mcp { .. }

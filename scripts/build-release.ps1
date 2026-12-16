@@ -6,7 +6,6 @@ $originalTarget = $env:CARGO_TARGET_DIR
 try {
     $env:CARGO_TARGET_DIR = Join-Path $PWD 'target'
     New-Item -ItemType Directory -Force dist | Out-Null
-    & ./deploy/windows/integration.ps1 -Mode SelfTest
     npm ci --no-audit --no-fund
     npm run build:extension
     $extension = 'apps/browser-extension/dist'

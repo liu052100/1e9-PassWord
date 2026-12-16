@@ -35,6 +35,8 @@ pub mod client;
 pub mod commands;
 pub mod emergency_kit;
 pub mod error;
+#[cfg(windows)]
+mod installer;
 #[cfg(target_os = "linux")]
 mod integration;
 pub mod lookup;
@@ -132,6 +134,12 @@ pub fn main_entry() -> i32 {
     let result = match cli.command {
         #[cfg(target_os = "linux")]
         cli::Command::SetupIntegration { remove } => integration::setup(remove).map(|_| 0),
+        #[cfg(windows)]
+        cli::Command::Installer { action } => match action {
+            cli::InstallerAction::Finish { expect_version } => installer::finish(&expect_version),
+            cli::InstallerAction::Remove => installer::remove(),
+        }
+        .map(|_| 0),
         cli::Command::Agent {
             action: Some(action),
             ..

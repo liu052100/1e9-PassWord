@@ -19,6 +19,15 @@ fn integration_commands_parse() {
     assert!(Cli::try_parse_from(["pw", "agent", "--detach", "install-autostart"]).is_err());
     #[cfg(target_os = "linux")]
     Cli::try_parse_from(["pw", "setup-integration", "--remove"]).unwrap();
+    #[cfg(windows)]
+    for cmd in [
+        &["installer", "finish", "--expect-version", "1.2.3"][..],
+        &["installer", "remove"],
+    ] {
+        Cli::try_parse_from(std::iter::once("pw").chain(cmd.iter().copied())).unwrap();
+    }
+    #[cfg(windows)]
+    assert!(Cli::try_parse_from(["pw", "installer", "finish"]).is_err());
 }
 
 /// 1e9-PassWord 命令行。
@@ -126,6 +135,14 @@ pub enum Command {
         /// 撤销注册并停止登录自启服务
         #[arg(long)]
         remove: bool,
+    },
+    /// Windows 安装程序内部使用：装好文件后收尾、卸载前撤销登记
+    #[cfg(windows)]
+    #[command(hide = true)]
+    Installer {
+        /// 步骤
+        #[command(subcommand)]
+        action: InstallerAction,
     },
     /// 列出条目（不显示值）
     Ls {
@@ -666,4 +683,18 @@ pub enum ShareCmd {
         #[arg(long)]
         force_local: bool,
     },
+}
+
+/// `pw installer` 的步骤（只给 Windows 安装程序用）。
+#[cfg(windows)]
+#[derive(Debug, Subcommand)]
+pub enum InstallerAction {
+    /// 装好新文件后：核对版本、换掉旧代理、登记自启/原生主机/PATH、启动代理
+    Finish {
+        /// 安装包的版本号，和本程序不一致就报错
+        #[arg(long)]
+        expect_version: String,
+    },
+    /// 卸载前：停代理、撤销登记
+    Remove,
 }
