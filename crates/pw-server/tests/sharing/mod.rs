@@ -546,9 +546,16 @@ async fn leave_requires_revocation_and_complete_single_batch() {
     error(commit(&f, &b), RotationConflict).await;
     assert_eq!(before, send(v1(f.get("/v1/changes?since=0")), 200).await);
     send(v1(f.delete(&other)), 200).await;
+    send(v1(f.delete(&other)), 200).await;
+    error(
+        v1(f.put(&format!("{other}/records/{M}"))).json(&revoke),
+        RotationConflict,
+    )
+    .await;
     error(commit(&f, &other), RotationConflict).await;
     stage(&f, &b, M, &revoke).await;
     send(commit(&f, &b), 200).await;
+    error(v1(f.delete(&other)), RotationConflict).await;
     error(commit(&f, &b), RotationConflict).await;
     let after = send(
         v1(f.get(&format!("/v1/changes?since={}", before["next_seq"]))),

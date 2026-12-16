@@ -65,6 +65,12 @@ pub(super) fn insert(
         params![id, serde_json::to_string(r)?, r.version, writer, now, trashed_at],
     )?;
     let seq = tx.last_insert_rowid() as u64;
+    for blob in &r.blob_ids {
+        tx.execute(
+            "INSERT OR IGNORE INTO event_blobs(blob_id,seq) VALUES(?,?)",
+            params![blob, seq],
+        )?;
+    }
     synced(tx, now)?;
     Ok(seq)
 }
@@ -76,18 +82,28 @@ const VISIBLE: &str = "e.payload IS NOT NULL AND json_extract(e.payload,'$.group
             e.seq=(SELECT max(seq) FROM events p WHERE p.record_id=e.record_id AND p.seq<=?2))))
     OR (e.record_id=?3 AND e.seq>=?2 AND json_extract(e.payload,'$.kind')='group_share'))";
 
+fn member_page_sql() -> String {
+    format!(
+        "SELECT seq,record_id,payload,device_id,created FROM events e INDEXED BY group_history
+             WHERE seq>?4 AND {VISIBLE} ORDER BY seq"
+    )
+}
+
+fn visible_blob_sql() -> String {
+    // 固定从附件编号查候选版本，不能由优化器改成遍历整个组的历史。
+    format!(
+        "SELECT 1 FROM event_blobs b CROSS JOIN events e ON e.seq=b.seq
+             WHERE b.blob_id=?4 AND {VISIBLE}"
+    )
+}
+
 fn visible_blob(tx: &Transaction, a: Access, id: Uuid) -> Result<bool> {
-    Ok(tx
-        .prepare(&format!(
-            "SELECT 1 FROM events e WHERE {VISIBLE} AND EXISTS
-        (SELECT 1 FROM json_each(e.payload,'$.blob_ids') WHERE value=?4)"
-        ))?
-        .exists(params![
-            a.group.to_string(),
-            a.joined,
-            a.member,
-            id.to_string()
-        ])?)
+    Ok(tx.prepare_cached(&visible_blob_sql())?.exists(params![
+        a.group.to_string(),
+        a.joined,
+        a.member,
+        id
+    ])?)
 }
 
 fn check_blobs(tx: &Transaction, access: Option<Access>, r: &PutVersionRequest) -> Result<()> {
@@ -394,8 +410,11 @@ fn page(
         return Err(BadRequest.into());
     }
     let mut stmt = tx.prepare(&match access {
-        Some(_) => format!("SELECT seq,record_id,payload,device_id,created FROM events e WHERE seq>?4 AND {VISIBLE} ORDER BY seq"),
-        None => "SELECT seq,record_id,payload,device_id,created FROM events WHERE seq>? ORDER BY seq".into(),
+        Some(_) => member_page_sql(),
+        None => {
+            "SELECT seq,record_id,payload,device_id,created FROM events WHERE seq>? ORDER BY seq"
+                .into()
+        }
     })?;
     let mut rows = if let Some(a) = access {
         stmt.query(params![
@@ -694,16 +713,23 @@ pub(super) async fn upload(
     file.sync_all().await?;
     drop(file);
     let path = s.blobs.join(id.to_string());
-    s.authorized(actor, move |tx, now, _| {
+    // 提交和公布文件在同一阻塞任务内完成，避免超时取消或其他请求读到尚未改名的附件。
+    s.with_database(move |db, clock| {
         let _hold = reservation;
+        let tx = db
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = clock.now();
+        sharing::expire(&tx, now)?;
+        actor.check(&tx)?;
         if let Actor::Member(m) = actor {
-            sharing::access(tx, m, true)?;
+            sharing::access(&tx, m, true)?;
         }
         if tx.prepare("SELECT 1 FROM blobs WHERE id=?")?.exists([id])? {
             return Err(BlobExists.into());
         }
         // 并发上传都过了粗查时，这里在写锁内再查一次，保证总量不超。
-        if stored_bytes(tx)?
+        if stored_bytes(&tx)?
             .checked_add(size)
             .is_none_or(|total| total > quota)
         {
@@ -719,11 +745,21 @@ pub(super) async fn upload(
                 params![id, m],
             )?;
         }
-        temp.persist_noclobber(&path)
-            .map_err(|e| match e.error.kind() {
+        tx.commit()?;
+        if let Err(e) = temp.persist_noclobber(&path) {
+            // TempPath 随错误释放，绝不删除引起重名的已有文件。
+            let undo = db
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            undo.execute("DELETE FROM shared_uploads WHERE blob_id=?", [id])?;
+            undo.execute("DELETE FROM blobs WHERE id=?", [id])?;
+            undo.commit()?;
+            return Err(match e.error.kind() {
                 std::io::ErrorKind::AlreadyExists => BlobExists,
                 _ => Internal,
-            })?;
+            }
+            .into());
+        }
         Ok(Json(Ack::OK))
     })
     .await
@@ -734,19 +770,19 @@ pub(super) async fn download(
     Extension(actor): Extension<Actor>,
     Path(id): Path<Uuid>,
 ) -> Result<Response> {
+    if matches!(actor, Actor::Member(_)) && !sharing::v4(id) {
+        return Err(BadRequest.into());
+    }
     let path = s.blobs.join(id.to_string());
     let file = s
         .authorized(actor, move |tx, _, _| {
+            if !active_blob(tx, id)? {
+                return Err(NotFound.into());
+            }
             if let Actor::Member(m) = actor {
-                if !sharing::v4(id) {
-                    return Err(BadRequest.into());
-                }
                 if !visible_blob(tx, sharing::access(tx, m, false)?, id)? {
                     return Err(NotFound.into());
                 }
-            }
-            if !active_blob(tx, id)? {
-                return Err(NotFound.into());
             }
             Ok(fs::File::open(path)?)
         })
@@ -757,4 +793,74 @@ pub(super) async fn download(
         Body::from_stream(stream),
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pw_core::{clock::ManualClock, rng::DeterministicRng};
+
+    #[test]
+    fn member_queries_use_indexes_after_upgrading_large_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Connection::open(dir.path().join("vault.db")).unwrap();
+        db.execute_batch(include_str!("schema.sql")).unwrap();
+        db.execute_batch(
+            "DROP INDEX IF EXISTS group_history;
+            WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<5000)
+            INSERT INTO events(record_id,payload,version,created)
+            SELECT zeroblob(16),json_object('group_id','other','kind','item'),i,'fake' FROM n;",
+        )
+        .unwrap();
+        let group = Uuid::from_u128(1);
+        let blob = Uuid::from_u128(2);
+        let payload =
+            serde_json::json!({"group_id":group,"kind":"item","blob_ids":[blob]}).to_string();
+        db.execute(
+            "INSERT INTO events(record_id,payload,version,created) VALUES(?,?,1,'fake')",
+            params![group, payload],
+        )
+        .unwrap();
+        let seq = db.last_insert_rowid();
+        let _server = Server::open(
+            dir.path(),
+            Arc::new(ManualClock::from_unix(2_000_000_000)),
+            DeterministicRng::from_seed_u64(7),
+        )
+        .unwrap();
+        let plan = |sql: String| {
+            db.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map(params![group.to_string(), seq, group, seq], |row| {
+                    row.get::<_, String>(3)
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+                .join("\n")
+        };
+        let page = plan(member_page_sql());
+        assert!(
+            page.contains("SEARCH e USING INDEX group_history")
+                && page.contains("seq>?")
+                && page.contains("record_history"),
+            "{page}"
+        );
+        let download = plan(visible_blob_sql());
+        assert!(
+            download.contains("SEARCH b USING PRIMARY KEY")
+                && download.contains("SEARCH e USING INTEGER PRIMARY KEY"),
+            "{download}"
+        );
+        let mut visible = db.prepare(&visible_blob_sql()).unwrap();
+        assert!(visible
+            .exists(params![group.to_string(), seq, group, blob])
+            .unwrap());
+        db.execute("DELETE FROM events WHERE seq=?", [seq]).unwrap();
+        assert!(!db
+            .prepare("SELECT 1 FROM event_blobs WHERE blob_id=?")
+            .unwrap()
+            .exists([blob])
+            .unwrap());
+    }
 }

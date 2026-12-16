@@ -23,6 +23,9 @@ async fn downgraded_device_cannot_change_shared_state() {
     use ErrorCode::*;
     let f = ready().await;
     active(&f).await;
+    error(f.get(S), Forbidden).await;
+    error(f.get(S).header("X-PW-Features", "share-v10"), Forbidden).await;
+    send(v1(f.get(S)), 200).await;
     let path = format!("{}/role", management(M));
     error(f.put(&path).json(&grant(M, "edit", 2, 2)), Forbidden).await;
     assert_eq!(owned(&f).await["members"][0]["role"], "read");
@@ -36,6 +39,69 @@ async fn downgraded_device_cannot_change_shared_state() {
         ShareStateChanged,
     )
     .await;
+}
+
+#[tokio::test]
+async fn member_downloads_have_separate_rolling_limit_even_for_misses() {
+    let f = ready().await;
+    active(&f).await;
+    let path = format!("/v1/shared/blobs/{}", uid(61));
+    for _ in 0..60 {
+        error(member(&f, M, "GET", &path), ErrorCode::NotFound).await;
+    }
+    error(member(&f, M, "GET", &path), ErrorCode::RateLimited).await;
+    send(member(&f, M, "GET", PAGE), 200).await;
+    error(f.get(&blob(uid(61))), ErrorCode::NotFound).await;
+    f.clock.advance(Duration::minutes(1));
+    error(member(&f, M, "GET", &path), ErrorCode::NotFound).await;
+}
+
+#[tokio::test]
+async fn failed_blob_commit_never_publishes_a_file() {
+    let f = ready().await;
+    let db = rusqlite::Connection::open(f.dir.path().join("vault.db")).unwrap();
+    // 延迟外键检查让 INSERT 成功、COMMIT 失败。
+    db.execute_batch("CREATE TABLE fail_commit (id BLOB REFERENCES members(member_id) DEFERRABLE INITIALLY DEFERRED);
+        CREATE TRIGGER fail_upload AFTER INSERT ON blobs BEGIN INSERT INTO fail_commit VALUES(NEW.id); END;").unwrap();
+    let id = uid(61);
+    error(f.upload(id), ErrorCode::Internal).await;
+    assert_eq!(
+        std::fs::read_dir(f.dir.path().join("blobs"))
+            .unwrap()
+            .count(),
+        0
+    );
+    db.execute_batch("DROP TRIGGER fail_upload").unwrap();
+    send(f.upload(id), 200).await;
+}
+
+#[tokio::test]
+async fn failed_member_blob_rename_leaves_no_staging_or_temp_file() {
+    let f = ready().await;
+    active(&f).await;
+    editable(&f).await;
+    let id = uid(62);
+    let dir = f.dir.path().join("blobs");
+    let path = dir.join(id.to_string());
+    std::fs::write(&path, b"existing").unwrap();
+    let upload = || {
+        member(&f, M, "PUT", &format!("/v1/shared/blobs/{id}"))
+            .header("content-type", "application/octet-stream")
+            .body("fake")
+    };
+    error(upload(), ErrorCode::BlobExists).await;
+    assert_eq!(std::fs::read(&path).unwrap(), b"existing");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    let db = rusqlite::Connection::open(f.dir.path().join("vault.db")).unwrap();
+    for table in ["blobs", "shared_uploads"] {
+        assert!(!db
+            .prepare(&format!("SELECT 1 FROM {table}"))
+            .unwrap()
+            .exists([])
+            .unwrap());
+    }
+    std::fs::remove_file(path).unwrap();
+    send(upload(), 200).await;
 }
 
 // 在隔离进程里同时捕获服务端的 stdout 和 stderr，失败时也不回显捕获内容。

@@ -23,18 +23,28 @@ pub(super) fn reset(tx: &Transaction, g: Uuid, next: Option<Uuid>) -> Result<()>
     Ok(())
 }
 
-fn task(tx: &Transaction, g: Uuid, t: Uuid, b: Uuid) -> Result<u64> {
+fn current_task(tx: &Transaction, g: Uuid, t: Uuid, b: Uuid) -> Result<u64> {
     if !sharing::v4(b) {
         return Err(BadRequest.into());
     }
     tx.query_row(
-        "SELECT gk_version FROM share_groups WHERE group_id=?1 AND rotation_id=?2
-        AND NOT EXISTS(SELECT 1 FROM discarded_batches WHERE rotation_id=?2 AND batch_id=?3)",
-        params![g, t, b],
+        "SELECT gk_version FROM share_groups WHERE group_id=? AND rotation_id=?",
+        params![g, t],
         |r| r.get(0),
     )
     .optional()?
     .ok_or(RotationConflict.into())
+}
+
+fn active_batch(tx: &Transaction, g: Uuid, t: Uuid, b: Uuid) -> Result<u64> {
+    let k = current_task(tx, g, t, b)?;
+    if tx
+        .prepare("SELECT 1 FROM discarded_batches WHERE rotation_id=? AND batch_id=?")?
+        .exists(params![t, b])?
+    {
+        return Err(RotationConflict.into());
+    }
+    Ok(k)
 }
 
 // 同组每条存活条目（含回收站）必须恰有一把同状态的钥匙，不能把旧端半次移动带进冻结点。
@@ -154,7 +164,7 @@ async fn stage(
     Json(r): Json<PutVersionRequest>,
 ) -> Result<Json<Ack>> {
     s.authorized(actor, move |tx, now, _| {
-        let k = task(tx, g, t, b)?;
+        let k = active_batch(tx, g, t, b)?;
         records::valid_record(&r)?;
         validate(tx, g, k, id, &r)?;
         let changed = tx.execute(
@@ -175,12 +185,15 @@ async fn discard(
     Path((g, t, b)): Path<(Uuid, Uuid, Uuid)>,
 ) -> Result<Json<Ack>> {
     s.authorized(actor, move |tx, _, _| {
-        task(tx, g, t, b)?;
+        current_task(tx, g, t, b)?;
         tx.execute(
             "DELETE FROM rotation_records WHERE rotation_id=? AND batch_id=?",
             params![t, b],
         )?;
-        tx.execute("INSERT INTO discarded_batches VALUES(?,?)", params![t, b])?;
+        tx.execute(
+            "INSERT OR IGNORE INTO discarded_batches VALUES(?,?)",
+            params![t, b],
+        )?;
         Ok(Json(Ack::OK))
     })
     .await
@@ -192,7 +205,7 @@ async fn commit(
     Path((g, t, b)): Path<(Uuid, Uuid, Uuid)>,
 ) -> Result<Json<Ack>> {
     s.authorized(actor, move |tx, now, _| {
-        let k = task(tx, g, t, b)?;
+        let k = active_batch(tx, g, t, b)?;
         let expected = order(tx, g)?;
         let count: usize = tx.query_row("SELECT count(*) FROM rotation_records WHERE rotation_id=? AND batch_id=?", params![t, b], |r| r.get(0))?;
         if count != expected.len() {

@@ -103,11 +103,13 @@ async fn authenticate_as(
     let anonymous = anonymous_subject(peer, req.headers());
     let declared = features(req.headers());
     // 建邀请单独返回 devices_outdated 和完整设备名单。
-    let legacy_share_write = !member
-        && req.uri().path().starts_with("/v1/shares/")
-        && req.uri().path() != "/v1/shares/invites"
+    let path = req.uri().path();
+    let legacy_share_request = !member
+        && (path == "/v1/shares" || path.starts_with("/v1/shares/"))
+        && path != "/v1/shares/invites"
         && !supports(&declared);
-    let claim = req.uri().path().starts_with("/v1/shares/claims/");
+    let claim = path.starts_with("/v1/shares/claims/");
+    let download = path.starts_with("/v1/shared/blobs/") && req.method() != axum::http::Method::PUT;
     let poll = claim && req.method() != axum::http::Method::DELETE;
     let bearer = req
         .headers()
@@ -162,6 +164,10 @@ async fn authenticate_as(
                 {
                     return Ok(None);
                 }
+                // 在认证事务计数，后续找不到附件或不可见也消耗额度。
+                if download {
+                    rate(tx, format!("download:{id}"), now, Duration::minutes(1), 60)?;
+                }
                 Ok(Some(Actor::Member(id)))
             } else {
                 tx.execute(
@@ -176,7 +182,7 @@ async fn authenticate_as(
     if claim && req.uri().query().is_some() {
         return Err(BadRequest.into());
     }
-    if legacy_share_write {
+    if legacy_share_request {
         return Err(Forbidden.into());
     }
     req.extensions_mut().insert(actor);

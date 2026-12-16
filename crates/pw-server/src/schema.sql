@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS trash ON events(trashed_at) WHERE trashed_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS record_history ON events(record_id,seq);
+CREATE INDEX IF NOT EXISTS group_history ON events(json_extract(payload,'$.group_id'),seq);
 CREATE TABLE IF NOT EXISTS blobs (
     id BLOB PRIMARY KEY, uploaded TEXT NOT NULL, size INTEGER NOT NULL, removed INTEGER NOT NULL DEFAULT 0
 );

@@ -172,6 +172,19 @@ impl Server {
         let mut connection = Connection::open(dir.join("vault.db"))?;
         connection.execute_batch(include_str!("schema.sql"))?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // 逐版本回填附件索引，建表和回填必须一起提交，避免重启时误用不完整的索引。
+        if !tx.table_exists(None, "event_blobs")? {
+            tx.execute_batch(
+                "CREATE TABLE event_blobs (
+                    blob_id BLOB NOT NULL, seq INTEGER NOT NULL REFERENCES events(seq) ON DELETE CASCADE,
+                    PRIMARY KEY(blob_id,seq)
+                ) WITHOUT ROWID;
+                CREATE INDEX blobs_by_event ON event_blobs(seq);
+                INSERT INTO event_blobs(blob_id,seq)
+                SELECT DISTINCT unhex(j.value,'-'), e.seq
+                FROM events e, json_each(e.payload,'$.blob_ids') j;",
+            )?;
+        }
         for (table, column, definition) in [
             ("account", "owner_sign", "INTEGER NOT NULL DEFAULT 0"),
             ("devices", "features", "TEXT NOT NULL DEFAULT ''"),
@@ -240,16 +253,26 @@ impl Server {
         &self,
         work: impl FnOnce(&Transaction<'_>, Time, &mut Random) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        self.with_database(move |db, clock| {
+            let Database { connection, random } = db;
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let result = work(&tx, clock.now(), random.as_mut())?;
+            tx.commit()?;
+            Ok(result)
+        })
+        .await
+    }
+
+    async fn with_database<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Database, &dyn Clock) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let server = self.clone();
         tokio::task::spawn_blocking(move || {
             // 闭包中途 panic 时事务随 drop 回滚，库状态完好，所以忽略中毒标记，
             // 否则一次 panic 会让之后所有请求都返回 500，直到重启。
             let mut db = server.db.lock().unwrap_or_else(PoisonError::into_inner);
-            let Database { connection, random } = &mut *db;
-            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let result = work(&tx, server.clock.now(), random.as_mut())?;
-            tx.commit()?;
-            Ok(result)
+            work(&mut db, server.clock.as_ref())
         })
         .await
         .map_err(|_| Internal)?
