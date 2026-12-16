@@ -86,6 +86,8 @@ pub mod limits {
     pub const SETUP_CODE_TTL_SECS: i64 = 15 * 60;
     /// 附件上传最大字节数：100 MB 明文 + 信封开销。
     pub const MAX_BLOB_UPLOAD: u64 = MAX_ATTACHMENT_SIZE + ENVELOPE_OVERHEAD as u64;
+    /// 单个成员未引用的附件密文上限（512 MiB）。
+    pub const MEMBER_STAGING_QUOTA: u64 = 512 * 1024 * 1024;
     /// `GET /v1/changes` 默认 `limit`。
     pub const DEFAULT_CHANGES_LIMIT: u32 = 500;
     /// `GET /v1/changes` 最大 `limit`。
@@ -212,6 +214,18 @@ pub enum ErrorCode {
     NotFound,
     /// 409 版本冲突（附带 `current_version`）
     VersionConflict,
+    /// 409 换钥匙期间暂停写入
+    GroupRotating,
+    /// 409 分组钥匙已换代
+    GkStale,
+    /// 409 邀请或成员状态已变
+    MemberState,
+    /// 409 有活跃设备不支持共享
+    DevicesOutdated,
+    /// 409 任务或批次不匹配
+    RotationConflict,
+    /// 403 只读成员不能写入
+    ShareReadOnly,
     /// 409 账户已经存在（重复初始化）
     AccountExists,
     /// 409 附件编号已存在（不允许覆盖）
@@ -244,6 +258,12 @@ impl ErrorCode {
             ErrorCode::Unauthorized => "unauthorized",
             ErrorCode::Forbidden => "forbidden",
             ErrorCode::NotFound => "not_found",
+            ErrorCode::GroupRotating => "group_rotating",
+            ErrorCode::GkStale => "gk_stale",
+            ErrorCode::MemberState => "member_state",
+            ErrorCode::DevicesOutdated => "devices_outdated",
+            ErrorCode::RotationConflict => "rotation_conflict",
+            ErrorCode::ShareReadOnly => "share_read_only",
             ErrorCode::VersionConflict => "version_conflict",
             ErrorCode::AccountExists => "account_exists",
             ErrorCode::BlobExists => "blob_exists",
@@ -266,6 +286,12 @@ impl ErrorCode {
             "unauthorized" => ErrorCode::Unauthorized,
             "forbidden" => ErrorCode::Forbidden,
             "not_found" => ErrorCode::NotFound,
+            "group_rotating" => ErrorCode::GroupRotating,
+            "gk_stale" => ErrorCode::GkStale,
+            "member_state" => ErrorCode::MemberState,
+            "devices_outdated" => ErrorCode::DevicesOutdated,
+            "rotation_conflict" => ErrorCode::RotationConflict,
+            "share_read_only" => ErrorCode::ShareReadOnly,
             "version_conflict" => ErrorCode::VersionConflict,
             "account_exists" => ErrorCode::AccountExists,
             "blob_exists" => ErrorCode::BlobExists,
@@ -288,9 +314,14 @@ impl ErrorCode {
             | ErrorCode::InvalidSetupCode
             | ErrorCode::PairingCodeMismatch => 400,
             ErrorCode::Unauthorized => 401,
-            ErrorCode::Forbidden => 403,
+            ErrorCode::Forbidden | ErrorCode::ShareReadOnly => 403,
             ErrorCode::NotFound => 404,
             ErrorCode::VersionConflict
+            | ErrorCode::GroupRotating
+            | ErrorCode::GkStale
+            | ErrorCode::MemberState
+            | ErrorCode::DevicesOutdated
+            | ErrorCode::RotationConflict
             | ErrorCode::AccountExists
             | ErrorCode::BlobExists
             | ErrorCode::NotInTrash => 409,
@@ -339,6 +370,12 @@ pub struct ErrorResponse {
     /// 版本冲突时：服务端当前最新版本号
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_version: Option<u64>,
+    /// 仅 gk_stale 返回当前代次。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_gk_version: Option<u64>,
+    /// 仅 devices_outdated 列出需升级或作废的主人设备。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<DeviceSummary>,
 }
 
 impl ErrorResponse {
@@ -350,17 +387,19 @@ impl ErrorResponse {
                 message: message.into(),
             },
             current_version: None,
+            current_gk_version: None,
+            devices: Vec::new(),
         }
     }
 
     /// 版本冲突（409）。
     pub fn version_conflict(current_version: u64) -> Self {
         Self {
-            error: ErrorBody {
-                code: ErrorCode::VersionConflict,
-                message: format!("版本冲突：服务端当前是第 {current_version} 版"),
-            },
             current_version: Some(current_version),
+            ..Self::new(
+                ErrorCode::VersionConflict,
+                format!("版本冲突：服务端当前是第 {current_version} 版"),
+            )
         }
     }
 }
@@ -608,7 +647,7 @@ pub struct Change<K = RecordKind> {
     pub ciphertext: Base64Url,
     /// 是否在回收站
     pub trashed: bool,
-    /// 写入的设备
+    /// 服务端认证的写入设备编号或共享成员编号
     pub device_id: Uuid,
     /// 写入时间
     pub created_at: DateTime<Utc>,

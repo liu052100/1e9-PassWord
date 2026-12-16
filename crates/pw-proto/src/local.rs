@@ -204,7 +204,9 @@ pub enum Request {
     ShareSetRole(ShareSetRoleRequest),
     /// 移除成员并开始换钥匙。
     ShareRemove(ShareMemberRequest),
-    /// 预览或接受邀请。
+    /// 中止本机换钥匙尝试或重试，不解除冻结。
+    ShareRotation(ShareRotationRequest),
+    /// 预览、接受邀请或取消待批准申请。
     ShareJoin(ShareJoinRequest),
     /// 查看加入进度。
     ShareJoinStatus(ShareJoinStatusRequest),
@@ -268,6 +270,7 @@ impl Request {
             Request::ShareReject(_) => "share_reject",
             Request::ShareSetRole(_) => "share_set_role",
             Request::ShareRemove(_) => "share_remove",
+            Request::ShareRotation(_) => "share_rotation",
             Request::ShareJoin(_) => "share_join",
             Request::ShareJoinStatus(_) => "share_join_status",
             Request::ShareLeave(_) => "share_leave",
@@ -460,7 +463,7 @@ pub struct UpdateItemRequest {
     /// 修改内容
     #[serde(default)]
     pub patch: ItemPatch,
-    /// 移到另一个分组
+    /// 移到另一个分组，涉及共享组时返回复制后的新条目编号
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub move_to_group: Option<Uuid>,
 }
@@ -610,7 +613,7 @@ pub struct SaveLoginRequest {
     /// 标题（不填 = 用主机名）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// 放进哪个分组（新建时；不填 = agent 的默认分组）
+    /// 目标分组。新建省略时用默认分组，更新时指定不同分组按移动处理。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_id: Option<Uuid>,
     /// 更新已有条目的密码（不填 = 新建）
@@ -1128,7 +1131,7 @@ pub struct HistoryEntry {
     pub title: String,
     /// 条目里记的修改时间
     pub updated_at: DateTime<Utc>,
-    /// 条目里记的修改设备
+    /// 共享版本取服务端认证的写入者编号，私人版本取条目里的修改设备
     pub updated_by_device: Uuid,
     /// 设备名（认得出时）
     #[serde(default)]
@@ -1515,6 +1518,10 @@ pub enum DeniedReason {
     ChannelNotAllowed,
     /// MCP 读取不是“AI 可读”的条目
     NotAiReadable,
+    /// 共享分组只读
+    ShareReadOnly,
+    /// 只有分组主人能做
+    OwnerRequired,
     /// 这个渠道已在桌面程序里关闭
     ChannelDisabled,
 }
@@ -1550,6 +1557,16 @@ pub enum LocalErrorCode {
     Ambiguous,
     /// 版本冲突（`update_item` 的 `base_version` 不是最新）
     Conflict,
+    /// 钥匙包已升级，需重新解锁
+    ReunlockRequired,
+    /// 部分主人设备需要升级或作废
+    DevicesOutdated,
+    /// 换钥匙期间暂停写入
+    GroupRotating,
+    /// 目标已复制，原条目尚未回收
+    MoveIncomplete,
+    /// 有条目解不开，换钥匙已暂停
+    RotationBlocked,
     /// 当前模式不支持（如本地模式下 `join`、`devices`）
     WrongMode,
     /// 连不上服务端
@@ -1579,6 +1596,11 @@ impl LocalErrorCode {
             LocalErrorCode::Locked => "locked",
             LocalErrorCode::UnlockFailed => "unlock_failed",
             LocalErrorCode::NotFound => "not_found",
+            LocalErrorCode::ReunlockRequired => "reunlock_required",
+            LocalErrorCode::DevicesOutdated => "devices_outdated",
+            LocalErrorCode::GroupRotating => "group_rotating",
+            LocalErrorCode::MoveIncomplete => "move_incomplete",
+            LocalErrorCode::RotationBlocked => "rotation_blocked",
             LocalErrorCode::Ambiguous => "ambiguous",
             LocalErrorCode::Conflict => "conflict",
             LocalErrorCode::WrongMode => "wrong_mode",
@@ -1602,6 +1624,11 @@ impl LocalErrorCode {
             "locked" => LocalErrorCode::Locked,
             "unlock_failed" => LocalErrorCode::UnlockFailed,
             "not_found" => LocalErrorCode::NotFound,
+            "reunlock_required" => LocalErrorCode::ReunlockRequired,
+            "devices_outdated" => LocalErrorCode::DevicesOutdated,
+            "group_rotating" => LocalErrorCode::GroupRotating,
+            "move_incomplete" => LocalErrorCode::MoveIncomplete,
+            "rotation_blocked" => LocalErrorCode::RotationBlocked,
             "ambiguous" => LocalErrorCode::Ambiguous,
             "conflict" => LocalErrorCode::Conflict,
             "wrong_mode" => LocalErrorCode::WrongMode,
@@ -1636,6 +1663,9 @@ pub struct LocalError {
     /// 给人看的说明
     #[serde(default)]
     pub message: String,
+    /// devices_outdated 时列出需升级或作废的主人设备。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<DeviceSummary>,
 }
 
 impl LocalError {
@@ -1644,6 +1674,7 @@ impl LocalError {
         Self {
             code,
             message: message.into(),
+            devices: Vec::new(),
         }
     }
 }

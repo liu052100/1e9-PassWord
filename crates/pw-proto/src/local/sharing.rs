@@ -44,7 +44,7 @@ pub struct ShareApproveRequest {
     pub group_id: Uuid,
     /// 申请人。
     pub member_id: Uuid,
-    /// 六位核对码，保留开头的零。
+    /// 主人手动输入的六位核对码，保留开头的零。
     pub code: SecretString,
 }
 
@@ -61,6 +61,7 @@ pub struct ShareSetRoleRequest {
 
 /// 已经在 agent 验过的申请。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SharePending {
     /// 申请人。
     pub member_id: Uuid,
@@ -70,8 +71,6 @@ pub struct SharePending {
     pub role: ShareRole,
     /// 过期时间。
     pub expires_at: DateTime<Utc>,
-    /// 六位核对码。
-    pub code: SecretString,
 }
 
 /// 主人的共享窗口。
@@ -79,8 +78,10 @@ pub struct SharePending {
 pub struct ShareGroup {
     /// 分组。
     pub group_id: Uuid,
-    /// 是否正在换钥匙。
-    pub rotating: bool,
+    /// 换钥匙任务，空表示未冻结。
+    pub rotation_id: Option<Uuid>,
+    /// 本机解不开的条目。
+    pub blocked_item_id: Option<Uuid>,
     /// 已批准过的成员。
     pub members: Vec<ShareMember>,
     /// 待批准的申请。
@@ -94,7 +95,28 @@ pub struct ShareList {
     pub groups: Vec<ShareGroup>,
 }
 
-/// 先预览，用户接受时沿用同一对公钥和核对码。
+/// 只作用于本机对指定任务的尝试。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareRotationRequest {
+    /// 分组。
+    pub group_id: Uuid,
+    /// 当前任务。
+    pub rotation_id: Uuid,
+    /// 中止或重试。
+    pub action: RotationAction,
+}
+
+/// 换钥匙遇阻时的操作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RotationAction {
+    /// 丢弃本机批次。
+    Abort,
+    /// 重新拉取后开新批次。
+    Retry,
+}
+
+/// 先预览名片，用户接受后才提交申请。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum ShareJoinRequest {
@@ -110,22 +132,37 @@ pub enum ShareJoinRequest {
         /// 预览返回的本机编号。
         join_id: Uuid,
     },
+    /// 取消待批准的申请。
+    Cancel {
+        /// 本机申请编号。
+        join_id: Uuid,
+    },
 }
 
-/// 加入进度。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// 只有申请成功后才有核对码。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ShareJoinStatus {
     /// 等用户接受。
-    Preview,
-    /// 等主人批准或首次拉取。
-    Pending,
+    Preview {},
+    /// 已占用邀请，等主人批准。
+    Pending {
+        /// 保留前导零。
+        code: SecretString,
+    },
     /// 已验签并保存连接。
-    Approved,
+    Approved {
+        /// 本机连接编号。
+        link_id: Uuid,
+    },
     /// 主人拒绝。
-    Rejected,
+    Rejected {},
     /// 邀请已过期。
-    Expired,
+    Expired {},
+    /// 邀请已被别人占用。
+    Failed {},
+    /// 成员已取消。
+    Cancelled {},
 }
 
 /// 查看一条加入申请。
@@ -141,6 +178,7 @@ pub struct ShareJoinState {
     /// 本机申请编号。
     pub join_id: Uuid,
     /// 进度。
+    #[serde(flatten)]
     pub status: ShareJoinStatus,
     /// 主人名称。
     pub owner_name: String,
@@ -150,12 +188,6 @@ pub struct ShareJoinState {
     pub role: ShareRole,
     /// 过期时间。
     pub expires_at: DateTime<Utc>,
-    /// 预览和等待时的六位核对码。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code: Option<SecretString>,
-    /// 加入成功后保存的连接编号。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub link_id: Option<Uuid>,
 }
 
 /// 主动退出。
@@ -189,6 +221,9 @@ pub struct SharedGroupStatus {
     pub role: ShareRole,
     /// 是否正在换钥匙。
     pub rotating: bool,
+    /// 自己的服务器不支持共享，连接只存本机。
+    #[serde(default)]
+    pub local_only: bool,
     /// 上次成功同步时间。
     pub last_sync_at: Option<DateTime<Utc>>,
     /// 此连接最近的错误码。

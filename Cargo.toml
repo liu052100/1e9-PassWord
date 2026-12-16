@@ -30,6 +30,7 @@ pw-update = { path = "crates/pw-update" }
 
 # 加密（只用 RustCrypto）
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+hpke = { version = "=0.15.3", default-features = false, features = ["alloc", "x25519", "chacha"] }
 hkdf = "0.13"
 hmac = { version = "0.13", features = ["zeroize"] }
 sha1 = { version = "0.11", features = ["zeroize"] }
