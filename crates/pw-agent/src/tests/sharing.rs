@@ -1534,3 +1534,91 @@ async fn review_move_target_outbox_has_recovery_marker() {
     a.sync_ok().await;
     assert_eq!(a.titles().await.len(), 2);
 }
+
+#[tokio::test]
+async fn review_move_marker_failure_rolls_back_member_copy() {
+    let (s, a, b, _) = setup().await;
+    let id = b.create_login("新建失败", "fake").await;
+    let (m, link) = approve(&s, &a, &b, Role::Edit).await;
+    let path = b.dir.path().join(format!("home/shares/{link}.db"));
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_move BEFORE INSERT ON meta WHEN NEW.key LIKE 'move:%' BEGIN SELECT RAISE(ABORT,'test'); END;").unwrap();
+    assert!(matches!(
+        b.call(moving(id, m.group_id)).await,
+        Response::Error(_)
+    ));
+    assert_eq!(b.titles().await.len(), 2);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM versions WHERE pending=1", [], |r| r
+            .get::<_, u64>(
+            0
+        ))
+        .unwrap(),
+        0
+    );
+    db.execute_batch("DROP TRIGGER fail_move").unwrap();
+    assert!(matches!(
+        b.call(moving(id, m.group_id)).await,
+        Response::ItemSaved(_)
+    ));
+    assert_eq!(b.titles().await.len(), 2);
+}
+#[tokio::test]
+async fn review_move_abandon_keeps_both_items() {
+    let (s, a, b, id) = setup().await;
+    let dest = b.default_group().await;
+    let (m, _) = approve(&s, &a, &b, Role::Edit).await;
+    s.fault.reject_write.store(true, Ordering::SeqCst);
+    expect_error(
+        b.call(moving(id, dest)).await,
+        LocalErrorCode::MoveIncomplete,
+    );
+    s.fault.reject_write.store(false, Ordering::SeqCst);
+    let version = b.item(id).await.summary.version;
+    let abandon = Request::UpdateItem(UpdateItemRequest {
+        item_id: id,
+        base_version: Some(version),
+        move_to_group: Some(m.group_id),
+        patch: ItemPatch::default(),
+    });
+    assert!(matches!(b.call(abandon).await, Response::ItemSaved(_)));
+    assert!(crate::agent::lock(&b.agent.store)
+        .meta_get(&format!("move:{id}"))
+        .unwrap()
+        .is_none());
+    assert_eq!(b.titles().await.len(), 2);
+}
+
+#[tokio::test]
+async fn review_move_lost_copy_ack_recovers_by_new_id() {
+    let (s, a, b, _) = setup().await;
+    let id = b.create_login("目标回应丢失", "fake").await;
+    let (m, _) = approve(&s, &a, &b, Role::Edit).await;
+    s.fault.lost_write.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        b.call(moving(id, m.group_id)).await,
+        Response::ItemSaved(_)
+    ));
+    a.sync_ok().await;
+    assert_eq!(a.titles().await.len(), 2);
+    assert!(b.item(id).await.summary.trashed);
+    assert!(b.agent.pending_move(id).unwrap().is_none());
+}
+#[tokio::test]
+async fn review_corrupt_claim_pin_isolated() {
+    let (_s, a, b, _) = setup().await;
+    let (m, _, _) = apply(&a, &b, Role::Read).await;
+    let groups = a
+        .agent
+        .owned(a.agent.remote().unwrap().as_ref())
+        .await
+        .unwrap();
+    let inv = groups[0].pending[0].inv;
+    crate::agent::lock(&a.agent.store)
+        .meta_set(&format!("claim:{inv}"), "invalid")
+        .unwrap();
+    let p = list(&a).await.pending.remove(0);
+    assert_eq!(p.member_id, m.member_id);
+    assert_eq!(p.status, PendingStatus::RejectOnly);
+    assert_eq!(a.call(Request::ShareReject(m)).await, Response::Ok);
+}

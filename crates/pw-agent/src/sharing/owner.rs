@@ -493,7 +493,15 @@ impl Agent {
                         s.awaiting_invites.push(p.inv);
                         continue;
                     }
-                    Err(e) if e.code() == Some(&LocalErrorCode::RollbackDetected) => {
+                    Err(e)
+                        if matches!(
+                            e.code(),
+                            Some(LocalErrorCode::Locked | LocalErrorCode::ReunlockRequired)
+                        ) =>
+                    {
+                        return Err(e)
+                    }
+                    Err(_) => {
                         tracing::warn!("申请 {} 校验失败，只允许拒绝", p.claim.member_id);
                         s.pending.push(SharePending {
                             member_id: p.claim.member_id,
@@ -504,7 +512,6 @@ impl Agent {
                         });
                         continue;
                     }
-                    Err(e) => return Err(e),
                 };
                 let status = if v.failures >= 5 {
                     PendingStatus::RejectOnly

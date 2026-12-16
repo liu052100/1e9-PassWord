@@ -95,6 +95,7 @@ impl Agent {
         self.refresh_keyset(remote.as_ref()).await?;
         let mut pulled = 0;
         let mut pushed = 0;
+        let mut issues = Vec::new();
         for round in 1..=MAX_ROUNDS {
             let (count, groups) = self.pull(remote.as_ref(), modern).await?;
             pulled += count;
@@ -109,7 +110,9 @@ impl Agent {
                 .push(remote.as_ref(), modern, background && round == 1)
                 .await?;
             pushed += n;
-            if !self.finish_converted()? && !conflict {
+            let (changed, incomplete) = self.finish_converted()?;
+            issues.extend(incomplete);
+            if !changed && !conflict {
                 break;
             }
             if round == MAX_ROUNDS {
@@ -124,6 +127,17 @@ impl Agent {
         }
         let at = self.now();
         lock(&self.store).meta_set_time(meta::LAST_SYNC, at)?;
+        if !issues.is_empty() {
+            let ids = issues
+                .iter()
+                .map(Uuid::to_string)
+                .collect::<Vec<_>>()
+                .join("、");
+            let message = format!(
+                "移动未完成，请核对原条目 {ids}，重新移动到目标组以补回收，选择原组可保留两份"
+            );
+            return Err(AgentError::new(LocalErrorCode::MoveIncomplete, message));
+        }
         Ok(SyncResult { pulled, pushed, at })
     }
 

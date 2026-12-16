@@ -1532,7 +1532,7 @@ impl Agent {
             item.tags = d.tags.clone();
             item.ai_readable = d.ai_readable;
             crate::ssh::fill_ssh_public_fields(&mut item, rng);
-            u.create_item(store, pending, r.group_id, item, now, rng)
+            u.create_item(store, pending, r.group_id, item, now, rng, None)
         })?;
         self.audit(
             caller,
@@ -1556,15 +1556,16 @@ impl Agent {
                 u.revision.clone(),
             ))
         })?;
+        let resuming = r.move_to_group.is_some() && self.pending_move(r.item_id)?.is_some();
         if let Some(b) = r.base_version {
-            if b != version {
+            if b != version && !(resuming && trashed) {
                 return Err(AgentError::new(
                     LocalErrorCode::Conflict,
                     format!("条目已更新到第 {version} 版（你看到的是第 {b} 版），请刷新后再改"),
                 ));
             }
         }
-        if trashed {
+        if trashed && !resuming {
             return Err(AgentError::invalid("条目在回收站里，请先恢复"));
         }
         let mut outcome = LogOutcome::Allowed;
@@ -2067,7 +2068,7 @@ impl Agent {
             }
             it.urls = vec![r.url.clone()];
             Ok((
-                u.create_item(store, pending, group_id, it, now, rng)?,
+                u.create_item(store, pending, group_id, it, now, rng, None)?,
                 LogAction::Create,
             ))
         })?;
@@ -2519,7 +2520,9 @@ impl Agent {
                     }
                     crate::ssh::fill_ssh_public_fields(&mut item, rng);
                     let trashed = std::mem::take(&mut item.trashed);
-                    let id = u.create_item(store, pending, gid, item, now, rng)?.item_id;
+                    let id = u
+                        .create_item(store, pending, gid, item, now, rng, None)?
+                        .item_id;
                     if trashed {
                         let mut item = u.item(id)?.item.clone();
                         item.trashed = true;

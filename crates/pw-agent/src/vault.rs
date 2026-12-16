@@ -417,6 +417,7 @@ impl Unlocked {
     }
 
     /// 新建条目（写 item_key v1 + item v1）。`item` 的时间、设备由调用方填好。
+    #[allow(clippy::too_many_arguments)]
     pub fn create_item(
         &mut self,
         store: &Store,
@@ -425,6 +426,7 @@ impl Unlocked {
         mut item: Item,
         now: DateTime<Utc>,
         rng: &mut AgentRng,
+        moved_from: Option<(Uuid, u64)>,
     ) -> AgentResult<ItemSaved> {
         self.check_item(group_id, None, &item)?;
         let acct = self.account_for(group_id);
@@ -458,7 +460,19 @@ impl Unlocked {
             created_at: now,
             blob_ids: item.blob_ids(),
         };
-        store.add_rows(&[key_row, row], pending)?;
+        let saved = ItemSaved {
+            item_id: id,
+            group_id,
+            version: 1,
+        };
+        // 跨库移动的标记和副本属于同一个目标库，必须一起提交。
+        store.atomic(|| {
+            store.add_rows(&[key_row, row], pending)?;
+            if let Some((source, version)) = moved_from {
+                store.meta_set_json(&format!("move:{source}"), &(version, &saved))?;
+            }
+            Ok(())
+        })?;
         self.items.insert(
             id,
             ItemState {
@@ -469,11 +483,7 @@ impl Unlocked {
             }
             .pin(),
         );
-        Ok(ItemSaved {
-            item_id: id,
-            group_id,
-            version: 1,
-        })
+        Ok(saved)
     }
 
     /// 写条目新版本（可换分组、可进出回收站）。换分组时用新 GK 重新包装 IK；
