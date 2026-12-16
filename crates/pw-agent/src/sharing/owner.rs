@@ -205,13 +205,14 @@ fn verify_pending(
         signature: c.signature,
         mac: c.mac,
     };
-    verify_claim(&keys, &ctx, &claim).map_err(|_| rollback())?;
     if db
         .meta_json::<ShareClaim>(&pin)?
         .is_some_and(|old| old != *c)
     {
         return Err(rollback());
     }
+    // 首次遇到无效申请只能拒绝，已固定的申请被换则必须报警。
+    verify_claim(&keys, &ctx, &claim).map_err(|_| AgentError::invalid("申请校验失败"))?;
     let reveal =
         reveal_claim(owner(u)?, &keys, &ctx, &card, &claim, &inv.nonce).map_err(|_| rollback())?;
     let request = api::RevealClaimRequest {
@@ -505,7 +506,18 @@ impl Agent {
             expires_at: req.card.expires_at,
         }))
     }
+    fn checked_claim(&self, group_id: Uuid, p: &PendingClaim) -> AgentResult<Option<Verified>> {
+        let mut state = lock(&self.state);
+        let u = state.as_mut().ok_or_else(AgentError::locked)?;
+        let result = verify_pending(u, &lock(&self.store), group_id, p);
+        if matches!(&result, Err(e) if e.code() == Some(&LocalErrorCode::RollbackDetected)) {
+            u.shares.claim_rollback = true;
+        }
+        result
+    }
     async fn describe(&self, remote: &dyn Remote, groups: &[OwnedShare]) -> AgentResult<ShareList> {
+        let epoch = self.epoch();
+        let mut claim_rollback = false;
         let mut out = vec![];
         for g in groups {
             let mut s = ShareGroup {
@@ -526,9 +538,7 @@ impl Agent {
                 }
             }
             for p in &g.pending {
-                let v = match self
-                    .with_state(|u| verify_pending(u, &lock(&self.store), g.group_id, p))
-                {
+                let v = match self.checked_claim(g.group_id, p) {
                     Ok(Some(v)) => v,
                     Ok(None) => {
                         s.awaiting_invites.push(p.inv);
@@ -542,7 +552,8 @@ impl Agent {
                     {
                         return Err(e)
                     }
-                    Err(_) => {
+                    Err(e) => {
+                        claim_rollback |= e.code() == Some(&LocalErrorCode::RollbackDetected);
                         tracing::warn!("申请 {} 校验失败，只允许拒绝", p.claim.member_id);
                         s.pending.push(SharePending {
                             member_id: p.claim.member_id,
@@ -588,6 +599,13 @@ impl Agent {
             }
             out.push(s);
         }
+        let mut state = lock(&self.state);
+        self.check_epoch(epoch)?;
+        state
+            .as_mut()
+            .ok_or_else(AgentError::locked)?
+            .shares
+            .claim_rollback = claim_rollback;
         Ok(ShareList { groups: out })
     }
     async fn approve(
@@ -599,9 +617,7 @@ impl Agent {
     ) -> AgentResult<()> {
         let epoch = self.epoch();
         let p = pending(g, r.member_id)?;
-        let v = self
-            .with_state(|u| verify_pending(u, &lock(&self.store), g.group_id, p))?
-            .ok_or_else(conflict)?;
+        let v = self.checked_claim(g.group_id, p)?.ok_or_else(conflict)?;
         if v.failures >= 5 {
             return Err(AgentError::invalid("核对码已错五次，只能拒绝并重新邀请"));
         }
@@ -632,7 +648,13 @@ impl Agent {
         self.check_epoch(epoch)?;
         let fresh = self.frozen(remote).await?;
         let current = group(&fresh, g.group_id)?;
-        if pending(current, r.member_id)? != p
+        let fresh_claim = pending(current, r.member_id)?;
+        let checked = self
+            .checked_claim(g.group_id, fresh_claim)?
+            .ok_or_else(conflict)?;
+        if fresh_claim != p
+            || checked.failures != v.failures
+            || checked.request != v.request
             || current.gk_version != g.gk_version
             || current.rotation_id.is_some()
             || self.now() >= p.expires_at
@@ -640,11 +662,6 @@ impl Agent {
             return Err(conflict());
         }
         let body = self.with_state(|u| {
-            let checked =
-                verify_pending(u, &lock(&self.store), g.group_id, p)?.ok_or_else(conflict)?;
-            if checked.failures != v.failures || checked.request != v.request {
-                return Err(conflict());
-            }
             grant_body(
                 u,
                 current,

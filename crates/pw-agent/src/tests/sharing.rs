@@ -1793,3 +1793,85 @@ async fn review2_replaced_pinned_claim_warns_until_verified_again() {
     a.sync_ok().await;
     assert!(a.status().await.sync_error.is_none());
 }
+
+#[tokio::test]
+async fn review2_approval_also_reports_replaced_claim_in_status() {
+    let (s, a, b, _) = setup().await;
+    let (m, _, code) = apply(&a, &b, Role::Read).await;
+    s.fault.bad_claim.store(true, Ordering::SeqCst);
+    expect_error(
+        a.call(Request::ShareApprove(ShareApproveRequest {
+            group_id: m.group_id,
+            member_id: m.member_id,
+            code,
+        }))
+        .await,
+        LocalErrorCode::RollbackDetected,
+    );
+    assert!(a
+        .status()
+        .await
+        .sync_error
+        .unwrap()
+        .contains("rollback_detected"));
+    assert_eq!(a.call(Request::ShareReject(m)).await, Response::Ok);
+    a.sync_ok().await;
+    assert!(a.status().await.sync_error.is_none());
+}
+
+#[tokio::test]
+async fn review2_missing_invite_or_swapped_reveal_warns_and_allows_rejection() {
+    let (s, a, b, _) = setup().await;
+    let (m, _, _) = apply(&a, &b, Role::Read).await;
+    let mut changed = roster(&a).await;
+    let mut missing = changed.clone();
+    changed.groups[0].pending[0].reveal.as_mut().unwrap().nonce[0] ^= 1;
+    let p = &mut missing.groups[0].pending[0];
+    p.inv = Uuid::from_u128(901);
+    crate::agent::lock(&a.agent.store)
+        .meta_set_json(&format!("claim:{}", p.inv), &p.claim)
+        .unwrap();
+    for altered in [changed, missing] {
+        s.fault.old_lists.lock().unwrap().extend(vec![altered; 2]);
+        let p = list(&a).await.pending.remove(0);
+        assert_eq!(p.status, PendingStatus::RejectOnly);
+        assert_eq!(p.member_id, m.member_id);
+        assert!(a
+            .status()
+            .await
+            .sync_error
+            .unwrap()
+            .contains("rollback_detected"));
+        assert_eq!(list(&a).await.pending[0].status, PendingStatus::Ready);
+        assert!(a.status().await.sync_error.is_none());
+    }
+    assert_eq!(a.call(Request::ShareReject(m)).await, Response::Ok);
+}
+
+#[tokio::test]
+async fn review2_unrelated_invite_does_not_consume_move_warning() {
+    let (_s, a, _, id) = setup().await;
+    let target = a.create_login("副本", "fake").await;
+    let other = new_group(&a, "另一个分组").await;
+    a.sync_ok().await;
+    converted(&a, id, target);
+    a.rename(id, "原件有变化").await;
+    assert!(matches!(
+        invite(&a, other, Role::Read).await,
+        Response::ShareInvited(_)
+    ));
+    assert_move_warning(&a, id).await;
+    a.faults.offline.store(true, Ordering::SeqCst);
+    let offline = expect_error(a.sync().await, LocalErrorCode::ServerUnreachable);
+    let warning = a.status().await.sync_error.unwrap();
+    assert!(warning.contains("move_incomplete") && warning.contains(&offline.message));
+    a.lock().await;
+    assert!(!a
+        .status()
+        .await
+        .sync_error
+        .unwrap_or_default()
+        .contains(&id.to_string()));
+    a.unlock().await;
+    assert_move_warning(&a, id).await;
+}

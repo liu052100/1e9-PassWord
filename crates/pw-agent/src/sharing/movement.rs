@@ -390,7 +390,6 @@ impl Agent {
                     };
                     db.meta_set_json(&format!("move:{id}"), &(version, saved))?;
                     moves.remove(&id);
-                    issues.push(id);
                     continue;
                 }
                 if u.check_write(source.group_id).is_err() {

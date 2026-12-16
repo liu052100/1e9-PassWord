@@ -656,21 +656,39 @@ impl Agent {
 
     /// 状态。
     pub fn status(&self) -> AgentResult<StatusInfo> {
-        let shared_groups = lock(&self.state)
-            .as_ref()
-            .map(|u| {
-                u.shares
-                    .links
-                    .values()
-                    .map(|l| l.status.clone())
-                    .chain(u.shares.unavailable.values().cloned())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let locked = !self.is_unlocked();
+        let mut shared_groups = Vec::new();
+        let mut warnings = Vec::new();
+        let mut moves = Vec::new();
+        let locked = {
+            let state = lock(&self.state);
+            if let Some(u) = state.as_ref() {
+                if u.shares.claim_rollback {
+                    warnings
+                        .push("rollback_detected：已验证的共享申请或邀请可能被替换或回滚".into());
+                }
+                for link in u.shares.links.values() {
+                    shared_groups.push(link.status.clone());
+                    moves.extend(link.db.pending_move_ids()?);
+                }
+                shared_groups.extend(u.shares.unavailable.values().cloned());
+            }
+            state.is_none()
+        };
         // 先读开关再拿库锁：channel_config 是先拿开关写锁再拿库锁，顺序反过来会互相卡死
         let channels = self.channel_settings();
         let store = lock(&self.store);
+        if !locked {
+            moves.extend(store.pending_move_ids()?);
+        }
+        if !moves.is_empty() {
+            moves.sort_unstable();
+            let ids = moves
+                .iter()
+                .map(Uuid::to_string)
+                .collect::<Vec<_>>()
+                .join("、");
+            warnings.push(format!("move_incomplete：移动未完成，请核对原条目 {ids}，重新移动到目标组以补回收，选择原组可保留两份"));
+        }
         let initialized = store.meta_get(meta::ACCOUNT)?.is_some();
         let account: Option<AccountInfo> = store.meta_json(meta::ACCOUNT)?;
         let mode = match store.meta_get(meta::MODE)?.as_deref() {
@@ -679,6 +697,7 @@ impl Agent {
             _ => None,
         };
         let rt = lock(&self.runtime);
+        warnings.extend(rt.sync_error.clone());
         Ok(StatusInfo {
             shared_groups,
             agent_version: crate::VERSION.into(),
@@ -692,7 +711,7 @@ impl Agent {
             device_name: store.meta_get(meta::DEVICE_NAME)?,
             server_url: store.meta_get(meta::SERVER_URL)?,
             last_sync_at: store.meta_time(meta::LAST_SYNC)?,
-            sync_error: rt.sync_error.clone(),
+            sync_error: (!warnings.is_empty()).then(|| warnings.join("；")),
             pending_changes: if mode == Some(Mode::Sync) {
                 store.pending_count()?
             } else {

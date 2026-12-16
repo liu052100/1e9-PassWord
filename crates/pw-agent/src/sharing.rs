@@ -27,6 +27,7 @@ pub(crate) mod owner;
 #[derive(Default)]
 pub(crate) struct Shares {
     pub owned: Vec<OwnedShare>,
+    pub claim_rollback: bool,
     pub devices: HashMap<Uuid, String>,
     pub known: HashMap<Uuid, bool>,
     pub links: HashMap<Uuid, member::Cache>,

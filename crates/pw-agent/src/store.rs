@@ -300,6 +300,14 @@ impl Store {
             .optional()?)
     }
 
+    pub(crate) fn pending_move_ids(&self) -> AgentResult<Vec<Uuid>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT substr(key, 6) FROM meta WHERE key GLOB 'move:*'")?;
+        let ids = st.query_map([], |r| parse_uuid(&r.get::<_, String>(0)?))?;
+        Ok(ids.collect::<Result<_, _>>()?)
+    }
+
     /// 写配置。
     pub fn meta_set(&self, key: &str, value: &str) -> AgentResult<()> {
         self.conn.execute(

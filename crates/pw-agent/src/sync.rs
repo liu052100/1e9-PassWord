@@ -81,21 +81,34 @@ impl Agent {
         result
     }
     pub(crate) async fn sync_guarded(&self, background: bool) -> AgentResult<SyncResult> {
-        let res = self.sync_inner(background).await;
-        lock(&self.runtime).sync_error = res.as_ref().err().map(|e| e.to_string());
+        let mut missing = Vec::new();
+        let res = self.sync_inner(background, &mut missing).await;
+        lock(&self.runtime).sync_error = res.as_ref().err().map(|e| e.to_string()).or_else(|| {
+            (!missing.is_empty()).then(|| {
+                let ids = missing
+                    .iter()
+                    .map(Uuid::to_string)
+                    .collect::<Vec<_>>()
+                    .join("、");
+                format!("move_incomplete：找不到原条目或副本，请核对原条目 {ids}")
+            })
+        });
         if let Err(e) = &res {
             tracing::warn!("同步失败：{e}");
         }
         res
     }
 
-    async fn sync_inner(&self, background: bool) -> AgentResult<SyncResult> {
+    async fn sync_inner(
+        &self,
+        background: bool,
+        missing: &mut Vec<Uuid>,
+    ) -> AgentResult<SyncResult> {
         let remote = self.remote()?;
         let modern = self.negotiate(remote.as_ref()).await?;
         self.refresh_keyset(remote.as_ref()).await?;
         let mut pulled = 0;
         let mut pushed = 0;
-        let mut issues = Vec::new();
         for round in 1..=MAX_ROUNDS {
             let (count, groups) = self.pull(remote.as_ref(), modern).await?;
             pulled += count;
@@ -111,7 +124,7 @@ impl Agent {
                 .await?;
             pushed += n;
             let (changed, incomplete) = self.finish_converted()?;
-            issues.extend(incomplete);
+            missing.extend(incomplete);
             if !changed && !conflict {
                 break;
             }
@@ -127,17 +140,6 @@ impl Agent {
         }
         let at = self.now();
         lock(&self.store).meta_set_time(meta::LAST_SYNC, at)?;
-        if !issues.is_empty() {
-            let ids = issues
-                .iter()
-                .map(Uuid::to_string)
-                .collect::<Vec<_>>()
-                .join("、");
-            let message = format!(
-                "移动未完成，请核对原条目 {ids}，重新移动到目标组以补回收，选择原组可保留两份"
-            );
-            return Err(AgentError::new(LocalErrorCode::MoveIncomplete, message));
-        }
         Ok(SyncResult { pulled, pushed, at })
     }
 
