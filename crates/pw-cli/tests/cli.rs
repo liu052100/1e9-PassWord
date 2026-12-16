@@ -933,3 +933,18 @@ fn sensitive_arguments_are_redacted_in_debug() {
     };
     assert_no_secrets(&format!("{args:?}"));
 }
+
+#[test]
+fn share_cli_lists_safe_progress_and_refuses_link_in_pipe() {
+    let a = FakeAgent::start();
+    let o = a.pw(&["share", "ls", "--json"]);
+    ok(&o);
+    assert!(json_of(&o)["groups"].is_array());
+    let o = a.pw(&["share", "joins", "--json"]);
+    ok(&o);
+    assert!(json_of(&o)["joins"][0].get("code").is_none());
+    let o = a.pw(&["share", "invite", "个人", "--name", "甲"]);
+    assert_eq!(o.status.code(), Some(3));
+    let o = a.pw(&["share", "join", "secret-argument-for-test", "bad-argument"]);
+    assert!(!stderr(&o).contains("secret-argument-for-test"));
+}

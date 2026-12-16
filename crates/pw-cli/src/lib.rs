@@ -57,10 +57,17 @@ fn runtime() -> tokio::runtime::Runtime {
 
 fn report(err: &CliError, json: bool) -> i32 {
     if json {
-        println!(
-            "{}",
-            serde_json::json!({"error": {"code": err.code(), "message": err.to_string()}})
-        );
+        let mut value = serde_json::json!({"error":{"code":err.code(),"message":err.to_string()}});
+        if let CliError::Agent(e) = err {
+            if !e.devices.is_empty() {
+                value["error"]["devices"] = serde_json::json!(e.devices);
+            }
+        }
+        println!("{value}");
+    } else if let CliError::Agent(e) = err {
+        for d in &e.devices {
+            eprintln!("{}  {:?}  {}", d.name, d.platform, d.id);
+        }
     }
     eprintln!("pw：{err}");
     err.exit_code()
@@ -99,14 +106,21 @@ pub fn main_entry() -> i32 {
             .is_some_and(|cmd| {
                 matches!(
                     cmd.to_str(),
-                    Some("init" | "unlock" | "join" | "passwd" | "backup")
+                    Some("init" | "unlock" | "join" | "passwd" | "backup" | "share")
                 )
             });
+    let sharing = args
+        .iter()
+        .skip(1)
+        .find(|s| *s != "--json")
+        .is_some_and(|s| s == "share");
     let cli = match cli::Cli::try_parse_from(args) {
         Ok(c) => c,
         Err(e) => {
             // clap 的用法错误可能原样回显误传的位置参数（例如主密码）。
-            if e.use_stderr() && args_have_password_input {
+            if e.use_stderr() && sharing {
+                eprintln!("pw share 参数错误，链接和核对码请在提示时隐藏输入。");
+            } else if e.use_stderr() && args_have_password_input {
                 eprintln!("pw：参数错误，主密码请从终端或 --password-stdin 输入。");
             } else {
                 let _ = e.print();

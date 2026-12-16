@@ -1,5 +1,6 @@
 //! 各子命令的实现。
 
+mod sharing;
 use crate::agent_cmd;
 use crate::cli::*;
 use crate::client::{connect_or_spawn, AgentClient};
@@ -313,6 +314,7 @@ async fn run(s: &Session, command: Command) -> Result<i32> {
             });
         }
         Command::Device(d) => device(s, d).await?,
+        Command::Share(cmd) => sharing::run(s, cmd).await?,
         Command::Log { since, item, limit } => log(s, since, item, limit).await?,
         Command::Template(t) => template(s, t).await?,
         Command::Group(g) => group(s, g).await?,

@@ -630,21 +630,40 @@ impl State {
                 pushed: 1,
                 at: t0(),
             }),
-            Request::ShareInvite(_)
-            | Request::ShareInviteCancel(_)
-            | Request::ShareList
+            Request::ShareList => Response::ShareList(ShareList { groups: vec![] }),
+            Request::ShareJoins => Response::ShareJoins {
+                joins: vec![ShareJoinState {
+                    join_id: gid(8),
+                    owner_name: "甲".into(),
+                    group_name: "示例".into(),
+                    role: pw_core::share::Role::Read,
+                    expires_at: t0(),
+                    status: ShareJoinStatus::Pending {
+                        code: "012300".into(),
+                    },
+                }],
+            },
+            Request::ShareInvite(_) => Response::ShareInvited(ShareInvited {
+                url: "test-only".into(),
+                expires_at: t0(),
+            }),
+            Request::ShareJoin(_) | Request::ShareJoinStatus(_) => {
+                Response::ShareJoinState(ShareJoinState {
+                    join_id: gid(8),
+                    owner_name: "甲".into(),
+                    group_name: "示例".into(),
+                    role: pw_core::share::Role::Read,
+                    expires_at: t0(),
+                    status: ShareJoinStatus::WaitingOwner {},
+                })
+            }
+            Request::ShareInviteCancel(_)
             | Request::ShareApprove(_)
             | Request::ShareReject(_)
             | Request::ShareSetRole(_)
             | Request::ShareRemove(_)
             | Request::ShareRotation(_)
-            | Request::ShareJoin(_)
-            | Request::ShareJoinStatus(_)
-            | Request::ShareJoins
-            | Request::ShareLeave(_) => Response::Error(LocalError::new(
-                LocalErrorCode::InvalidRequest,
-                "分组共享尚未实现",
-            )),
+            | Request::ShareLeave(_) => Response::Ok,
             Request::EmergencyKit => Response::EmergencyKit(EmergencyKitInfo {
                 account_id: Uuid::from_u128(9),
                 secret_key: SECRET_KEY.into(),

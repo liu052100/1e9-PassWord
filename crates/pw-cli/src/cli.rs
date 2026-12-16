@@ -241,6 +241,9 @@ pub enum Command {
     /// 设备管理（同步模式）
     #[command(subcommand)]
     Device(DeviceCmd),
+    /// 管理或加入分组共享
+    #[command(subcommand)]
+    Share(ShareCmd),
     /// 访问日志
     Log {
         /// 只看这之后的（RFC 3339 时间，如 2026-12-14T00:00:00Z）
@@ -558,5 +561,109 @@ pub enum BackupCmd {
         /// 主密码输入方式
         #[command(flatten)]
         pw: PasswordInput,
+    },
+}
+
+/// 共享成员权限。
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum Permission {
+    /// 只读
+    Read,
+    /// 允许编辑条目
+    Edit,
+}
+impl From<Permission> for pw_core::share::Role {
+    fn from(p: Permission) -> Self {
+        match p {
+            Permission::Read => Self::Read,
+            Permission::Edit => Self::Edit,
+        }
+    }
+}
+/// 本机换钥匙批次操作。
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum BatchAction {
+    /// 放弃本机暂存，继续冻结
+    Abort,
+    /// 从冻结点重试
+    Retry,
+}
+/// 分组共享。邀请链接和核对码只从交互终端输入。
+#[derive(Debug, Subcommand)]
+pub enum ShareCmd {
+    /// 创建邀请，链接只显示一次
+    Invite {
+        /// 分组名称或编号
+        group: String,
+        /// 主人昵称
+        #[arg(long)]
+        name: Option<String>,
+        /// 成员权限
+        #[arg(long, value_enum, default_value = "read")]
+        role: Permission,
+    },
+    /// 撤回未领取的邀请
+    InviteCancel {
+        /// 邀请编号
+        inv: String,
+    },
+    /// 查看邀请、待批准申请、成员和换钥匙进度
+    Ls,
+    /// 输入对方报来的六位核对码后批准
+    Approve {
+        /// 成员编号
+        member: String,
+    },
+    /// 拒绝申请
+    Reject {
+        /// 成员编号
+        member: String,
+    },
+    /// 变更权限
+    Role {
+        /// 成员编号
+        member: String,
+        /// 新权限
+        #[arg(value_enum)]
+        role: Permission,
+    },
+    /// 移除成员并开始换钥匙
+    Remove {
+        /// 成员编号
+        member: String,
+    },
+    /// 管理本机换钥匙批次
+    Rotation {
+        /// 分组名称或编号
+        group: String,
+        /// 中止或重试
+        #[arg(value_enum)]
+        action: BatchAction,
+    },
+    /// 隐藏输入邀请链接，预览后申请
+    Join {
+        /// 成员昵称
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// 恢复待办并显示加入进度
+    Joins,
+    /// 查看一个申请，省略编号则查看已加入的连接
+    Status {
+        /// 本机申请编号
+        join_id: Option<String>,
+    },
+    /// 取消申请
+    Cancel {
+        /// 本机申请编号
+        join_id: String,
+    },
+    /// 退出共享并清除本机缓存
+    Leave {
+        /// 连接编号
+        link_id: String,
+        /// 仅本机强制退出，丢弃待发修改，主人端令牌仍可能有效
+        #[arg(long)]
+        force_local: bool,
     },
 }
