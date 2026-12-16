@@ -2302,7 +2302,27 @@ impl Agent {
         }
         let (account, sk) =
             self.with_state(|u| Ok((u.account.clone(), (**u.secret_key).clone())))?;
-        if let Err(e) = Self::derive_amk(&account, &r.current_password, &sk).await {
+        let kdf = self.cfg.kdf;
+        let mut rng = std::mem::replace(
+            &mut *lock(&self.rng),
+            AgentRng::from_source(Default::default()),
+        );
+        let cur_ver = account.keyset.version;
+        let (res, rng) = tokio::task::spawn_blocking(move || {
+            let res = pw_core::share::change_identity_password(
+                &account,
+                r.current_password.expose(),
+                &sk,
+                r.new_password.expose(),
+                kdf,
+                &mut rng,
+            );
+            (res, rng)
+        })
+        .await
+        .map_err(|_| AgentError::internal("改密码线程异常"))?;
+        *lock(&self.rng) = rng;
+        let change = res.inspect_err(|_| {
             self.audit(
                 caller,
                 LogAction::ChangePassword,
@@ -2311,35 +2331,7 @@ impl Agent {
                 LogOutcome::Failed,
                 None,
             );
-            return Err(e);
-        }
-        let kdf = self.cfg.kdf;
-        let new_pw = r.new_password.clone();
-        let amk_bytes = self.with_state(|u| Ok(Zeroizing::new(*u.amk.as_bytes())))?;
-        let mut rng = std::mem::replace(
-            &mut *lock(&self.rng),
-            AgentRng::from_source(Default::default()),
-        );
-        let acct_id = account.account_id;
-        let cur_ver = account.keyset.version;
-        let sk2 = sk.clone();
-        let (res, rng) = tokio::task::spawn_blocking(move || {
-            let amk = pw_core::keys::AccountMasterKey::from_bytes(*amk_bytes);
-            let res = account::change_password(
-                acct_id,
-                &amk,
-                &sk2,
-                new_pw.expose(),
-                kdf,
-                cur_ver,
-                &mut rng,
-            );
-            (res, rng)
-        })
-        .await
-        .map_err(|_| AgentError::internal("改密码线程异常"))?;
-        *lock(&self.rng) = rng;
-        let change = res?;
+        })?;
         if self.mode() == Some(Mode::Sync) {
             self.remote()?
                 .update_keyset(&pw_proto::api::UpdateKeysetRequest {

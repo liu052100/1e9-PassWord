@@ -34,12 +34,13 @@ use crate::error::json_error;
 use crate::keys::{self, AccountMasterKey, GroupKey, ItemKey};
 use crate::model::Item;
 use crate::record::{check_not_rollback, key_record_id, RecordKind, FIRST_VERSION};
+use crate::share::{self, GrantContext, Identity};
 use crate::{Error, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
 use hmac::{KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -164,6 +165,11 @@ fn hex_sha256(data: &[u8]) -> String {
     d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+// 包装的 AAD 不含版本。只有历史和墓碑允许尝试旧钥匙。
+fn candidates<K>(keys: &[K], current: bool) -> impl Iterator<Item = &K> {
+    keys.iter().rev().take(if current { 1 } else { keys.len() })
+}
+
 impl ExportFile {
     /// 新建一个空的导出文件（还没有记录，也没有 `mac`）。
     pub fn new(
@@ -236,6 +242,20 @@ impl ExportFile {
                     "记录 {} 的分组与末版不一致",
                     r.record_id
                 )));
+            }
+            if matches!(
+                r.kind,
+                RecordKind::ShareInvite | RecordKind::ShareLink | RecordKind::GroupShare
+            ) && (r.trashed_at.is_some()
+                || r.purged
+                || r.versions
+                    .iter()
+                    .any(|v| v.group_id != r.group_id || v.trashed || !v.blob_ids.is_empty())
+                || (r.kind == RecordKind::ShareInvite && r.versions.len() != 1)
+                || (r.kind == RecordKind::ShareLink
+                    && (r.record_id != r.group_id || r.versions.len() > 2)))
+            {
+                return Err(Error::Export("共享记录位置或版本不正确".into()));
             }
             if r.purged {
                 if !matches!(r.kind, RecordKind::Item | RecordKind::ItemKey)
@@ -392,6 +412,136 @@ impl ExportFile {
         self.compute_mac(amk)?
             .verify_slice(tag.as_bytes())
             .map_err(|_| Error::Export("完整性校验失败：文件被改动或不完整".into()))
+    }
+
+    /// 恢复前用本文件解锁出的身份先验整体 MAC，再逐版认证共享记录、组和条目。
+    /// 没有 seq 的历史按各版组号查找能同时认证包装和内容的钥匙。
+    pub fn verify_restore(&self, id: &Identity) -> Result<()> {
+        self.verify_mac(&id.amk)?;
+        let a = self.account.account_id;
+        let mut groups = HashMap::new();
+        let mut wrappers = HashMap::new();
+        for r in &self.records {
+            match r.kind {
+                RecordKind::GroupKey => {
+                    if r.record_id != key_record_id(r.group_id) {
+                        return Err(Error::Decrypt);
+                    }
+                    let mut generations = Vec::new();
+                    for v in &r.versions {
+                        if v.group_id != r.group_id {
+                            return Err(Error::Decrypt);
+                        }
+                        generations.push(keys::unwrap_group_key(
+                            &id.amk,
+                            a,
+                            r.group_id,
+                            v.ciphertext.as_bytes(),
+                        )?);
+                    }
+                    groups.insert(r.group_id, generations);
+                }
+                RecordKind::ItemKey => {
+                    wrappers.insert(r.record_id, r);
+                }
+                _ => {}
+            }
+        }
+        for r in &self.records {
+            let g = r.group_id;
+            let record = r.record_id;
+            match r.kind {
+                RecordKind::ShareInvite => {
+                    if id.owner_sign.is_none()
+                        || share::open_invite(
+                            &id.amk,
+                            a,
+                            record,
+                            r.versions[0].ciphertext.as_bytes(),
+                        )?
+                        .group_id
+                            != g
+                    {
+                        return Err(Error::Decrypt);
+                    }
+                }
+                RecordKind::ShareLink => {
+                    for v in &r.versions {
+                        share::open_link(&id.amk, a, record, v.version, v.ciphertext.as_bytes())?;
+                    }
+                }
+                RecordKind::GroupShare => {
+                    let pk = id.owner_sign.as_ref().ok_or(Error::Decrypt)?.public();
+                    let current_k = groups.get(&g).ok_or(Error::Decrypt)?.len() as u64;
+                    let mut prev = None;
+                    for v in &r.versions {
+                        let ctx = GrantContext {
+                            account_id: a,
+                            group_id: g,
+                            member_id: record,
+                            version: v.version,
+                        };
+                        let grant = share::verify_group_share(&pk, &ctx, v.ciphertext.as_bytes())?;
+                        share::check_grant_change(prev.as_ref(), &grant)?;
+                        if grant.gk_version > current_k
+                            || (v.version == r.versions.len() as u64
+                                && grant.role != share::GrantRole::Revoked
+                                && grant.gk_version != current_k)
+                        {
+                            return Err(Error::Version("授权与分组钥匙代号不符".into()));
+                        }
+                        prev = Some(grant);
+                    }
+                }
+                RecordKind::Group => {
+                    if record != g {
+                        return Err(Error::Decrypt);
+                    }
+                    let generations = groups.get(&g).ok_or(Error::Decrypt)?;
+                    for (i, v) in r.versions.iter().rev().enumerate() {
+                        if v.group_id != g
+                            || !candidates(generations, i == 0).any(|key| {
+                                keys::open_group(key, a, g, v.version, v.ciphertext.as_bytes())
+                                    .is_ok()
+                            })
+                        {
+                            return Err(Error::Decrypt);
+                        }
+                    }
+                }
+                RecordKind::Item => {
+                    let wraps = wrappers
+                        .remove(&key_record_id(record))
+                        .ok_or(Error::Decrypt)?;
+                    if wraps.group_id != g {
+                        return Err(Error::Decrypt);
+                    }
+                    let mut items = HashMap::<Uuid, Vec<ItemKey>>::new();
+                    for (i, v) in wraps.versions.iter().enumerate() {
+                        let generations = groups.get(&v.group_id).ok_or(Error::Decrypt)?;
+                        let current = !r.purged && i + 1 == wraps.versions.len();
+                        let ik = candidates(generations, current)
+                            .find_map(|key| v.unwrap_item_key(key, a, record).ok())
+                            .ok_or(Error::Decrypt)?;
+                        items.entry(v.group_id).or_default().push(ik);
+                    }
+                    for (i, v) in r.versions.iter().rev().enumerate() {
+                        let keys = items.get(&v.group_id).ok_or(Error::Decrypt)?;
+                        let it = candidates(keys, i == 0)
+                            .find_map(|key| v.open_item(key, a, record).ok())
+                            .ok_or(Error::Decrypt)?;
+                        if r.purged && !it.permits_purge(self.created_at) {
+                            return Err(Error::Decrypt);
+                        }
+                    }
+                }
+                RecordKind::GroupKey | RecordKind::ItemKey => {}
+            }
+        }
+        if !wrappers.is_empty() {
+            return Err(Error::Export("缺少配套条目".into()));
+        }
+        Ok(())
     }
 }
 

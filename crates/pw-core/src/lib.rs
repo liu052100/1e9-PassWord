@@ -9,6 +9,7 @@
 //! | [`crypto`] | 底层算法：Argon2id、HKDF-SHA256、XChaCha20-Poly1305 信封、AAD |
 //! | [`keys`] | 钥匙类型（AMK / GK / IK / 附件钥匙）与逐层包装、内容加解密 |
 //! | [`account`] | 新建账户、解锁、改主密码 |
+//! | [`share`] | 共享身份、邀请、授权和换钥匙 |
 //! | [`secret_key`] | 额外密钥 `A1-...` 的生成、解析、显示 |
 //! | [`model`] | 分组、条目、字段、附件、敏感度、条目修改（patch） |
 //! | [`template`] | 内置模板与用户 `templates.toml` |

@@ -1,7 +1,7 @@
 //! 账户：新建、解锁、改主密码。
 //!
 //! 钥匙包（keyset）是用 AUK 加密的 JSON `{ "amk": "<base64url 32 字节>" }`，
-//! AAD 是 `1e9pw/v1/keyset|{account_id}|{keyset_version}`。
+//! 启用共享后增加同样编码的 `owner_sign` 种子。AAD 是 `1e9pw/v1/keyset|{account_id}|{keyset_version}`。
 //!
 //! 本地模式和同步模式用的是同一套账户信息（账户编号、KDF 参数、盐、钥匙包），
 //! 只是同步模式下它还存在服务端一份。
@@ -13,6 +13,7 @@ use crate::model::new_id;
 use crate::record::{check_not_rollback, next_version};
 use crate::rng::CryptoRng;
 use crate::secret_key::SecretKey;
+use crate::share::{Identity, OwnerSign};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -79,7 +80,7 @@ pub fn create_account<R: CryptoRng + ?Sized>(
     let salt = Salt::generate(rng);
     let amk = AccountMasterKey::generate(rng);
     let auk = derive_unlock_key(account_id, password, &secret_key, &kdf, &salt)?;
-    let keyset = seal_keyset(&auk, account_id, 1, &amk, rng);
+    let keyset = seal_keyset(&auk, account_id, 1, &amk, None, rng);
     Ok(NewAccount {
         info: AccountInfo {
             account_id,
@@ -107,7 +108,9 @@ pub fn unlock(
     kdf.validate()?;
     check_not_rollback(0, keyset.version).map_err(|_| Error::UnlockFailed)?;
     let auk = derive_unlock_key(account_id, password, secret_key, kdf, salt)?;
-    open_keyset(&auk, account_id, keyset).map_err(|_| Error::UnlockFailed)
+    open_keyset(&auk, account_id, keyset)
+        .map(|id| id.amk)
+        .map_err(|_| Error::UnlockFailed)
 }
 
 /// 改主密码的结果：新的盐、KDF 参数、钥匙包（版本 = 旧版本 + 1）。AMK 和下面各层都不变。
@@ -117,26 +120,56 @@ pub struct PasswordChange {
     pub info: AccountInfo,
 }
 
-/// 改主密码：换新盐，重新算 AUK，重新加密 AMK。
-///
-/// 调用方应先用旧密码 [`unlock`] 确认身份（拿到 `amk` 本身就是确认）。
-/// `current_keyset_version` 是当前钥匙包版本，新版本号为它 + 1
-/// （同步模式下作为 `PUT /v1/account/keyset` 的 `base_version`）。
-pub fn change_password<R: CryptoRng + ?Sized>(
-    account_id: Uuid,
-    amk: &AccountMasterKey,
-    secret_key: &SecretKey,
+fn unlock_current(
+    info: &AccountInfo,
+    password: &str,
+    sk: &SecretKey,
+) -> Result<(UnlockKey, Identity)> {
+    info.kdf.validate()?;
+    check_not_rollback(0, info.keyset.version).map_err(|_| Error::UnlockFailed)?;
+    let auk = derive_unlock_key(info.account_id, password, sk, &info.kdf, &info.salt)?;
+    let id = open_keyset(&auk, info.account_id, &info.keyset).map_err(|_| Error::UnlockFailed)?;
+    Ok((auk, id))
+}
+
+/// 同时解锁 AMK 和已有的主人签名身份。
+pub fn unlock_identity(info: &AccountInfo, password: &str, sk: &SecretKey) -> Result<Identity> {
+    unlock_current(info, password, sk).map(|(_, id)| id)
+}
+
+/// 第一次共享重封当前包，已有身份时返回原包。调用方在 CAS 成功后才启用。
+pub fn enable_sharing<R: CryptoRng + ?Sized>(
+    info: &AccountInfo,
+    password: &str,
+    sk: &SecretKey,
+    rng: &mut R,
+) -> Result<(AccountInfo, Identity)> {
+    let (auk, mut id) = unlock_current(info, password, sk)?;
+    let mut next = info.clone();
+    if id.owner_sign.is_none() {
+        id.owner_sign = Some(OwnerSign(crate::rng::random_array(rng)));
+        next.keyset = reseal(info, &auk, &id, rng)?;
+    }
+    Ok((next, id))
+}
+
+/// 只从即将被替换的版本取 AMK 和签名种子，冲突后须重新解锁胜者。
+pub fn change_identity_password<R: CryptoRng + ?Sized>(
+    info: &AccountInfo,
+    old_password: &str,
+    sk: &SecretKey,
     new_password: &str,
     kdf: KdfParams,
-    current_keyset_version: u64,
     rng: &mut R,
 ) -> Result<PasswordChange> {
     kdf.validate()?;
-    check_not_rollback(0, current_keyset_version)?;
-    let version = next_version(current_keyset_version)?;
+    check_not_rollback(0, info.keyset.version)?;
+    next_version(info.keyset.version)?;
+    let id = unlock_identity(info, old_password, sk)?;
+    let account_id = info.account_id;
     let salt = Salt::generate(rng);
-    let auk = derive_unlock_key(account_id, new_password, secret_key, &kdf, &salt)?;
-    let keyset = seal_keyset(&auk, account_id, version, amk, rng);
+    let auk = derive_unlock_key(account_id, new_password, sk, &kdf, &salt)?;
+    let keyset = reseal(info, &auk, &id, rng)?;
     Ok(PasswordChange {
         info: AccountInfo {
             account_id,
@@ -147,10 +180,40 @@ pub fn change_password<R: CryptoRng + ?Sized>(
     })
 }
 
+fn reseal<R: CryptoRng + ?Sized>(
+    info: &AccountInfo,
+    auk: &UnlockKey,
+    id: &Identity,
+    rng: &mut R,
+) -> Result<EncryptedKeyset> {
+    use ctutils::CtEq;
+    let next = seal_keyset(
+        auk,
+        info.account_id,
+        next_version(info.keyset.version)?,
+        &id.amk,
+        id.owner_sign.as_ref(),
+        rng,
+    );
+    let bad = || Error::KeyFormat("重封后身份不一致");
+    let check = open_keyset(auk, info.account_id, &next).map_err(|_| bad())?;
+    let same_seed = match (&check.owner_sign, &id.owner_sign) {
+        (Some(new), Some(old)) => bool::from(new.0.ct_eq(&old.0)),
+        (None, None) => true,
+        _ => false,
+    };
+    if !bool::from(check.amk.as_bytes().ct_eq(id.amk.as_bytes())) || !same_seed {
+        return Err(bad());
+    }
+    Ok(next)
+}
+
 #[derive(Deserialize)]
 struct KeysetPlain<'a> {
     #[serde(borrow)]
     amk: &'a str,
+    #[serde(default, borrow, deserialize_with = "crate::share::present")]
+    owner_sign: Option<&'a str>,
 }
 
 fn seal_keyset<R: CryptoRng + ?Sized>(
@@ -158,11 +221,16 @@ fn seal_keyset<R: CryptoRng + ?Sized>(
     account_id: Uuid,
     version: u64,
     amk: &AccountMasterKey,
+    owner: Option<&OwnerSign>,
     rng: &mut R,
 ) -> EncryptedKeyset {
-    let mut json = Zeroizing::new(String::with_capacity(64));
+    let mut json = Zeroizing::new(String::with_capacity(128));
     json.push_str("{\"amk\":\"");
     json.push_str(&Zeroizing::new(encode_b64(amk.as_bytes())));
+    if let Some(owner) = owner {
+        json.push_str("\",\"owner_sign\":\"");
+        json.push_str(&Zeroizing::new(encode_b64(&owner.0)));
+    }
     json.push_str("\"}");
     EncryptedKeyset {
         version,
@@ -170,11 +238,7 @@ fn seal_keyset<R: CryptoRng + ?Sized>(
     }
 }
 
-fn open_keyset(
-    auk: &UnlockKey,
-    account_id: Uuid,
-    keyset: &EncryptedKeyset,
-) -> Result<AccountMasterKey> {
+fn open_keyset(auk: &UnlockKey, account_id: Uuid, keyset: &EncryptedKeyset) -> Result<Identity> {
     let pt = open(
         auk,
         &Aad::keyset(account_id, keyset.version),
@@ -183,7 +247,13 @@ fn open_keyset(
     let plain: KeysetPlain<'_> =
         serde_json::from_slice(&pt).map_err(|_| Error::Format("钥匙包内容不正确".into()))?;
     let bytes = Zeroizing::new(decode_b64(plain.amk)?);
-    AccountMasterKey::from_slice(&bytes)
+    let amk = AccountMasterKey::from_slice(&bytes)?;
+    let owner_sign = plain
+        .owner_sign
+        .map(crate::share::decode_fixed)
+        .transpose()?
+        .map(OwnerSign);
+    Ok(Identity { amk, owner_sign })
 }
 
 #[cfg(test)]
@@ -210,13 +280,12 @@ mod tests {
             .is_ok());
 
         // 改主密码
-        let ch = change_password(
-            acct.info.account_id,
-            &amk,
+        let ch = change_identity_password(
+            &acct.info,
+            "正确的主密码",
             &acct.secret_key,
             "新密码",
             FAST,
-            acct.info.keyset.version,
             &mut rng,
         )
         .unwrap();
@@ -270,21 +339,67 @@ mod tests {
         let mut info = acct.info;
         let auk =
             derive_unlock_key(info.account_id, "pw", &acct.secret_key, &FAST, &info.salt).unwrap();
-        info.keyset = seal_keyset(&auk, info.account_id, 0, &acct.amk, &mut rng);
+        info.keyset = seal_keyset(&auk, info.account_id, 0, &acct.amk, None, &mut rng);
         assert!(matches!(
             info.unlock("pw", &acct.secret_key),
             Err(Error::UnlockFailed)
         ));
         assert!(matches!(
-            change_password(
-                info.account_id,
-                &acct.amk,
-                &acct.secret_key,
-                "new",
-                FAST,
-                0,
-                &mut rng
-            ),
+            change_identity_password(&info, "pw", &acct.secret_key, "new", FAST, &mut rng),
+            Err(Error::Version(_))
+        ));
+    }
+
+    #[test]
+    fn sharing_reseals_once_and_changes_only_with_current_password() {
+        let mut rng = DeterministicRng::from_seed_u64(93);
+        let acct = create_account("old", FAST, &mut rng).unwrap();
+        let sk = &acct.secret_key;
+        assert!(unlock_identity(&acct.info, "old", sk)
+            .unwrap()
+            .owner_sign
+            .is_none());
+        assert!(enable_sharing(&acct.info, "bad", sk, &mut rng).is_err());
+        let (info, id) = enable_sharing(&acct.info, "old", sk, &mut rng).unwrap();
+        let public = id.owner_sign.unwrap().public();
+        assert_eq!(info.keyset.version, 2);
+        assert_eq!(info.salt, acct.info.salt);
+        assert_eq!(info.kdf, acct.info.kdf);
+        let (same, again) = enable_sharing(&info, "old", sk, &mut rng).unwrap();
+        assert_eq!(same, info);
+        assert_eq!(again.owner_sign.unwrap().public(), public);
+        assert!(change_identity_password(&info, "wrong", sk, "new", FAST, &mut rng).is_err());
+        let next = change_identity_password(&info, "old", sk, "new", FAST, &mut rng)
+            .unwrap()
+            .info;
+        assert_eq!(next.keyset.version, 3);
+        assert_ne!(next.salt, info.salt);
+        assert!(next.unlock("old", sk).is_err());
+        let restored = unlock_identity(&next, "new", sk).unwrap();
+        assert!(restored.amk.as_bytes() == acct.amk.as_bytes());
+        assert_eq!(restored.owner_sign.unwrap().public(), public);
+        assert!(change_identity_password(&next, "old", sk, "third", FAST, &mut rng).is_err());
+        let mut bad = info;
+        let auk = derive_unlock_key(bad.account_id, "old", sk, &FAST, &bad.salt).unwrap();
+        for field in ["null", "\"\"", "\"bogus\"", "false"] {
+            let pt = format!(
+                r#"{{"amk":"{}","owner_sign":{field}}}"#,
+                encode_b64(acct.amk.as_bytes())
+            );
+            bad.keyset.ciphertext = seal(
+                &auk,
+                &Aad::keyset(bad.account_id, 2),
+                pt.as_bytes(),
+                &mut rng,
+            );
+            assert!(matches!(
+                enable_sharing(&bad, "old", sk, &mut rng),
+                Err(Error::UnlockFailed)
+            ));
+        }
+        bad.keyset.version = u64::MAX;
+        assert!(matches!(
+            change_identity_password(&bad, "old", sk, "new", FAST, &mut rng),
             Err(Error::Version(_))
         ));
     }

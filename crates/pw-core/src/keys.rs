@@ -78,7 +78,7 @@ pub fn unwrap_item_key(
     ItemKey::from_slice(&pt)
 }
 
-fn to_json<T: serde::Serialize>(v: &T) -> Result<Zeroizing<Vec<u8>>> {
+pub(crate) fn to_json<T: serde::Serialize>(v: &T) -> Result<Zeroizing<Vec<u8>>> {
     let mut buf = Zeroizing::new(Vec::with_capacity(1024));
     serde_json::to_writer(&mut *buf, v).map_err(|e| json_error(&e))?;
     Ok(buf)
