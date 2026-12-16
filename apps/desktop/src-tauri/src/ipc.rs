@@ -17,7 +17,7 @@ use serde::Serialize;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, TryLockError};
+use std::sync::{Condvar, Mutex, TryLockError};
 use std::time::Duration;
 
 /// 桌面端传输层错误（绝不包含任何密钥或字段明文）。
@@ -91,10 +91,51 @@ struct ActiveConn {
     hello: HelloReply,
 }
 
+/// 长连接忙时最多另开几条临时连接。agent 给桌面渠道留 4 个会话：1 条长连接 + 3 条临时连接，
+/// 超过就会回「桌面会话数已达上限」。
+const MAX_TEMP_CONNECTIONS: usize = 3;
+
+/// 临时连接名额：满了就排队，等长连接或某条临时连接空出来。
+#[derive(Default)]
+struct TempSlots {
+    used: Mutex<usize>,
+    freed: Condvar,
+}
+
+struct TempSlot<'a>(&'a TempSlots);
+
+impl TempSlots {
+    fn try_take(&self) -> Option<TempSlot<'_>> {
+        let mut used = self.used.lock().unwrap_or_else(|p| p.into_inner());
+        if *used >= MAX_TEMP_CONNECTIONS {
+            return None;
+        }
+        *used += 1;
+        Some(TempSlot(self))
+    }
+
+    /// 等名额空出来；长连接空出来不会通知这里，所以只等一小会儿再回去试长连接。
+    fn wait_briefly(&self) {
+        let used = self.used.lock().unwrap_or_else(|p| p.into_inner());
+        if *used >= MAX_TEMP_CONNECTIONS {
+            let _ = self.freed.wait_timeout(used, Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for TempSlot<'_> {
+    fn drop(&mut self) {
+        let mut used = self.0.used.lock().unwrap_or_else(|p| p.into_inner());
+        *used -= 1;
+        self.0.freed.notify_one();
+    }
+}
+
 /// 线程安全的本机通道长连接客户端（断线后自动重连并重做 `hello` 握手）。
 pub struct LocalChannelClient {
     endpoint_override: Option<String>,
     conn: Mutex<Option<ActiveConn>>,
+    temp: TempSlots,
 }
 
 impl Default for LocalChannelClient {
@@ -109,6 +150,7 @@ impl LocalChannelClient {
         Self {
             endpoint_override: None,
             conn: Mutex::new(None),
+            temp: TempSlots::default(),
         }
     }
 
@@ -117,6 +159,7 @@ impl LocalChannelClient {
         Self {
             endpoint_override: Some(endpoint.into()),
             conn: Mutex::new(None),
+            temp: TempSlots::default(),
         }
     }
 
@@ -143,7 +186,8 @@ impl LocalChannelClient {
     /// 发送一条 `pw_proto::local::Request` 并等待对应 `id` 的响应。
     ///
     /// - 长连接正被另一个请求占用（例如那个请求在等最长 60 秒的高敏感确认）时，另开一条临时连接，
-    ///   不让整个界面排队卡住；
+    ///   不让整个界面排队卡住；临时连接最多 [`MAX_TEMP_CONNECTIONS`] 条，再多就排队，
+    ///   免得一阵并发把 agent 的桌面会话名额占满；
     /// - 只有请求**还没写出去**就失败（多半是 agent 重启后旧管道失效）才重连重发一次；
     ///   已经写出去之后断开或超时一律报错，绝不重发——agent 可能已经执行了导入、保存、导出等
     ///   非幂等操作，重发会重复执行或再弹一次确认框。
@@ -154,12 +198,18 @@ impl LocalChannelClient {
         }
 
         let ep = self.endpoint();
-        let mut guard = match self.conn.try_lock() {
-            Ok(g) => g,
-            Err(TryLockError::Poisoned(p)) => p.into_inner(),
-            Err(TryLockError::WouldBlock) => {
-                let mut temp = connect_and_hello(&ep)?;
-                return exchange_once(&mut temp, &request).map_err(ExchangeError::into_transport);
+        let mut guard = loop {
+            match self.conn.try_lock() {
+                Ok(g) => break g,
+                Err(TryLockError::Poisoned(p)) => break p.into_inner(),
+                Err(TryLockError::WouldBlock) => {
+                    if let Some(_slot) = self.temp.try_take() {
+                        let mut temp = connect_and_hello(&ep)?;
+                        return exchange_once(&mut temp, &request)
+                            .map_err(ExchangeError::into_transport);
+                    }
+                    self.temp.wait_briefly();
+                }
             }
         };
 
@@ -853,5 +903,80 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(slow.await.unwrap(), Ok(Response::Ok)));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn temporary_connections_are_capped_and_extra_requests_wait() {
+        let (mut listener, ep) = TestListener::bind("cap");
+        let client = std::sync::Arc::new(LocalChannelClient::with_endpoint(ep));
+        let send = |req: Request| {
+            let c = client.clone();
+            tokio::task::spawn_blocking(move || c.send(req))
+        };
+        async fn ok<S>(stream: &mut S, id: u64)
+        where
+            S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+        {
+            write_frame_async(
+                stream,
+                &AgentMessage {
+                    id,
+                    response: Response::Ok,
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        // 长连接被慢请求占住（例如首次共享要连服务器好几轮）
+        let slow = send(Request::Status);
+        let mut main = listener.accept().await;
+        answer_hello(&mut main).await;
+        let slow_req: ClientMessage = read_frame_async(&mut main).await.unwrap().unwrap();
+
+        // 界面同时又发了 5 个请求：最多另开 MAX_TEMP_CONNECTIONS 条，其余排队，不能撑爆 agent 的会话上限
+        let extra: Vec<_> = (0..5).map(|_| send(Request::Lock)).collect();
+        let mut temps = Vec::new();
+        for _ in 0..MAX_TEMP_CONNECTIONS {
+            let mut s = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .expect("临时连接没有建立");
+            answer_hello(&mut s).await;
+            let r: ClientMessage = read_frame_async(&mut s).await.unwrap().unwrap();
+            temps.push((s, r.id));
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(400), listener.accept())
+                .await
+                .is_err(),
+            "临时连接超过上限"
+        );
+
+        // 放掉一条临时连接，排队的请求才接上
+        let (mut s, id) = temps.remove(0);
+        ok(&mut s, id).await;
+        drop(s);
+        let mut next = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .expect("名额空出后排队的请求没接上");
+        answer_hello(&mut next).await;
+        let r: ClientMessage = read_frame_async(&mut next).await.unwrap().unwrap();
+        temps.push((next, r.id));
+
+        // 长连接空出来后，剩下的请求改走长连接
+        ok(&mut main, slow_req.id).await;
+        assert!(matches!(slow.await.unwrap(), Ok(Response::Ok)));
+        let r: ClientMessage = read_frame_async(&mut main).await.unwrap().unwrap();
+        ok(&mut main, r.id).await;
+        for (mut s, id) in temps {
+            ok(&mut s, id).await;
+        }
+        let mut done = 0;
+        for h in extra {
+            if matches!(h.await.unwrap(), Ok(Response::Ok)) {
+                done += 1;
+            }
+        }
+        assert_eq!(done, 5);
     }
 }

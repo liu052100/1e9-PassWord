@@ -2,13 +2,12 @@
   import Icon from "@1e9pw/ui-shared/components/Icon.svelte";
   import {
     formatTimeShort,
-    translateErrorMessage,
     type GroupSummary,
     type SharedGroupStatus,
     type StatusInfo
   } from "@1e9pw/ui-shared";
   import type { DesktopBridge } from "../lib/transport";
-  import { LOCAL_ONLY_UPGRADE_HINT, shareRoleLabel } from "../lib/sharing";
+  import { LOCAL_ONLY_UPGRADE_HINT, memberSyncErrorText, shareRoleLabel } from "../lib/sharing";
 
   interface Props {
     open: boolean;
@@ -120,7 +119,7 @@
 
         {#if sharedStatus?.error}
           <div class="pw-banner pw-banner--danger" data-testid="share-member-sync-error">
-            同步出错：{translateErrorMessage(sharedStatus.error, "")}
+            {sharedStatus.error === "token_revoked" ? "" : "同步出错："}{memberSyncErrorText(sharedStatus.error)}
           </div>
         {/if}
 

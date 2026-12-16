@@ -19,6 +19,7 @@ import {
   joinStatusMeta,
   LOCAL_ONLY_UPGRADE_HINT,
   memberStatusLabel,
+  memberSyncErrorText,
   sanitizeVerificationCode,
   shareRoleLabel
 } from "../sharing";
@@ -215,6 +216,20 @@ describe("分组共享权限与边界判断", () => {
     const unknown = joinStatusMeta({ ...base, status: "future_unknown_state" } as unknown as ShareJoinState);
     expect(unknown.isApproved).toBe(false);
     expect(unknown.label).toContain("未知");
+  });
+});
+
+describe("成员端同步错误文案", () => {
+  it("令牌被拒时说明可能已被移出、确认后自动清除，而不是让人重新配对设备", () => {
+    const text = memberSyncErrorText("token_revoked");
+    expect(text).toContain("移出");
+    expect(text).toContain("自动清除");
+    expect(text).not.toContain("配对");
+  });
+
+  it("其他错误沿用通用翻译", () => {
+    expect(memberSyncErrorText("server_unreachable")).not.toBe("");
+    expect(memberSyncErrorText("server_unreachable")).not.toContain("移出");
   });
 });
 

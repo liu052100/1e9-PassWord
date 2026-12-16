@@ -128,6 +128,17 @@ fn print_join(v: &ShareJoinState) {
         Failed {} => println!("申请失败或无法核验，请重查状态或让主人拒绝后重新邀请"),
     }
 }
+/// 已加入共享的同步错误，给人看的说法。
+fn link_error(code: &LocalErrorCode) -> String {
+    match code {
+        LocalErrorCode::TokenRevoked => {
+            "主人的服务器拒绝了访问，可能已被移出这个共享分组；再确认几次无误后，本机会自动清除这个分组的缓存".into()
+        }
+        LocalErrorCode::ServerUnreachable => "连不上主人的服务器，稍后会自动重试".into(),
+        LocalErrorCode::RollbackDetected => "共享记录校验失败，可能被替换或回滚".into(),
+        other => format!("同步出错：{}", other.as_str()),
+    }
+}
 async fn list(s: &Session) -> Result<ShareList> {
     expect!(s.call(Request::ShareList).await?, Response::ShareList)
 }
@@ -328,7 +339,7 @@ pub(super) async fn run(s: &Session, cmd: ShareCmd) -> Result<()> {
                 }
                 for g in &status.shared_groups {
                     println!(
-                        "连接 {}  分组 {}  {}  最近同步 {}  {}",
+                        "连接 {}  分组 {}  {}  最近同步 {}",
                         g.link_id,
                         g.group_id,
                         permission(g.role),
@@ -336,8 +347,10 @@ pub(super) async fn run(s: &Session, cmd: ShareCmd) -> Result<()> {
                             .as_ref()
                             .map(fmt_time)
                             .unwrap_or_else(|| "无".into()),
-                        g.error.as_ref().map_or("", |e| e.as_str())
                     );
+                    if let Some(e) = &g.error {
+                        println!("{}", link_error(e));
+                    }
                     if g.rotating {
                         println!("正在换钥匙");
                     }
@@ -383,4 +396,20 @@ pub(super) async fn run(s: &Session, cmd: ShareCmd) -> Result<()> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::link_error;
+    use pw_proto::local::LocalErrorCode;
+
+    #[test]
+    fn removed_member_gets_a_plain_explanation_not_a_raw_code() {
+        let text = link_error(&LocalErrorCode::TokenRevoked);
+        assert!(text.contains("移出"), "{text}");
+        assert!(text.contains("自动清除"), "{text}");
+        assert!(!text.contains("token_revoked"), "{text}");
+        assert!(link_error(&LocalErrorCode::ServerUnreachable).contains("连不上"));
+        assert!(link_error(&LocalErrorCode::Internal).contains("internal"));
+    }
 }

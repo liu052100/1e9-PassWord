@@ -8,6 +8,7 @@ import type {
   ShareJoinState,
   ShareRole
 } from "@1e9pw/ui-shared";
+import { translateErrorMessage } from "@1e9pw/ui-shared";
 
 export interface GroupAccess {
   isIncoming: boolean;
@@ -251,3 +252,14 @@ export function joinStatusMeta(state: ShareJoinState): JoinStatusMeta {
 
 export const LOCAL_ONLY_UPGRADE_HINT =
   "你自己的服务器不支持共享，连接只存本机；升级你的服务器后才能在你的其他设备上看到共享分组。";
+
+/**
+ * 成员端共享连接的同步错误文案。服务器拒绝共享令牌多半是被移出：agent 连续确认 3 次后自动退出并清除本机缓存，
+ * 所以不沿用设备令牌作废的“重新配对”提示。
+ */
+export function memberSyncErrorText(code: LocalErrorCode): string {
+  if (code === "token_revoked") {
+    return "主人的服务器拒绝了访问，你可能已被移出这个共享分组，拿不到新的修改。再确认几次无误后，本机会自动清除这个分组的缓存。";
+  }
+  return translateErrorMessage(code, "");
+}
