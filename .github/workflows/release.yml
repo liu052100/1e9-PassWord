@@ -139,7 +139,8 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: publish
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # GitHub 的机器到国内服务器上传很慢（实测约 12 KB/s，三十多 MB 要四五十分钟），只是加速副本，慢慢传
+    timeout-minutes: 120
     permissions:
       contents: read
     concurrency:
@@ -170,6 +171,8 @@ jobs:
             echo "::notice::这次发布没有更新清单（没配签名钥匙），跳过"
             exit 0
           fi
+          # sftp 按本地权限建远端文件；上面的 umask 让它们成了 600，Caddy 读不到
+          chmod 644 files/*
           printf '%s\n' "$MIRROR_SSH_KEY" > key
           printf '%s\n' "$MIRROR_KNOWN_HOSTS" > known_hosts
           run_sftp() {
@@ -203,7 +206,8 @@ jobs:
             echo "-mkdir updates/download"
             echo "-mkdir updates/download/$tag"
             for f in files/*.exe files/*.exe.sig files/*.deb files/*.deb.sig; do
-              echo "put $f updates/download/$tag/$(basename "$f")"
+              # -a：重试或重跑时从断点接着传
+              echo "put -a $f updates/download/$tag/$(basename "$f")"
             done
             # 清单最后传、原子替换：客户端不会看到指向还没传完文件的清单
             if [[ $replace_manifest == 1 ]]; then
