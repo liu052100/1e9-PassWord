@@ -39,6 +39,8 @@ enum Command {
     Init,
     #[command(subcommand)]
     Device(Device),
+    #[command(subcommand)]
+    Share(Share),
     Stats,
 }
 
@@ -47,6 +49,12 @@ enum Device {
     Ls,
     Approve { code: String },
     Revoke { id: Uuid },
+}
+
+#[derive(Subcommand)]
+enum Share {
+    Ls,
+    Revoke { member_id: Uuid },
 }
 
 #[tokio::main]
@@ -88,6 +96,12 @@ async fn main() -> Result<(), Failure> {
             Device::Approve { code } => s.approve(None, code).await?,
             Device::Revoke { id } => s.revoke(id).await?,
         },
+        Command::Share(Share::Ls) => {
+            for line in s.share_list().await? {
+                println!("{line}");
+            }
+        }
+        Command::Share(Share::Revoke { member_id }) => s.share_revoke(member_id).await?,
         Command::Stats => println!("{}", s.stats().await?),
     }
     Ok(())

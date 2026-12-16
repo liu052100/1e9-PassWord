@@ -7,6 +7,9 @@ use std::{process::Command, sync::Arc, time::Duration as StdDuration};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 
+#[path = "sharing/mod.rs"]
+mod sharing;
+
 struct Fixture {
     url: String,
     client: Client,

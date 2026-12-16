@@ -2,6 +2,8 @@ use super::*;
 use axum::{body::Body, http::HeaderMap};
 use http_body_util::BodyExt;
 use pw_core::record::{key_record_id, RecordKind, TRASH_RETENTION_DAYS};
+use sharing::Access;
+use std::collections::HashMap;
 use tempfile::NamedTempFile;
 use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
@@ -25,80 +27,315 @@ fn active_blob(tx: &Transaction, id: Uuid) -> rusqlite::Result<bool> {
         .exists([id])
 }
 
-pub(super) async fn write(
-    State(s): State<Server>,
-    Extension(device): Extension<Uuid>,
-    Path(id): Path<Uuid>,
-    Json(req): Json<PutVersionRequest>,
-) -> Result<Json<PutVersionResponse>> {
-    let purging = req.purged;
-    let seq = s
-        .run(move |tx, now, _| {
-            let latest = tx
+pub(super) fn latest(tx: &Transaction, id: Uuid) -> Result<Option<PutVersionRequest>> {
+    let data = tx
+        .query_row(
+            "SELECT payload FROM events WHERE record_id=? ORDER BY seq DESC LIMIT 1",
+            [id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?;
+    match data {
+        None => Ok(None),
+        Some(None) => Err(Forbidden.into()),
+        Some(Some(p)) => Ok(Some(serde_json::from_str(&p)?)),
+    }
+}
+pub(super) fn group_version(tx: &Transaction, g: Uuid) -> Result<u64> {
+    latest(tx, key_record_id(g))?
+        .filter(|r| r.kind == RecordKind::GroupKey && r.group_id == g && !r.purged)
+        .map(|r| r.version)
+        .ok_or(NotFound.into())
+}
+
+pub(super) fn insert(
+    tx: &Transaction,
+    id: Uuid,
+    r: &PutVersionRequest,
+    writer: Uuid,
+    now: Time,
+    trashed_at: Option<Time>,
+) -> Result<u64> {
+    for blob in &r.blob_ids {
+        tx.execute("INSERT OR IGNORE INTO refs VALUES(?,?)", params![id, blob])?;
+        tx.execute("DELETE FROM shared_uploads WHERE blob_id=?", [blob])?;
+    }
+    tx.execute(
+        "INSERT INTO events(record_id,payload,version,device_id,created,trashed_at) VALUES(?,?,?,?,?,?)",
+        params![id, serde_json::to_string(r)?, r.version, writer, now, trashed_at],
+    )?;
+    let seq = tx.last_insert_rowid() as u64;
+    synced(tx, now)?;
+    Ok(seq)
+}
+
+// 先取每个编号在 J 的全库末版，再按该版本所属组过滤。下载也必须走相同的版本边界。
+const VISIBLE: &str = "e.payload IS NOT NULL AND json_extract(e.payload,'$.group_id')=?1 AND (
+    (json_extract(e.payload,'$.kind') IN ('item','item_key','group') AND
+        (e.seq>?2 OR (NOT coalesce(json_extract(e.payload,'$.purged'),0) AND
+            e.seq=(SELECT max(seq) FROM events p WHERE p.record_id=e.record_id AND p.seq<=?2))))
+    OR (e.record_id=?3 AND e.seq>=?2 AND json_extract(e.payload,'$.kind')='group_share'))";
+
+fn visible_blob(tx: &Transaction, a: Access, id: Uuid) -> Result<bool> {
+    Ok(tx
+        .prepare(&format!(
+            "SELECT 1 FROM events e WHERE {VISIBLE} AND EXISTS
+        (SELECT 1 FROM json_each(e.payload,'$.blob_ids') WHERE value=?4)"
+        ))?
+        .exists(params![
+            a.group.to_string(),
+            a.joined,
+            a.member,
+            id.to_string()
+        ])?)
+}
+
+fn check_blobs(tx: &Transaction, access: Option<Access>, r: &PutVersionRequest) -> Result<()> {
+    for &id in &r.blob_ids {
+        if !active_blob(tx, id)? {
+            return Err(NotFound.into());
+        }
+        let staging = tx
             .query_row(
-                "SELECT version,payload FROM events WHERE record_id=? ORDER BY seq DESC LIMIT 1",
+                "SELECT member_id FROM shared_uploads WHERE blob_id=?",
                 [id],
-                |r| Ok((r.get::<_, Option<u64>>(0)?, r.get::<_, Option<String>>(1)?)),
+                |r| r.get::<_, Uuid>(0),
             )
             .optional()?;
-            let (current, in_trash) = match latest {
-                Some((Some(version), Some(payload))) => {
-                    let prev: PutVersionRequest = serde_json::from_str(&payload)?;
-                    // 墓碑之后不再接受任何写入。
-                    if prev.purged {
+        match access {
+            None if staging.is_some() => return Err(Forbidden.into()),
+            Some(a) if staging != Some(a.member) && !visible_blob(tx, a, id)? => {
+                return Err(NotFound.into())
+            }
+            _ => (),
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn valid_record(r: &PutVersionRequest) -> Result<()> {
+    if r.version > i64::MAX as u64
+        || r.base_version > i64::MAX as u64
+        || r.ciphertext.0.is_empty()
+        || (r.kind != RecordKind::Item && (!r.blob_ids.is_empty() || r.purged))
+        || (r.trashed && !matches!(r.kind, RecordKind::Item | RecordKind::ItemKey))
+        || (r.purged && (!r.trashed || !r.blob_ids.is_empty()))
+    {
+        return Err(BadRequest.into());
+    }
+    Ok(())
+}
+
+pub(super) async fn write(
+    State(s): State<Server>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<PutVersionResponse>> {
+    let modern =
+        matches!(actor, Actor::Member(_)) || devices::supports(&devices::features(&headers));
+    let r: PutVersionRequest = serde_json::from_value(body.clone()).map_err(|_| BadRequest)?;
+    let purging = r.purged;
+    let seq = s
+        .authorized(actor, move |tx, now, _| {
+            use RecordKind::*;
+            let g = r.group_id;
+            let member = match actor {
+                Actor::Member(m) => {
+                    let a = sharing::access(tx, m, true)?;
+                    if a.group != g || r.kind != Item || r.purged {
                         return Err(Forbidden.into());
                     }
-                    if prev.kind != req.kind {
-                        return Err(BadRequest.into());
-                    }
-                    (version, prev.trashed)
+                    Some(a)
                 }
-                // 旧版本服务端留下的删除事件。
-                Some(_) => return Err(Forbidden.into()),
-                None => (0, false),
+                Actor::Owner(_) => None,
             };
-            check_version(current, req.base_version, req.version)?;
-            if req.ciphertext.0.is_empty()
-                || (matches!(req.kind, RecordKind::Group | RecordKind::GroupKey) && req.trashed)
+            let prev = latest(tx, id)?;
+            let original = prev.as_ref().map_or(g, |p| p.group_id);
+            let shared = sharing::shared(tx, g)?;
+            let moving = original != g;
+            if (shared && (!modern || moving))
+                || (moving && sharing::shared(tx, original)?)
+                || matches!(r.kind, GroupShare | ShareInvite)
             {
+                return Err(Forbidden.into());
+            }
+            if shared {
+                sharing::unfrozen(tx, g)?;
+            }
+            if prev.as_ref().is_some_and(|p| p.purged)
+                || (prev.is_none() && sharing::reserved(tx, id)?)
+            {
+                return Err(Forbidden.into());
+            }
+            if prev.as_ref().is_some_and(|p| p.kind != r.kind) {
+                return Err(if member.is_some() || r.kind == ShareLink {
+                    Forbidden
+                } else {
+                    BadRequest
+                }
+                .into());
+            }
+            if r.kind == ShareLink
+                && (!modern || id != g || r.version > 2 || latest(tx, key_record_id(g))?.is_some())
+            {
+                return Err(Forbidden.into());
+            }
+            if r.kind != ShareLink && latest(tx, g)?.is_some_and(|group| group.kind == ShareLink) {
+                return Err(Forbidden.into());
+            }
+            valid_record(&r)?;
+            let fields = body.as_object().ok_or(BadRequest)?;
+            if fields.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "kind"
+                        | "group_id"
+                        | "base_version"
+                        | "version"
+                        | "ciphertext"
+                        | "trashed"
+                        | "purged"
+                        | "blob_ids"
+                        | "gk_version"
+                        | "updated_at"
+                        | "item_key"
+                )
+            }) || body
+                .get("item_key")
+                .and_then(|v| v.as_object())
+                .is_some_and(|obj| {
+                    obj.keys()
+                        .any(|k| !matches!(k.as_str(), "base_version" | "ciphertext"))
+                })
+            {
+                return Err(if member.is_some() {
+                    Forbidden
+                } else {
+                    BadRequest
+                }
+                .into());
+            }
+            if modern
+                && (!fields.contains_key("gk_version")
+                    || r.kind == ItemKey
+                    || (r.kind == GroupKey && shared))
+            {
+                return Err(ShareStateChanged.into());
+            }
+            if !modern
+                && ["gk_version", "item_key", "updated_at"]
+                    .iter()
+                    .any(|k| fields.contains_key(*k))
+            {
+                return Err(ShareStateChanged.into());
+            }
+            if (r.kind == Group && id != g) || (r.kind == GroupKey && id != key_record_id(g)) {
                 return Err(BadRequest.into());
             }
-            if req.purged {
-                if req.kind != RecordKind::Item || !req.trashed || !req.blob_ids.is_empty() {
+            let in_trash = prev.as_ref().is_some_and(|p| p.trashed);
+            let key_id = key_record_id(id);
+            let key = if r.kind == Item {
+                let key = latest(tx, key_id)?;
+                if let Some(k) = &key {
+                    if k.kind != ItemKey
+                        || k.purged
+                        || (k.group_id != original
+                            && (modern || r.purged || sharing::shared(tx, k.group_id)?))
+                    {
+                        return Err(Forbidden.into());
+                    }
+                } else if sharing::reserved(tx, key_id)? {
+                    return Err(Forbidden.into());
+                }
+                key
+            } else {
+                None
+            };
+            let current = prev.as_ref().map_or(0, |p| p.version);
+            if modern {
+                if !sharing::v4(id)
+                    || !sharing::v4(g)
+                    || r.blob_ids.iter().any(|b| !sharing::v4(*b))
+                {
                     return Err(BadRequest.into());
                 }
-                if !in_trash {
-                    return Err(NotInTrash.into());
+                let req: SharedWriteRequest =
+                    serde_json::from_value(body).map_err(|_| BadRequest)?;
+                let k = match r.kind {
+                    ShareLink => 0,
+                    GroupKey => r.version,
+                    _ => group_version(tx, g)?,
+                };
+                sharing::generation(req.gk_version, k)?;
+                check_version(current, r.base_version, r.version)?;
+                if r.kind == Item && !purging {
+                    if req
+                        .updated_at
+                        .is_none_or(|t| t > now + Duration::minutes(5))
+                    {
+                        return Err(BadRequest.into());
+                    }
+                } else if req.updated_at.is_some() {
+                    return Err(BadRequest.into());
                 }
-            }
-            for blob in &req.blob_ids {
-                if !active_blob(tx, *blob)? {
-                    return Err(NotFound.into());
+                let combined = r.kind == Item
+                    && !purging
+                    && (prev.is_none() || moving || in_trash != r.trashed);
+                if combined != req.item_key.is_some() {
+                    return Err(ShareStateChanged.into());
                 }
-                tx.execute("INSERT OR IGNORE INTO refs VALUES(?,?)", params![id, blob])?;
+                if r.kind == Item {
+                    if prev.is_some() != key.is_some() {
+                        return Err(ShareStateChanged.into());
+                    }
+                    if let Some(k) = req.item_key {
+                        if k.ciphertext.0.is_empty() || k.base_version >= i64::MAX as u64 {
+                            return Err(BadRequest.into());
+                        }
+                        check_version(
+                            key.as_ref().map_or(0, |p| p.version),
+                            k.base_version,
+                            k.base_version + 1,
+                        )?;
+                        if !moving && key.is_some_and(|p| p.ciphertext != k.ciphertext) {
+                            return Err(Forbidden.into());
+                        }
+                        let mut paired = sharing::special(ItemKey, g, k.base_version, k.ciphertext);
+                        paired.trashed = r.trashed;
+                        insert(
+                            tx,
+                            key_id,
+                            &paired,
+                            actor.id(),
+                            now,
+                            r.trashed.then_some(now),
+                        )?;
+                    }
+                }
+            } else {
+                check_version(current, r.base_version, r.version)?;
             }
-            tx.execute(
-                "INSERT INTO events(record_id,payload,version,device_id,created,trashed_at)
-             VALUES(?,?,?,?,?,?)",
-                params![
-                    id,
-                    serde_json::to_string(&req)?,
-                    req.version,
-                    device,
-                    now,
-                    (req.trashed && !req.purged).then_some(now)
-                ],
+            if purging && !in_trash {
+                return Err(NotInTrash.into());
+            }
+            check_blobs(tx, member, &r)?;
+            let mut seq = insert(
+                tx,
+                id,
+                &r,
+                actor.id(),
+                now,
+                (r.trashed && !purging).then_some(now),
             )?;
-            let mut seq = tx.last_insert_rowid() as u64;
-            if req.purged {
+            if purging {
                 seq = bury(tx, id)?.unwrap_or(seq);
-                bury(tx, key_record_id(id))?;
+                bury(tx, key_id)?;
             }
-            synced(tx, now)?;
             Ok(seq)
         })
         .await?;
-    // 墓碑已经提交；删文件失败只推迟到下一轮清理。
     if purging && s.remove_files().await.is_err() {
         eprintln!("附件文件删除失败，下一轮清理重试");
     }
@@ -107,8 +344,48 @@ pub(super) async fn write(
 
 pub(super) async fn changes(
     State(s): State<Server>,
+    Extension(actor): Extension<Actor>,
+    headers: HeaderMap,
     Query(query): Query<ChangesQuery>,
 ) -> Result<Json<ChangesResponse>> {
+    let modern = devices::supports(&devices::features(&headers));
+    s.authorized(actor, move |tx, now, _| {
+        let (page, _) = page(tx, query, None, modern)?;
+        synced(tx, now)?;
+        Ok(Json(page))
+    })
+    .await
+}
+
+pub(super) async fn shared_changes(
+    State(s): State<Server>,
+    Extension(actor): Extension<Actor>,
+    Query(query): Query<ChangesQuery>,
+) -> Result<Json<SharedChangesResponse>> {
+    s.authorized(actor, move |tx, now, _| {
+        let a = sharing::access(tx, actor.id(), false)?;
+        let (page, member_seqs) = page(tx, query, Some(a), true)?;
+        tx.execute(
+            "UPDATE members SET last_sync_at=? WHERE member_id=?",
+            params![now, a.member],
+        )?;
+        Ok(Json(SharedChangesResponse {
+            joined_seq: a.joined,
+            gk_version: a.k,
+            rotating: a.rotating,
+            member_seqs,
+            page,
+        }))
+    })
+    .await
+}
+
+fn page(
+    tx: &Transaction,
+    query: ChangesQuery,
+    access: Option<Access>,
+    modern: bool,
+) -> Result<(ChangesResponse, Vec<u64>)> {
     let limit = query
         .limit
         .unwrap_or(DEFAULT_CHANGES_LIMIT)
@@ -116,67 +393,86 @@ pub(super) async fn changes(
     if limit == 0 || query.since > i64::MAX as u64 {
         return Err(BadRequest.into());
     }
-    s.run(move |tx, now, _| {
-        let mut stmt = tx.prepare(
-            "SELECT seq,record_id,payload,device_id,created FROM events
-             WHERE seq>? ORDER BY seq LIMIT ?",
-        )?;
-        // 多取两条：一条判断还有没有，一条给跟在页尾条目墓碑后面的钥匙墓碑。
-        let mut rows = stmt.query(params![query.since, limit + 2])?;
-        let mut page = ChangesResponse {
-            changes: vec![],
-            purged: vec![],
-            next_seq: query.since,
-            more: false,
-        };
-        let mut bytes = 0;
-        let mut count = 0;
-        while let Some(row) = rows.next()? {
-            let seq = row.get(0)?;
-            let record_id: Uuid = row.get(1)?;
-            // 条目墓碑后面紧跟它的钥匙墓碑（bury 的顺序），两者必须同页：客户端要用钥匙验证条目墓碑。
-            let pairs = page.changes.last().is_some_and(|c| {
-                c.purged
-                    && c.kind == RecordKind::Item
-                    && c.seq == page.next_seq
-                    && key_record_id(c.record_id) == record_id
-            });
-            // 也限制整页内存，避免大量大记录挤满服务端。
-            if (count >= limit as usize || bytes >= 16 * 1024 * 1024) && !pairs {
-                page.more = true;
-                break;
-            }
-            count += 1;
-            match row.get::<_, Option<String>>(2)? {
-                // 旧版本服务端留下的删除事件：没有墓碑，客户端不会据此删除数据。
-                None => page.purged.push(record_id),
-                Some(data) => {
-                    bytes += data.len();
-                    let req: PutVersionRequest = serde_json::from_str(&data)?;
-                    if req.purged {
-                        page.purged.push(record_id);
-                    }
-                    page.changes.push(Change {
-                        seq,
-                        record_id,
-                        kind: req.kind,
-                        group_id: req.group_id,
-                        version: req.version,
-                        ciphertext: req.ciphertext,
-                        trashed: req.trashed,
-                        device_id: row.get(3)?,
-                        created_at: row.get(4)?,
-                        blob_ids: req.blob_ids,
-                        purged: req.purged,
-                    });
-                }
-            }
+    let mut stmt = tx.prepare(&match access {
+        Some(_) => format!("SELECT seq,record_id,payload,device_id,created FROM events e WHERE seq>?4 AND {VISIBLE} ORDER BY seq"),
+        None => "SELECT seq,record_id,payload,device_id,created FROM events WHERE seq>? ORDER BY seq".into(),
+    })?;
+    let mut rows = if let Some(a) = access {
+        stmt.query(params![
+            a.group.to_string(),
+            a.joined,
+            a.member,
+            query.since
+        ])?
+    } else {
+        stmt.query([query.since])?
+    };
+    let mut page = ChangesResponse {
+        changes: vec![],
+        purged: vec![],
+        next_seq: query.since,
+        more: false,
+    };
+    let mut member_seqs = vec![];
+    let mut bytes = 0;
+    let mut count = 0;
+    while let Some(row) = rows.next()? {
+        let seq = row.get(0)?;
+        let record_id: Uuid = row.get(1)?;
+        let data = row.get::<_, Option<String>>(2)?;
+        let req: Option<PutVersionRequest> =
+            data.as_deref().map(serde_json::from_str).transpose()?;
+        if !modern
+            && req.as_ref().is_some_and(|r| {
+                matches!(
+                    r.kind,
+                    RecordKind::ShareLink | RecordKind::ShareInvite | RecordKind::GroupShare
+                )
+            })
+        {
             page.next_seq = seq;
+            continue;
         }
-        synced(tx, now)?;
-        Ok(Json(page))
-    })
-    .await
+        let pairs = page.changes.last().is_some_and(|c| {
+            c.purged && c.kind == RecordKind::Item && key_record_id(c.record_id) == record_id
+        });
+        if (count >= limit || bytes >= 16 * 1024 * 1024) && !pairs {
+            page.more = true;
+            break;
+        }
+        count += 1;
+        if let Some(req) = req {
+            bytes += data.as_ref().map_or(0, String::len);
+            if req.purged {
+                page.purged.push(record_id);
+            }
+            let device_id: Uuid = row.get(3)?;
+            if access.is_some()
+                && tx
+                    .prepare_cached("SELECT 1 FROM members WHERE member_id=?")?
+                    .exists([device_id])?
+            {
+                member_seqs.push(seq);
+            }
+            page.changes.push(Change {
+                seq,
+                record_id,
+                kind: req.kind,
+                group_id: req.group_id,
+                version: req.version,
+                ciphertext: req.ciphertext,
+                trashed: req.trashed,
+                device_id,
+                created_at: row.get(4)?,
+                blob_ids: req.blob_ids,
+                purged: req.purged,
+            });
+        } else {
+            page.purged.push(record_id);
+        }
+        page.next_seq = seq;
+    }
+    Ok((page, member_seqs))
 }
 
 /// 把记录变成墓碑：删掉它的全部旧版本和只被它引用的附件，最新一版改成墓碑（`purged`、不引用附件、
@@ -236,6 +532,7 @@ impl Server {
                         continue;
                     }
                 }
+                tx.execute("DELETE FROM shared_uploads WHERE blob_id=?", [id])?;
                 tx.execute("DELETE FROM blobs WHERE id=?", [id])?;
             }
             Ok(failed)
@@ -246,26 +543,37 @@ impl Server {
 
     pub async fn cleanup(&self) -> Result<()> {
         self.run(|tx, now, _| {
+            sharing::expire(tx, now)?;
+            tx.execute(
+                "DELETE FROM rotation_records WHERE (rotation_id,batch_id) IN
+                (SELECT rotation_id,batch_id FROM rotation_records GROUP BY rotation_id,batch_id HAVING max(created_at)<=?)",
+                [now - Duration::days(1)],
+            )?;
             // 条目钥匙跟着条目一起变墓碑（先条目、后钥匙），分组从不进回收站。
             let mut stmt = tx.prepare(
                 "SELECT record_id,payload FROM events e WHERE trashed_at<=?
                 AND version=(SELECT max(version) FROM events WHERE record_id=e.record_id)",
             )?;
             let due = stmt
-                .query_map(
-                    [now - Duration::days(TRASH_RETENTION_DAYS + PURGE_GRACE_DAYS)],
-                    |r| Ok((r.get::<_, Uuid>(0)?, r.get::<_, String>(1)?)),
-                )?
+                .query_map([now - Duration::days(TRASH_RETENTION_DAYS + PURGE_GRACE_DAYS)], |r| {
+                    Ok((r.get::<_, Uuid>(0)?, r.get::<_, String>(1)?))
+                })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             for (id, payload) in due {
                 let req: PutVersionRequest = serde_json::from_str(&payload)?;
-                if req.kind == RecordKind::Item && !req.purged {
-                    bury(tx, id)?;
-                    bury(tx, key_record_id(id))?;
+                if req.kind != RecordKind::Item || req.purged || sharing::rotating(tx, req.group_id)? {
+                    continue;
                 }
+                let key = key_record_id(id);
+                // 旧端可能只完成了移动的一半，不能顺带删除别组的记录。
+                if latest(tx, key)?.is_some_and(|k| k.kind != RecordKind::ItemKey || k.group_id != req.group_id) {
+                    continue;
+                }
+                bury(tx, id)?;
+                bury(tx, key)?;
             }
             tx.execute(
-                "UPDATE blobs SET removed=1 WHERE uploaded<?
+                "UPDATE blobs SET removed=1 WHERE uploaded<=?
                  AND NOT EXISTS (SELECT 1 FROM refs WHERE blob_id=blobs.id)",
                 [now - Duration::seconds(ORPHAN_BLOB_TTL_SECS)],
             )?;
@@ -279,12 +587,68 @@ impl Server {
     }
 }
 
+// HTTP 超时、断流和数据库回滚时由 Drop 释放；没有 Content-Length 时预留可用额度内的单文件上限。
+pub(super) type Reservations = Arc<Mutex<HashMap<Uuid, u64>>>;
+struct Reservation {
+    all: Reservations,
+    writer: Uuid,
+    size: u64,
+}
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let mut map = self.all.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(bytes) = map.get_mut(&self.writer) {
+            *bytes -= self.size;
+            if *bytes == 0 {
+                map.remove(&self.writer);
+            }
+        }
+    }
+}
+fn reserve(
+    tx: &Transaction,
+    actor: Actor,
+    all: Reservations,
+    quota: u64,
+    declared: Option<u64>,
+) -> Result<Reservation> {
+    let mut remaining = quota.saturating_sub(stored_bytes(tx)?);
+    let mut map = all.lock().unwrap_or_else(PoisonError::into_inner);
+    remaining = remaining.saturating_sub(map.values().sum());
+    if let Actor::Member(m) = actor {
+        sharing::access(tx, m, true)?;
+        let staged: u64 = tx.query_row("SELECT coalesce(sum(size),0) FROM shared_uploads JOIN blobs ON id=blob_id WHERE member_id=?", [m], |r| {
+            r.get(0)
+        })?;
+        remaining = remaining.min(
+            MEMBER_STAGING_QUOTA
+                .saturating_sub(staged)
+                .saturating_sub(*map.get(&m).unwrap_or(&0)),
+        );
+    }
+    if declared.unwrap_or(1) > remaining {
+        return Err(InsufficientStorage.into());
+    }
+    let size = declared.unwrap_or(remaining.min(MAX_BLOB_UPLOAD));
+    *map.entry(actor.id()).or_default() += size;
+    drop(map);
+    Ok(Reservation {
+        all,
+        writer: actor.id(),
+        size,
+    })
+}
+
 pub(super) async fn upload(
+    Extension(actor): Extension<Actor>,
     State(s): State<Server>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
     mut body: Body,
 ) -> Result<Json<Ack>> {
+    if matches!(actor, Actor::Member(_)) && !sharing::v4(id) {
+        return Err(BadRequest.into());
+    }
     if headers
         .get(header::CONTENT_TYPE)
         .is_none_or(|h| h != "application/octet-stream")
@@ -298,12 +662,12 @@ pub(super) async fn upload(
         return Err(PayloadTooLarge.into());
     }
     let quota = s.config.blob_quota;
-    // 先按已用量粗查一次，免得收完 100 MB 才发现放不下；最终以写库时的检查为准。
-    let used = s.run(|tx, _, _| stored_bytes(tx)).await?;
-    let fits = |size: u64| used.checked_add(size).is_some_and(|total| total <= quota);
-    if !fits(declared.unwrap_or(1)) {
-        return Err(InsufficientStorage.into());
-    }
+    let all = s.reservations.clone();
+    let reservation = s
+        .authorized(actor, move |tx, _, _| {
+            reserve(tx, actor, all, quota, declared)
+        })
+        .await?;
     let (file, temp) = NamedTempFile::new_in(&s.blobs)?.into_parts();
     let mut file = tokio::fs::File::from_std(file);
     let mut size = 0;
@@ -317,7 +681,7 @@ pub(super) async fn upload(
             if size > MAX_BLOB_UPLOAD {
                 return Err(PayloadTooLarge.into());
             }
-            if !fits(size) {
+            if size > reservation.size {
                 return Err(InsufficientStorage.into());
             }
             file.write_all(&data).await?;
@@ -330,7 +694,11 @@ pub(super) async fn upload(
     file.sync_all().await?;
     drop(file);
     let path = s.blobs.join(id.to_string());
-    s.run(move |tx, now, _| {
+    s.authorized(actor, move |tx, now, _| {
+        let _hold = reservation;
+        if let Actor::Member(m) = actor {
+            sharing::access(tx, m, true)?;
+        }
         if tx.prepare("SELECT 1 FROM blobs WHERE id=?")?.exists([id])? {
             return Err(BlobExists.into());
         }
@@ -345,6 +713,12 @@ pub(super) async fn upload(
             "INSERT INTO blobs(id,uploaded,size) VALUES(?,?,?)",
             params![id, now, size],
         )?;
+        if let Actor::Member(m) = actor {
+            tx.execute(
+                "INSERT INTO shared_uploads(blob_id,member_id) VALUES(?,?)",
+                params![id, m],
+            )?;
+        }
         temp.persist_noclobber(&path)
             .map_err(|e| match e.error.kind() {
                 std::io::ErrorKind::AlreadyExists => BlobExists,
@@ -355,10 +729,22 @@ pub(super) async fn upload(
     .await
 }
 
-pub(super) async fn download(State(s): State<Server>, Path(id): Path<Uuid>) -> Result<Response> {
+pub(super) async fn download(
+    State(s): State<Server>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<Uuid>,
+) -> Result<Response> {
     let path = s.blobs.join(id.to_string());
     let file = s
-        .run(move |tx, _, _| {
+        .authorized(actor, move |tx, _, _| {
+            if let Actor::Member(m) = actor {
+                if !sharing::v4(id) {
+                    return Err(BadRequest.into());
+                }
+                if !visible_blob(tx, sharing::access(tx, m, false)?, id)? {
+                    return Err(NotFound.into());
+                }
+            }
             if !active_blob(tx, id)? {
                 return Err(NotFound.into());
             }

@@ -1,6 +1,8 @@
 //! 单账户同步服务。数据库操作在阻塞线程上执行，命令行与 HTTP 共用事务。
 mod devices;
 mod records;
+mod rotation;
+mod sharing;
 
 pub use devices::MAX_PENDING_ENROLLMENTS;
 
@@ -37,7 +39,11 @@ pub struct Failure(ErrorResponse);
 
 impl From<ErrorCode> for Failure {
     fn from(code: ErrorCode) -> Self {
-        let message = code.to_string();
+        let message = if code == ShareV1Required {
+            "该账户已启用共享，请升级 pw 后重新配对".into()
+        } else {
+            code.to_string()
+        };
         Self(ErrorResponse::new(code, message))
     }
 }
@@ -67,10 +73,36 @@ impl IntoResponse for Failure {
 }
 
 fn check_version(current: u64, base: u64, next: u64) -> Result<()> {
+    if base > i64::MAX as u64 || next > i64::MAX as u64 {
+        return Err(BadRequest.into());
+    }
     if base != current || current.checked_add(1) != Some(next) {
         return Err(Failure(ErrorResponse::version_conflict(current)));
     }
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Actor {
+    Owner(Uuid),
+    Member(Uuid),
+}
+impl Actor {
+    fn id(self) -> Uuid {
+        match self {
+            Self::Owner(id) | Self::Member(id) => id,
+        }
+    }
+    fn check(self, tx: &Transaction) -> Result<()> {
+        let sql = match self {
+            Self::Owner(_) => "SELECT 1 FROM devices WHERE id=?",
+            Self::Member(_) => "SELECT 1 FROM members WHERE member_id=? AND token_hash IS NOT NULL",
+        };
+        if !tx.prepare(sql)?.exists([self.id()])? {
+            return Err(Unauthorized.into());
+        }
+        Ok(())
+    }
 }
 
 struct Database {
@@ -111,6 +143,7 @@ pub struct Server {
     clock: Arc<dyn Clock>,
     blobs: PathBuf,
     config: Arc<Config>,
+    reservations: records::Reservations,
 }
 
 impl Server {
@@ -136,8 +169,33 @@ impl Server {
             builder.mode(0o700);
         }
         builder.recursive(true).create(&blobs)?;
-        let connection = Connection::open(dir.join("vault.db"))?;
+        let mut connection = Connection::open(dir.join("vault.db"))?;
         connection.execute_batch(include_str!("schema.sql"))?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (table, column, definition) in [
+            ("account", "owner_sign", "INTEGER NOT NULL DEFAULT 0"),
+            ("devices", "features", "TEXT NOT NULL DEFAULT ''"),
+            ("enrollments", "features", "TEXT NOT NULL DEFAULT ''"),
+        ] {
+            if !tx
+                .prepare("SELECT 1 FROM pragma_table_info(?) WHERE name=?")?
+                .exists([table, column])?
+            {
+                tx.execute_batch(&format!(
+                    "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+                ))?;
+                if table == "devices" {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO retired_devices
+                         SELECT DISTINCT device_id FROM events WHERE device_id IS NOT NULL
+                         AND device_id NOT IN (SELECT member_id FROM members)
+                         AND device_id NOT IN (SELECT id FROM devices)",
+                        [],
+                    )?;
+                }
+            }
+        }
+        tx.commit()?;
         Ok(Self {
             db: Arc::new(Mutex::new(Database {
                 connection,
@@ -146,6 +204,7 @@ impl Server {
             clock,
             blobs,
             config: Arc::new(config),
+            reservations: Default::default(),
         })
     }
 
@@ -196,19 +255,56 @@ impl Server {
         .map_err(|_| Internal)?
     }
 
+    // 中间件与读取正文之间可能发生撤销，业务事务内重新确认。
+    async fn authorized<T: Send + 'static>(
+        &self,
+        actor: Actor,
+        work: impl FnOnce(&Transaction<'_>, Time, &mut Random) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.run(move |tx, now, rng| {
+            sharing::expire(tx, now)?;
+            actor.check(tx)?;
+            work(tx, now, rng)
+        })
+        .await
+    }
+
     pub fn router(&self) -> Router {
         let auth = || middleware::from_fn_with_state(self.clone(), devices::authenticate);
+        let member = || middleware::from_fn_with_state(self.clone(), devices::authenticate_member);
         let blobs = Router::new()
             .route(
                 "/v1/blobs/{id}",
                 put(records::upload).get(records::download),
             )
             .route_layer(auth())
+            .merge(
+                Router::new()
+                    .route(
+                        "/v1/shared/blobs/{id}",
+                        put(records::upload).get(records::download),
+                    )
+                    .route_layer(member()),
+            )
             .layer(middleware::from_fn_with_state(
                 self.config.blob_timeout,
                 deadline,
             ));
         let public = Router::new()
+            .route(
+                "/s",
+                get(async || "请复制整条链接，在 1e9-PassWord 里点『加入共享』"),
+            )
+            .route("/v1/shares/invites/{inv}", get(sharing::card))
+            .route(
+                "/v1/shares/invites/{inv}/claim",
+                post(sharing::claim)
+                    .layer(axum::extract::DefaultBodyLimit::max(MAX_CLAIM_BODY))
+                    .route_layer(middleware::from_fn_with_state(
+                        self.clone(),
+                        devices::limit_claim,
+                    )),
+            )
             .route(paths::SETUP, post(devices::setup))
             .route(
                 paths::ENROLLMENTS,
@@ -225,10 +321,13 @@ impl Server {
             .route(
                 paths::HEALTH,
                 get(async || {
-                    Json(HealthResponse {
-                        ok: true,
-                        version: env!("CARGO_PKG_VERSION").into(),
-                    })
+                    (
+                        [(devices::FEATURES, "share-v1")],
+                        Json(HealthResponse {
+                            ok: true,
+                            version: env!("CARGO_PKG_VERSION").into(),
+                        }),
+                    )
                 }),
             )
             .route_layer(middleware::from_fn_with_state(
@@ -245,7 +344,20 @@ impl Server {
             .route(paths::ACCOUNT_KEYSET, put(devices::update_keyset))
             .route("/v1/records/{id}/versions", post(records::write))
             .route(paths::CHANGES, get(records::changes))
+            .merge(sharing::owner_routes())
+            .merge(rotation::routes())
             .route_layer(auth())
+            .merge(
+                Router::new()
+                    .route(
+                        "/v1/shares/claims/{inv}",
+                        get(sharing::poll).delete(sharing::cancel),
+                    )
+                    .route("/v1/shares/me/{group}", delete(sharing::leave))
+                    .route("/v1/shared/changes", get(records::shared_changes))
+                    .route("/v1/shared/records/{id}/versions", post(records::write))
+                    .route_layer(member()),
+            )
             .merge(public)
             .layer(middleware::from_fn_with_state(
                 self.config.request_timeout,
