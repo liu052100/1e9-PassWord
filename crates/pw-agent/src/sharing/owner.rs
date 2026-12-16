@@ -963,3 +963,37 @@ impl Agent {
         error.map_or(Ok(()), Err)
     }
 }
+
+#[cfg(test)]
+#[tokio::test]
+async fn review_rotation_rejects_zero_generation_without_recipients() {
+    use crate::tests::{init_with_server, Dev, TestServer};
+    let srv = TestServer::start().await;
+    let a = Dev::new(519);
+    init_with_server(&a, &srv).await;
+    let g = a.default_group().await;
+    assert!(matches!(
+        a.call(Request::ShareInvite(ShareInviteRequest {
+            group_id: g,
+            role: Role::Read,
+            owner_name: "甲".into(),
+            current_password: Some(crate::tests::PASSWORD.into())
+        }))
+        .await,
+        Response::ShareInvited(_)
+    ));
+    let mut state = a
+        .agent
+        .owned(a.agent.remote().unwrap().as_ref())
+        .await
+        .unwrap()
+        .remove(0);
+    state.gk_version = 0;
+    a.agent
+        .with_state(|u| {
+            let result = prepare(u, &lock(&a.agent.store), &state, g, &mut lock(&a.agent.rng));
+            assert!(matches!(result, Err(e) if e.code()==Some(&LocalErrorCode::RollbackDetected)));
+            Ok(())
+        })
+        .unwrap();
+}

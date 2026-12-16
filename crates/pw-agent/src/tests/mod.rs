@@ -452,6 +452,12 @@ pub(crate) struct ShareFault {
     pub deny: std::sync::atomic::AtomicBool,
     pub tamper: std::sync::atomic::AtomicBool,
     pub bad_members: std::sync::atomic::AtomicUsize,
+    pub bad_claim: std::sync::atomic::AtomicBool,
+    pub refuse_reveal: std::sync::atomic::AtomicBool,
+    pub old_list: std::sync::Mutex<Option<pw_proto::api::ListSharesResponse>>,
+    pub slow_pull: std::sync::atomic::AtomicBool,
+    pub lost_write: std::sync::atomic::AtomicBool,
+    pub offline_after_stage: std::sync::Mutex<Option<Arc<Faults>>>,
     pub bad_card: std::sync::atomic::AtomicBool,
     pub bad_reveal: std::sync::atomic::AtomicBool,
     pub pulls: std::sync::atomic::AtomicUsize,
@@ -474,6 +480,9 @@ async fn share_failure(
     }
     if path.contains("/batches/") && path.contains("/records/") {
         f.staged.lock().unwrap().push(path.into());
+        if let Some(faults) = f.offline_after_stage.lock().unwrap().take() {
+            faults.offline.store(true, SeqCst);
+        }
         if f.stage.try_update(SeqCst, SeqCst, |x| x.checked_sub(1)) == Ok(1) {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
@@ -487,6 +496,29 @@ async fn share_failure(
             )),
         )
             .into_response();
+    }
+    if path.ends_with("/reveal") && f.refuse_reveal.load(SeqCst) {
+        return StatusCode::CONFLICT.into_response();
+    }
+    if path == "/v1/shares" {
+        if let Some(previous) = f.old_list.lock().unwrap().take() {
+            return axum::Json(previous).into_response();
+        }
+        if f.bad_claim.load(SeqCst) {
+            let resp = next.run(r).await;
+            let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            let mut p: pw_proto::api::ListSharesResponse = serde_json::from_slice(&body).unwrap();
+            if let Some(claim) = p.groups.iter_mut().flat_map(|g| &mut g.pending).next() {
+                claim.claim.mac[0] ^= 1;
+            }
+            return axum::Json(p).into_response();
+        }
+    }
+    if path.starts_with("/v1/shared/records/") && f.lost_write.swap(false, SeqCst) {
+        assert!(next.run(r).await.status().is_success());
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     if path.starts_with("/v1/shared/records/") && f.reject_write.load(SeqCst) {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -531,6 +563,10 @@ async fn share_failure(
     }
     if path == "/v1/shared/changes" {
         f.pulls.fetch_add(1, SeqCst);
+        if f.slow_pull.swap(false, SeqCst) {
+            tokio::time::advance(Duration::from_secs(31)).await;
+            tokio::task::yield_now().await;
+        }
         if f.deny.load(SeqCst) {
             return StatusCode::UNAUTHORIZED.into_response();
         }

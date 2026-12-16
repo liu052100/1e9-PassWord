@@ -1137,3 +1137,400 @@ async fn sharing_attachment_quota_preserves_outbox() {
     a.sync_ok().await;
     assert_eq!(a.item(id).await.attachments.len(), 1);
 }
+
+async fn claim_only(a: &Dev, b: &Dev, g: Uuid) -> Uuid {
+    let Response::ShareInvited(i) = invite(a, g, Role::Read).await else {
+        panic!("邀请失败")
+    };
+    let Response::ShareJoinState(v) = b
+        .call(Request::ShareJoin(ShareJoinRequest::Preview {
+            url: i.url,
+            member_name: "申请人".into(),
+        }))
+        .await
+    else {
+        panic!()
+    };
+    let join_id = v.join_id;
+    assert!(matches!(
+        b.call(Request::ShareJoin(ShareJoinRequest::Accept { join_id }))
+            .await,
+        Response::ShareJoinState(_)
+    ));
+    join_id
+}
+async fn new_group(a: &Dev, name: &str) -> Uuid {
+    let Response::GroupSaved(g) = a
+        .call(Request::CreateGroup(CreateGroupRequest {
+            name: name.into(),
+            icon: String::new(),
+            default_sensitivity: Sensitivity::Normal,
+        }))
+        .await
+    else {
+        panic!()
+    };
+    g.group_id
+}
+fn moving(id: Uuid, dest: Uuid) -> Request {
+    Request::UpdateItem(UpdateItemRequest {
+        item_id: id,
+        base_version: None,
+        move_to_group: Some(dest),
+        patch: ItemPatch::default(),
+    })
+}
+#[tokio::test]
+async fn review_bad_claim_is_rejectable_and_rotation_continues() {
+    let (s, a, b, _) = setup().await;
+    let (m, _) = approve(&s, &a, &b, Role::Read).await;
+    let c = Dev::new(501);
+    c.init_local().await;
+    claim_only(&a, &c, m.group_id).await;
+    s.fault.bad_claim.store(true, Ordering::SeqCst);
+    s.server.share_revoke(m.member_id).await.unwrap();
+    a.sync_ok().await;
+    let g = list(&a).await;
+    assert!(g.rotation_id.is_none());
+    let p = &g.pending[0];
+    assert_eq!(p.status, PendingStatus::RejectOnly);
+    assert_ne!(p.member_name, "申请人");
+    assert_eq!(
+        a.call(Request::ShareReject(ShareMemberRequest {
+            member_id: p.member_id,
+            group_id: m.group_id
+        }))
+        .await,
+        Response::Ok
+    );
+}
+#[tokio::test]
+async fn review_failed_reveal_only_affects_one_claim() {
+    let (s, a, b, _) = setup().await;
+    claim_only(&a, &b, a.default_group().await).await;
+    s.fault.refuse_reveal.store(true, Ordering::SeqCst);
+    assert_eq!(
+        list(&a).await.pending[0].status,
+        PendingStatus::WaitingReveal
+    );
+    s.fault.refuse_reveal.store(false, Ordering::SeqCst);
+    assert_eq!(list(&a).await.pending[0].status, PendingStatus::Ready);
+}
+#[tokio::test]
+async fn review_import_never_uses_member_group() {
+    let (s, a, b, _) = setup().await;
+    let own = b.default_group().await;
+    let (m, _) = approve(&s, &a, &b, Role::Edit).await;
+    let file = b.dir.path().join("synthetic.1pux");
+    super::import::fake_1pux(&file);
+    let import = Request::Import1pux(ImportRequest {
+        path: file.to_string_lossy().into_owned(),
+    });
+    let Response::ImportReport(report) = b.call(import.clone()).await else {
+        panic!("同名不应阻断导入")
+    };
+    assert_eq!(report.vaults[0].group_id, own);
+    assert!(matches!(
+        b.call(Request::UpdateGroup(UpdateGroupRequest {
+            group_id: own,
+            name: Some("已改名".into()),
+            icon: None,
+            default_sensitivity: None
+        }))
+        .await,
+        Response::GroupSaved(_)
+    ));
+    let Response::ImportReport(report) = b.call(import).await else {
+        panic!()
+    };
+    assert_ne!(report.vaults[0].group_id, m.group_id);
+    b.sync_ok().await;
+    a.sync_ok().await;
+    assert_eq!(a.titles().await, vec!["原件"]);
+}
+#[tokio::test]
+async fn review_default_group_is_owned_and_deterministic() {
+    let (s, a, b, _) = setup().await;
+    let own = b.default_group().await;
+    let (m, _) = approve(&s, &a, &b, Role::Edit).await;
+    let other = new_group(&b, "备选").await;
+    assert!(matches!(
+        b.call(Request::UpdateGroup(UpdateGroupRequest {
+            group_id: own,
+            name: Some("已改名".into()),
+            icon: None,
+            default_sensitivity: None
+        }))
+        .await,
+        Response::GroupSaved(_)
+    ));
+    b.agent
+        .with_state(|u| {
+            assert_eq!(u.default_group(Some(m.group_id)), Some(own.min(other)));
+            assert_eq!(u.default_group(None), Some(own.min(other)));
+            Ok(())
+        })
+        .unwrap();
+}
+#[tokio::test]
+async fn review_join_failure_keeps_other_pending() {
+    let (s, a, b, _) = setup().await;
+    let g = a.default_group().await;
+    let first = claim_only(&a, &b, g).await;
+    let second = claim_only(&a, &b, g).await;
+    list(&a).await;
+    crate::agent::lock(&b.agent.store)
+        .meta_set(&format!("pending:{first}"), "invalid")
+        .unwrap();
+    let Response::ShareJoins { joins } = b.call(Request::ShareJoins).await else {
+        panic!("一条损坏不应阻断待办")
+    };
+    assert!(joins
+        .iter()
+        .any(|v| v.join_id == first && matches!(v.status, ShareJoinStatus::Failed {})));
+    assert!(joins
+        .iter()
+        .any(|v| v.join_id == second && matches!(v.status, ShareJoinStatus::Pending { .. })));
+    drop(s);
+}
+#[tokio::test]
+async fn review_slow_member_request_not_whole_sync_deadline() {
+    let (s, a, b, id) = setup().await;
+    approve(&s, &a, &b, Role::Read).await;
+    a.rename(id, "慢请求").await;
+    a.sync_ok().await;
+    tokio::time::pause();
+    s.fault.slow_pull.store(true, Ordering::SeqCst);
+    b.sync_ok().await;
+    tokio::time::resume();
+    assert_eq!(b.item(id).await.summary.title, "慢请求");
+}
+#[tokio::test]
+async fn review_cancel_open_invite_preserves_aborted_rotation() {
+    let (s, a, b, _) = setup().await;
+    let (m, _) = approve(&s, &a, &b, Role::Read).await;
+    assert!(matches!(
+        invite(&a, m.group_id, Role::Read).await,
+        Response::ShareInvited(_)
+    ));
+    let inv = list(&a).await.invites[0].inv;
+    s.server.share_revoke(m.member_id).await.unwrap();
+    let rotation_id = list(&a).await.rotation_id.unwrap();
+    assert_eq!(
+        a.call(Request::ShareRotation(ShareRotationRequest {
+            group_id: m.group_id,
+            rotation_id,
+            action: RotationAction::Abort
+        }))
+        .await,
+        Response::Ok
+    );
+    assert_eq!(
+        a.call(Request::ShareInviteCancel(ShareInviteCancelRequest {
+            group_id: m.group_id,
+            inv
+        }))
+        .await,
+        Response::Ok
+    );
+    a.sync_ok().await;
+    assert_eq!(list(&a).await.rotation_id, Some(rotation_id));
+}
+#[tokio::test]
+async fn review_owner_list_race_refreshes_before_reporting_rollback() {
+    let s = TestServer::start().await;
+    let a = Dev::new(503);
+    let sk = init_with_server(&a, &s).await;
+    let b = Dev::new(504);
+    b.init_local().await;
+    let (m, _) = approve(&s, &a, &b, Role::Read).await;
+    let other = Dev::new(505);
+    join(&other, &a, &s, &sk).await;
+    for role in [Role::Edit, Role::Read] {
+        let groups = a
+            .agent
+            .owned(a.agent.remote().unwrap().as_ref())
+            .await
+            .unwrap();
+        assert_eq!(
+            a.call(Request::ShareSetRole(ShareSetRoleRequest {
+                group_id: m.group_id,
+                member_id: m.member_id,
+                role
+            }))
+            .await,
+            Response::Ok
+        );
+        *s.fault.old_list.lock().unwrap() = Some(pw_proto::api::ListSharesResponse { groups });
+        if role == Role::Edit {
+            other.sync_ok().await;
+        }
+        assert_eq!(list(&other).await.members[0].role, role);
+    }
+}
+#[tokio::test]
+async fn review_real_disconnect_during_rotation_resumes_same_batch() {
+    let (s, a, b, _) = setup().await;
+    let (m, _) = approve(&s, &a, &b, Role::Read).await;
+    s.server.share_revoke(m.member_id).await.unwrap();
+    s.fault.staged.lock().unwrap().clear();
+    *s.fault.offline_after_stage.lock().unwrap() = Some(a.faults.clone());
+    expect_error(a.sync().await, LocalErrorCode::ServerUnreachable);
+    assert_eq!(s.fault.staged.lock().unwrap().len(), 1);
+    a.faults.offline.store(false, Ordering::SeqCst);
+    a.sync_ok().await;
+    let paths = s.fault.staged.lock().unwrap();
+    assert_eq!(paths[0], paths[1]);
+}
+
+#[tokio::test]
+async fn review_multihop_uses_final_destination() {
+    let srv = TestServer::start().await;
+    let a = Dev::new(510);
+    let sk = init_with_server(&a, &srv).await;
+    let id = a.create_login("多次移动", "fake").await;
+    let middle = new_group(&a, "途中").await;
+    let dest = new_group(&a, "最终").await;
+    a.sync_ok().await;
+    let b = Dev::new(511);
+    join(&b, &a, &srv, &sk).await;
+    for group in [middle, dest] {
+        assert!(matches!(
+            b.call(moving(id, group)).await,
+            Response::ItemSaved(_)
+        ));
+    }
+    b.rename(id, "离线编辑").await;
+    assert!(matches!(
+        invite(&a, middle, Role::Edit).await,
+        Response::ShareInvited(_)
+    ));
+    expect_error(b.sync().await, LocalErrorCode::ReunlockRequired);
+    b.lock().await;
+    b.unlock().await;
+    b.sync_ok().await;
+    a.sync_ok().await;
+    assert_eq!(a.titles().await, vec!["离线编辑"]);
+    a.agent
+        .with_state(|u| {
+            assert!(!u.items.values().any(|i| i.group_id == middle));
+            assert!(u
+                .items
+                .values()
+                .any(|i| i.group_id == dest && !i.item.trashed));
+            Ok(())
+        })
+        .unwrap();
+}
+
+fn converted(a: &Dev, id: Uuid, target: Uuid) {
+    let db = crate::agent::lock(&a.agent.store);
+    let v = db.latest(id).unwrap().unwrap().version;
+    db.meta_set_json(
+        "converted",
+        &std::collections::BTreeMap::from([(id, (v, target))]),
+    )
+    .unwrap();
+}
+#[tokio::test]
+async fn review_converted_handles_trashed_and_purged_source() {
+    let (_s, a, _, id) = setup().await;
+    let target = a.create_login("副本", "fake").await;
+    a.sync_ok().await;
+    converted(&a, id, target);
+    assert!(matches!(
+        a.call(Request::TrashItem(ItemIdRequest { item_id: id }))
+            .await,
+        Response::ItemSaved(_)
+    ));
+    a.sync_ok().await;
+    assert!(crate::agent::lock(&a.agent.store)
+        .meta_get("converted")
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        a.call(Request::PurgeItem(ItemIdRequest { item_id: id }))
+            .await,
+        Response::Ok
+    );
+    converted(&a, id, target);
+    a.sync_ok().await;
+    assert!(crate::agent::lock(&a.agent.store)
+        .meta_get("converted")
+        .unwrap()
+        .is_none());
+}
+#[tokio::test]
+async fn review_converted_changed_source_isolated_and_retryable() {
+    let (_s, a, _, id) = setup().await;
+    let dest = new_group(&a, "副本组").await;
+    let Response::ItemSaved(saved) = a
+        .call(Request::CreateItem(CreateItemRequest {
+            group_id: dest,
+            item: draft("副本", "fake", None, false),
+        }))
+        .await
+    else {
+        panic!()
+    };
+    a.sync_ok().await;
+    converted(&a, id, saved.item_id);
+    let version = a.rename(id, "更新过的原件").await;
+    expect_error(a.sync().await, LocalErrorCode::MoveIncomplete);
+    a.sync_ok().await;
+    assert!(!a.item(id).await.summary.trashed);
+    let retry = Request::UpdateItem(UpdateItemRequest {
+        item_id: id,
+        base_version: Some(version),
+        move_to_group: Some(dest),
+        patch: ItemPatch::default(),
+    });
+    assert_eq!(a.call(retry).await, Response::ItemSaved(saved));
+    assert!(a.item(id).await.summary.trashed);
+    assert_eq!(a.titles().await, vec!["副本"]);
+}
+#[tokio::test]
+async fn review_move_lost_trash_ack_checks_actual_state() {
+    let (s, a, b, id) = setup().await;
+    let dest = b.default_group().await;
+    approve(&s, &a, &b, Role::Edit).await;
+    s.fault.lost_write.store(true, Ordering::SeqCst);
+    let request = moving(id, dest);
+    let mut response = b.call(request.clone()).await;
+    if matches!(response, Response::Error(_)) {
+        response = b.call(request).await;
+    }
+    assert!(matches!(response, Response::ItemSaved(_)));
+    assert!(b.item(id).await.summary.trashed);
+    assert_eq!(b.titles().await.len(), 1);
+    assert!(crate::agent::lock(&b.agent.store)
+        .meta_get(&format!("move:{id}"))
+        .unwrap()
+        .is_none());
+}
+#[tokio::test]
+async fn review_move_target_outbox_has_recovery_marker() {
+    let (s, a, b, _) = setup().await;
+    let id = b.create_login("待复制", "fake").await;
+    let (m, _) = approve(&s, &a, &b, Role::Edit).await;
+    let request = moving(id, m.group_id);
+    s.fault.reject_write.store(true, Ordering::SeqCst);
+    expect_error(
+        b.call(request.clone()).await,
+        LocalErrorCode::MoveIncomplete,
+    );
+    assert!(!b.item(id).await.summary.trashed);
+    b.agent
+        .with_state(|u| {
+            let db = &u.shares.links[&m.group_id].db;
+            assert!(db.meta_get(&format!("move:{id}"))?.is_some());
+            Ok(())
+        })
+        .unwrap();
+    b.lock().await;
+    b.unlock().await;
+    s.fault.reject_write.store(false, Ordering::SeqCst);
+    assert!(matches!(b.call(request).await, Response::ItemSaved(_)));
+    a.sync_ok().await;
+    assert_eq!(a.titles().await.len(), 2);
+}

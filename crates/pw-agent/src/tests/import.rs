@@ -4,7 +4,7 @@ use super::*;
 use serde_json::json;
 use std::io::Write;
 
-fn fake_1pux(path: &std::path::Path) {
+pub(super) fn fake_1pux(path: &std::path::Path) {
     let export = json!({"accounts": [{"vaults": [
         {"attrs": {"name": "个人"}, "items": [
             {"uuid": "a", "categoryUuid": "001",
