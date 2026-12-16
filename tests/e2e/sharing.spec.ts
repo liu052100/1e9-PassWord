@@ -227,4 +227,22 @@ test.describe("分组共享桌面界面", () => {
     await page.getByTestId("group-menu-share").click();
     await expect(page.getByTestId("share-awaiting-invites")).toContainText("尚未从其他主人设备同步到位");
   });
+
+  test("首次共享一打开窗口就显示主密码输入框，填好后一次生成邀请", async ({ page }) => {
+    await page.goto("/?mode=sync&share_scene=first_share");
+    await page.getByTestId(`sidebar-group-${YCC_ID}`).click({ button: "right" });
+    await page.getByTestId("group-menu-share").click();
+    const modal = page.getByTestId("share-group-modal");
+
+    // 不用先点一次被拒才出现输入框
+    const pw = modal.getByTestId("share-initial-password-input");
+    await expect(pw).toBeVisible();
+    await expect(modal.getByTestId("share-first-share-hint")).toContainText("只需一次");
+
+    await pw.fill("Fake-Master-2026!");
+    await modal.getByTestId("share-create-invite-btn").click();
+    await page.getByRole("button", { name: "确认放行" }).click();
+    await expect(modal.getByTestId("share-invited-once-box")).toBeVisible();
+    await expect(modal.getByTestId("share-initial-password-input")).toHaveCount(0);
+  });
 });

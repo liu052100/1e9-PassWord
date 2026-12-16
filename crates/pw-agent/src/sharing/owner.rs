@@ -601,12 +601,12 @@ impl Agent {
         }
         let mut state = lock(&self.state);
         self.check_epoch(epoch)?;
-        state
-            .as_mut()
-            .ok_or_else(AgentError::locked)?
-            .shares
-            .claim_rollback = claim_rollback;
-        Ok(ShareList { groups: out })
+        let u = state.as_mut().ok_or_else(AgentError::locked)?;
+        u.shares.claim_rollback = claim_rollback;
+        Ok(ShareList {
+            groups: out,
+            sharing_enabled: u.owner.is_some(),
+        })
     }
     async fn approve(
         &self,

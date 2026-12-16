@@ -246,6 +246,8 @@ describe("模拟后台下的前端共享场景覆盖", () => {
       clock: createManualClock("2026-12-15T10:00:00Z"),
       rng: createDeterministicRng(501)
     });
+    const before = await firstAgent.request({ type: "share_list" });
+    expect(before.type === "share_list" && before.sharing_enabled === false).toBe(true);
     const noPw = await firstAgent.request({
       type: "share_invite",
       group_id: YCC_ID,
@@ -262,6 +264,8 @@ describe("模拟后台下的前端共享场景覆盖", () => {
       current_password: "Fake-Master-2026!"
     });
     expect(withPw.type).toBe("share_invited");
+    const after = await firstAgent.request({ type: "share_list" });
+    expect(after.type === "share_list" && after.sharing_enabled === true).toBe(true);
 
     const outdatedAgent = createMockAgent({ mode: "sync", shareScenario: "outdated" });
     const outdated = await outdatedAgent.request({

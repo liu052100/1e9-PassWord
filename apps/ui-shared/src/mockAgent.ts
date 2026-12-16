@@ -105,6 +105,8 @@ export interface MockAgentOptions {
   clock?: Clock;
   rng?: Rng;
   shareScenario?: MockShareScenario;
+  /** status / hello 报告的 agent 版本（桌面测试用它模拟“后台程序版本不一致”）；缺省 0.1.0-mock */
+  agentVersion?: string;
   onConfirmHighSensitivity?: (info: HighSensitivityPromptInfo) => Promise<boolean>;
 }
 
@@ -312,6 +314,7 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
   ];
 
   const shareScenario: MockShareScenario = opts.shareScenario ?? "default";
+  const agentVersion = opts.agentVersion ?? "0.1.0-mock";
   let ownerIdentityEnabled = shareScenario !== "first_share";
   // 未完成的跨组移动：原条目编号 → 已建副本和目标分组
   const pendingMoves = new Map<string, { copyId: string; dest: string }>();
@@ -1075,7 +1078,7 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
   function currentStatus(): Response {
     return {
       type: "status",
-      agent_version: "0.1.0-mock",
+      agent_version: agentVersion,
       initialized,
       locked,
       mode: initialized ? mode : null,
@@ -1191,7 +1194,7 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
         defaultChannel = req.channel;
         return {
           type: "hello",
-          agent_version: "0.1.0-mock",
+          agent_version: agentVersion,
           protocol_version: PROTOCOL_VERSION,
           initialized,
           locked
@@ -2547,7 +2550,8 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
           if (req.type === "share_list") {
             return {
               type: "share_list",
-              groups: [...ownedShares.values()].map(toShareGroup)
+              groups: [...ownedShares.values()].map(toShareGroup),
+              sharing_enabled: ownerIdentityEnabled
             };
           }
 

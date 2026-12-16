@@ -1875,3 +1875,22 @@ async fn review2_unrelated_invite_does_not_consume_move_warning() {
     a.unlock().await;
     assert_move_warning(&a, id).await;
 }
+
+#[tokio::test]
+async fn share_list_reports_whether_sharing_is_enabled() {
+    let srv = TestServer::start().await;
+    let owner = Dev::new(470);
+    init_with_server(&owner, &srv).await;
+    let enabled = |r: Response| match r {
+        Response::ShareList(l) => l.sharing_enabled,
+        other => panic!("未取得共享列表：{other:?}"),
+    };
+    // 首次共享前就要告诉桌面先要主密码，免得点一次被拒才出输入框。
+    assert!(!enabled(owner.call(Request::ShareList).await));
+    let g = owner.default_group().await;
+    assert!(matches!(
+        invite(&owner, g, Role::Read).await,
+        Response::ShareInvited(_)
+    ));
+    assert!(enabled(owner.call(Request::ShareList).await));
+}

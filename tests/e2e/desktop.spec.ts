@@ -30,6 +30,20 @@ const peek = (page: Page, req: unknown) => page.evaluate((r) => window.__pwMockC
 
 
 test.describe("1e9-PassWord 桌面端完整用户流程 (Playwright E2E)", () => {
+  test("后台程序版本和桌面程序不一致时，解锁页和主界面都常驻提示重新安装", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.getByTestId("agent-version-mismatch")).toHaveCount(0);
+
+    await page.goto("/?scene=unlock&agent_version=0.1.0");
+    const notice = page.getByTestId("agent-version-mismatch");
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText("后台程序版本 0.1.0");
+    await expect(notice).toContainText("重新运行安装程序");
+
+    await page.goto("/?agent_version=0.1.0");
+    await expect(page.getByTestId("agent-version-mismatch")).toBeVisible();
+  });
+
   test("外观跟随系统、键盘切换、重载与字体重置", async ({ page }) => {
     await page.emulateMedia({ colorScheme: "light" });
     await page.goto("/");

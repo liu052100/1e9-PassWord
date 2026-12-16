@@ -523,6 +523,8 @@ export interface ShareGroup {
 
 export interface ShareList {
   groups: ShareGroup[];
+  /** 账户是否已启用分组共享；false 时首次邀请要带当前主密码。旧版 agent 不带。 */
+  sharing_enabled?: boolean;
 }
 
 export type ShareJoinStatus =

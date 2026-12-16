@@ -630,7 +630,10 @@ impl State {
                 pushed: 1,
                 at: t0(),
             }),
-            Request::ShareList => Response::ShareList(ShareList { groups: vec![] }),
+            Request::ShareList => Response::ShareList(ShareList {
+                groups: vec![],
+                sharing_enabled: false,
+            }),
             Request::ShareJoins => Response::ShareJoins {
                 joins: vec![ShareJoinState {
                     join_id: gid(8),

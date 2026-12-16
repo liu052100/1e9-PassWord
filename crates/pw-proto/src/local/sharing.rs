@@ -124,6 +124,10 @@ pub struct ShareGroup {
 pub struct ShareList {
     /// 按分组列出。
     pub groups: Vec<ShareGroup>,
+    /// 本账户是否已启用分组共享（有主人签名钥匙）。`false` 时首次 `share_invite` 必须带当前主密码，
+    /// 桌面据此一开始就显示密码框。旧版 agent 不带这个字段，按 `false` 解析。
+    #[serde(default)]
+    pub sharing_enabled: bool,
 }
 
 /// 只作用于本机对指定任务的尝试。

@@ -2014,7 +2014,11 @@ impl MockAgentCore {
                             .collect(),
                     })
                     .collect();
-                Response::ShareList(ShareList { groups })
+                Response::ShareList(ShareList {
+                    groups,
+                    // 模拟后台不模拟首次启用，主人身份一直视为已启用。
+                    sharing_enabled: true,
+                })
             }
             Request::ShareInvite(req) => {
                 if self.mode != Mode::Sync {

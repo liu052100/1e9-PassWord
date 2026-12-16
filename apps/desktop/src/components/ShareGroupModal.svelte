@@ -110,6 +110,8 @@
             pending: []
           };
         needsReunlock = false;
+        // 旧版 agent 不带 sharing_enabled，这时仍靠点击后报错再显示密码框
+        if (res.sharing_enabled !== undefined) needInitialPassword = !res.sharing_enabled;
       } else if (res.type === "error") {
         if (res.code === "reunlock_required") needsReunlock = true;
         errorBanner = res.message;
@@ -790,9 +792,12 @@
                       data-testid="share-initial-password-input"
                       disabled={busy || isRotating}
                       bind:value={initialPassword}
-                      placeholder="输入当前主密码以升级账户签名钥匙包…"
+                      placeholder="输入当前主密码…"
                     />
                   </div>
+                  <p style="margin:4px 0 0;font-size:var(--pw-text-xs);color:var(--pw-ink-3)" data-testid="share-first-share-hint">
+                    这个账户还没开启分组共享。首次共享要验证一次主密码，用来生成账户的共享签名钥匙；只需一次，以后共享其他分组不用再输。
+                  </p>
                 </div>
               {/if}
 

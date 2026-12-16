@@ -37,6 +37,7 @@
   } from "./lib/sharing";
   import { UPDATE_EDIT_BLOCKED_MSG } from "./lib/update";
   import { UpdateState } from "./lib/updateState.svelte";
+  import { agentVersionMismatchText } from "./lib/versionCheck";
   import { LOG_LIMIT } from "./lib/limits";
   import { collapsed, columns, compareValues, loadSort, menuKey, rowIndex, toggleCollapsed, toggleSort } from "./lib/vaultList";
   import ItemMenu from "./components/ItemMenu.svelte";
@@ -135,6 +136,10 @@
   let offlineError = $state("");
 
   let status = $state<StatusInfo | null>(null);
+  // 后台程序和桌面程序版本不一致（更新没装完、旧后台还在跑）时常驻提示，免得只看到“通道已关闭”
+  const versionNotice = $derived(
+    status ? agentVersionMismatchText(status.agent_version, update.currentVersion) : null
+  );
   let groups = $state<GroupSummary[]>([]);
   let ownedShares = $state<Record<string, ShareGroup>>({});
   let activeJoins = $state<ShareJoinState[]>([]);
@@ -857,7 +862,7 @@
 <svelte:window onkeydown={handleGlobalKeydown} />
 
 <div class="pw-app-stage">
-  <main class="pw-window-shell pw-window-shell--app pw-no-print" inert={helloModalOpen || confirmState !== null || anyShareModalOpen} aria-label="1e9-PassWord 桌面客户端主窗口">
+  <main class="pw-window-shell pw-window-shell--app pw-no-print" class:has-notice={versionNotice !== null} inert={helloModalOpen || confirmState !== null || anyShareModalOpen} aria-label="1e9-PassWord 桌面客户端主窗口">
     <!-- 顶部工具栏：左 程序标识 | 中 搜索整个密码库 | 右 新建 / 备份 / 锁定 -->
     <header class="pw-topbar" data-tauri-drag-region="deep">
       <div class="pw-topbar-left">
@@ -981,6 +986,12 @@
         {/if}
       </div>
     </header>
+
+    {#if versionNotice}
+      <div class="pw-banner pw-banner--amber pw-version-notice" role="alert" data-testid="agent-version-mismatch">
+        {versionNotice}
+      </div>
+    {/if}
 
     {#if screen !== "vault"}
       <section class="pw-main pw-entry" aria-label="密码库">

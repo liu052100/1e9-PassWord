@@ -10,6 +10,13 @@
   grid-template-rows: var(--pw-topbar-height) minmax(0, 1fr);
   background: var(--pw-surface-chrome);
 }
+/* 顶栏下的常驻提示（如后台程序版本不一致）占一行 */
+.pw-window-shell--app.has-notice {
+  grid-template-rows: var(--pw-topbar-height) auto minmax(0, 1fr);
+}
+.pw-version-notice {
+  margin: 6px 12px;
+}
 
 /* 窗口框架 */
 .pw-topbar {

@@ -259,6 +259,8 @@ function createMockBridge(
     mode: urlMode,
     channel: "desktop",
     shareScenario: shareSceneParam ?? undefined,
+    // 默认与桌面版本一致；agent_version=0.1.3 这类参数用来模拟更新没装完
+    agentVersion: params.get("agent_version") ?? MOCK_APP_VERSION,
     onConfirmHighSensitivity
   });
 

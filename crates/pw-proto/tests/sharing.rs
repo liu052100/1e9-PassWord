@@ -168,8 +168,11 @@ fn local_management_is_locked_and_redacted() {
     assert!(!format!("{link:?}").contains("dummy-secret"));
     wire::<Response>(
         json!({"type":"share_list","groups":[{"group_id":ID,"rotation_id":ID,"blocked_item_id":ID,"awaiting_invites":[ID],"confirm_recipients":[],"invites":[{"inv":ID,"role":"read","expires_at":TIME,"state":"open"}],"members":[],"pending":[
-        {"member_id":ID,"member_name":"我","role":"read","expires_at":TIME,"status":"reject_only"}]}]}),
+        {"member_id":ID,"member_name":"我","role":"read","expires_at":TIME,"status":"reject_only"}]}],"sharing_enabled":true}),
     );
+    // 旧版 agent 不带 sharing_enabled，按未启用解析，桌面退回到被拒后再要密码
+    let old: ShareList = serde_json::from_value(json!({"groups":[]})).unwrap();
+    assert!(!old.sharing_enabled);
     assert!(serde_json::from_value::<Request>(
         json!({"type":"share_approve","group_id":ID,"member_id":ID})
     )

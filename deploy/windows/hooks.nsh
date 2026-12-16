@@ -1,9 +1,9 @@
 !define PW_INTEGRATION "${__FILEDIR__}\integration.ps1"
 
-!macro PwIntegration Mode
+!macro PwIntegration Mode Extra
   InitPluginsDir
   File /oname=$PLUGINSDIR\pw-integration.ps1 "${PW_INTEGRATION}"
-  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\pw-integration.ps1" -Mode ${Mode} -Directory "$INSTDIR"'
+  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\pw-integration.ps1" -Mode ${Mode} -Directory "$INSTDIR" ${Extra}'
   Pop $0
   Pop $1
   ${If} $1 != ""
@@ -17,13 +17,14 @@
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
-  !insertmacro PwIntegration Prepare
+  !insertmacro PwIntegration Prepare ""
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
-  !insertmacro PwIntegration Install
+  ; Verify the installed pw.exe is this version instead of leaving a half-updated install.
+  !insertmacro PwIntegration Install "-Version ${VERSION}"
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  !insertmacro PwIntegration Remove
+  !insertmacro PwIntegration Remove ""
 !macroend
