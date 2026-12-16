@@ -378,18 +378,34 @@ async fn download_with(
     mut progress: impl FnMut(Progress),
     get: impl AsyncFn(&str, Duration) -> Result<Response, String>,
 ) -> Result<Verified, String> {
-    if let Some(url) = &asset.mirror_url {
-        if let Ok(verified) = download_from(asset, url, key, tmp, &mut progress, &get).await {
-            return Ok(verified);
+    let Some(mirror) = &asset.mirror_url else {
+        return download_from(asset, &asset.url, key, tmp, progress, &get).await;
+    };
+    // 镜像和 GitHub 同时下，先下完且验签通过的那份胜出，另一份随即取消（临时目录随之删除）。
+    // 同步服务器带宽可能比用户到 GitHub 的线路还慢，固定先后会拖慢一部分用户。
+    // 两路进度只报下得多的那一路，进度条不来回跳。
+    // 用 Mutex 而不是 RefCell：桌面的 Tauri 命令要求整个 future 可跨线程。
+    let shown = std::sync::Mutex::new((&mut progress, 0u64));
+    let report = |p: Progress| {
+        let mut shown = shown.lock().unwrap_or_else(|e| e.into_inner());
+        if p.stage != "download" || p.downloaded >= shown.1 {
+            shown.1 = p.downloaded;
+            (shown.0)(p);
         }
-        // 等待 GitHub 响应时也要清掉镜像的进度和验签状态。
-        progress(Progress {
-            stage: "download",
-            downloaded: 0,
-            total: None,
-        });
+    };
+    let from_mirror = download_from(asset, mirror, key, tmp, &report, &get);
+    let from_github = download_from(asset, &asset.url, key, tmp, &report, &get);
+    tokio::pin!(from_mirror, from_github);
+    tokio::select! {
+        r = &mut from_mirror => match r {
+            Ok(v) => Ok(v),
+            Err(_) => from_github.await,
+        },
+        r = &mut from_github => match r {
+            Ok(v) => Ok(v),
+            Err(e) => from_mirror.await.map_err(|_| e),
+        },
     }
-    download_from(asset, &asset.url, key, tmp, progress, &get).await
 }
 
 async fn download_from(

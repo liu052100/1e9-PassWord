@@ -337,7 +337,7 @@
 <h3 class="pw-card-title">签名与校验</h3>
 <div class="pw-card pw-about-note-card">
   <p class="pw-about-note">
-    同步模式优先从同步服务器下载安装包，下载或验证失败时会从 GitHub Releases 重新下载。每次下载后都用内置公钥验证 minisign 签名，只有签名有效且版本与确认的新版一致时才会安装。
+    同步模式同时从同步服务器和 GitHub Releases 下载安装包，用先下完且验证通过的那份。每次下载后都用内置公钥验证 minisign 签名，只有签名有效且版本与确认的新版一致时才会安装。
   </p>
 </div>
 

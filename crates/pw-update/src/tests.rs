@@ -243,7 +243,7 @@ async fn ignore_invalid_mirror_roots() {
 }
 
 #[tokio::test]
-async fn try_mirror_first_and_restart_after_any_failure() {
+async fn download_from_mirror_and_github_at_once_and_keep_the_first_verified() {
     let tmp = tempfile::tempdir().unwrap();
     let info = check_with(
         "1.0.0",
@@ -254,73 +254,82 @@ async fn try_mirror_first_and_restart_after_any_failure() {
         async |_, _| Ok(response(manifest("1.3.0").to_string())),
     )
     .await;
-    for case in [
-        "ok",
-        "offline",
-        "404",
-        "short",
-        "tampered",
-        "both-fail",
-        "version",
+    // (镜像的表现, GitHub 的表现)；pending = 一直不返回，later = 稍后成功
+    for (mirror, github) in [
+        ("ok", "pending"),
+        ("pending", "ok"),
+        ("offline", "later"),
+        ("404", "later"),
+        ("short", "later"),
+        ("tampered", "later"),
+        ("later", "fail"),
+        ("offline", "fail"),
+        ("version", "version"),
     ] {
         let mut asset = info.asset().unwrap().clone();
-        if case == "version" {
+        if mirror == "version" {
             asset.version = "1.4.0".into();
         }
         let calls = std::cell::RefCell::new(Vec::new());
         let mut events = Vec::new();
-        let result = download_with(
-            &asset,
-            KEY,
-            tmp.path(),
-            |p| events.push(p),
-            async |url, _| {
-                calls.borrow_mut().push(url.to_owned());
-                if url == asset.url {
-                    if case == "both-fail" {
-                        return Err("GitHub 不可用".into());
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            download_with(
+                &asset,
+                KEY,
+                tmp.path(),
+                |p| events.push(p),
+                async |url, _| {
+                    calls.borrow_mut().push(url.to_owned());
+                    let mode = if url == asset.url {
+                        github
+                    } else {
+                        assert_eq!(url, MIRROR_PACKAGE);
+                        mirror
+                    };
+                    match mode {
+                        "pending" => std::future::pending().await,
+                        "later" => {
+                            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                            Ok(response(BODY))
+                        }
+                        "fail" => Err("GitHub 不可用".into()),
+                        "offline" => Err("无法连接更新服务器".into()),
+                        "404" => Ok(http::Response::builder()
+                            .status(404)
+                            .body(reqwest::Body::from(BODY))
+                            .unwrap()
+                            .into()),
+                        "short" => Ok(http::Response::builder()
+                            .header("content-length", 15)
+                            .body(reqwest::Body::from(BODY))
+                            .unwrap()
+                            .into()),
+                        "tampered" => Ok(response("fake installeR")),
+                        _ => Ok(response(BODY)),
                     }
-                    return Ok(response(BODY));
-                }
-                assert_eq!(url, MIRROR_PACKAGE);
-                match case {
-                    "ok" | "version" => Ok(response(BODY)),
-                    "offline" => Err("无法连接更新服务器".into()),
-                    "404" => Ok(http::Response::builder()
-                        .status(404)
-                        .body(reqwest::Body::from(BODY))
-                        .unwrap()
-                        .into()),
-                    "short" => Ok(http::Response::builder()
-                        .header("content-length", 15)
-                        .body(reqwest::Body::from(BODY))
-                        .unwrap()
-                        .into()),
-                    _ => Ok(response("fake installeR")),
-                }
-            },
+                },
+            ),
         )
-        .await;
-        if case == "ok" {
-            assert_eq!(calls.into_inner(), [MIRROR_PACKAGE]);
-        } else {
-            assert_eq!(calls.into_inner(), [MIRROR_PACKAGE, &asset.url]);
+        .await
+        .unwrap_or_else(|_| panic!("{mirror}/{github}: 没有等先完成的那一路"));
+        assert_eq!(calls.borrow().len(), 2, "{mirror}/{github}: 两路都要发起");
+        match (mirror, github) {
+            ("offline", "fail") => assert_eq!(result.err().as_deref(), Some("GitHub 不可用")),
+            ("version", _) => assert!(result.err().unwrap().contains("版本号")),
+            _ => assert_eq!(std::fs::read(result.unwrap().path()).unwrap(), BODY),
         }
-        if case == "both-fail" {
-            assert_eq!(result.err().as_deref(), Some("GitHub 不可用"));
-            let reset = events.last().unwrap();
-            assert_eq!((reset.stage, reset.downloaded), ("download", 0));
-        } else if case == "version" {
-            assert!(result.err().unwrap().contains("版本号"));
-            assert_eq!(events.iter().filter(|p| p.stage == "verify").count(), 2);
-        } else {
-            assert_eq!(std::fs::read(result.unwrap().path()).unwrap(), BODY);
-        }
-        if case == "tampered" {
-            assert!(events.windows(2).any(|pair| pair[0].stage == "verify"
-                && pair[1].stage == "download"
-                && pair[1].downloaded == 0));
-        }
+        // 下载进度不倒退
+        let downloads: Vec<_> = events
+            .iter()
+            .filter(|p| p.stage == "download")
+            .map(|p| p.downloaded)
+            .collect();
+        assert!(
+            downloads.windows(2).all(|w| w[0] <= w[1]),
+            "{mirror}/{github}"
+        );
+        // 输掉的那份和失败的都不留临时目录
         assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
 }
