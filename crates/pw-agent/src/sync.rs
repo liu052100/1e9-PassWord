@@ -66,7 +66,7 @@ impl Agent {
             if !self.has_links()? {
                 return Err(AgentError::wrong_mode("本地模式不需要同步"));
             }
-            self.sync_members().await;
+            self.sync_members(false).await;
             return Ok(SyncResult {
                 pulled: 0,
                 pushed: 0,
@@ -75,13 +75,13 @@ impl Agent {
         }
         let result = {
             let _g = self.sync_gate.lock().await;
-            self.sync_guarded().await
+            self.sync_guarded(false).await
         };
-        self.sync_members().await;
+        self.sync_members(false).await;
         result
     }
-    pub(crate) async fn sync_guarded(&self) -> AgentResult<SyncResult> {
-        let res = self.sync_inner().await;
+    pub(crate) async fn sync_guarded(&self, background: bool) -> AgentResult<SyncResult> {
+        let res = self.sync_inner(background).await;
         lock(&self.runtime).sync_error = res.as_ref().err().map(|e| e.to_string());
         if let Err(e) = &res {
             tracing::warn!("同步失败：{e}");
@@ -89,7 +89,7 @@ impl Agent {
         res
     }
 
-    async fn sync_inner(&self) -> AgentResult<SyncResult> {
+    async fn sync_inner(&self, background: bool) -> AgentResult<SyncResult> {
         let remote = self.remote()?;
         let modern = self.negotiate(remote.as_ref()).await?;
         self.refresh_keyset(remote.as_ref()).await?;
@@ -109,7 +109,9 @@ impl Agent {
                     .remember_shares(&lock(&self.store), groups)?;
                 self.convert_moves()?;
             }
-            let (n, conflict) = self.push(remote.as_ref(), modern).await?;
+            let (n, conflict) = self
+                .push(remote.as_ref(), modern, background && round == 1)
+                .await?;
             pushed += n;
             if !self.finish_converted()? && !conflict {
                 break;
@@ -191,6 +193,13 @@ impl Agent {
                     && (resp.more || !resp.changes.is_empty() || !resp.purged.is_empty()))
             {
                 return Err(rollback("同步游标未前进".into()));
+            }
+            if groups.is_some_and(|v| !v.is_empty()) && !resp.changes.is_empty() {
+                if let Ok(devices) = remote.list_devices().await {
+                    let mut st = lock(&self.state);
+                    let u = st.as_mut().ok_or_else(AgentError::locked)?;
+                    u.shares.devices = devices.into_iter().map(|d| (d.id, d.name)).collect();
+                }
             }
             let missing = {
                 let store = lock(&self.store);
@@ -411,7 +420,12 @@ impl Agent {
     }
 
     /// 推送发件箱。返回 (推上去的版本数, 是否遇到冲突)。
-    async fn push(&self, remote: &dyn Remote, modern: bool) -> AgentResult<(u64, bool)> {
+    async fn push(
+        &self,
+        remote: &dyn Remote,
+        modern: bool,
+        background: bool,
+    ) -> AgentResult<(u64, bool)> {
         let rows = lock(&self.store).pending()?;
         let mut pushed = 0;
         let mut uploaded: HashSet<Uuid> = HashSet::new();
@@ -427,7 +441,11 @@ impl Agent {
                 })?;
                 continue;
             }
-            if modern && row.kind == RecordKind::ItemKey || blocked.contains(&row.group_id) {
+            if modern && row.kind == RecordKind::ItemKey
+                || blocked.contains(&row.group_id)
+                || background
+                    && self.with_state(|u| Ok(u.shares.waiting(row.group_id, self.now())))?
+            {
                 continue;
             }
             if modern
@@ -486,6 +504,9 @@ impl Agent {
             match remote.put_version(row.record_id, &req).await {
                 Ok(_) => {
                     acknowledge(&lock(&self.store), &row, &req)?;
+                    if let Some(u) = lock(&self.state).as_mut() {
+                        u.shares.reset_retry(row.group_id);
+                    }
                     if row.kind == RecordKind::ShareLink {
                         lock(&self.store).meta_del(&format!("local:{}", row.record_id))?;
                     }
@@ -536,6 +557,11 @@ impl Agent {
             }
         }
         if let Some(e) = error {
+            if let Some(u) = lock(&self.state).as_mut() {
+                for g in blocked {
+                    u.shares.retry_later(g, self.now());
+                }
+            }
             return Err(e.into());
         }
         Ok((pushed, retry))

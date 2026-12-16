@@ -341,7 +341,7 @@ impl Agent {
             self.enable(remote.http()?, r.current_password.as_ref(), epoch)
                 .await?;
         }
-        self.sync_guarded().await?;
+        self.sync_guarded(false).await?;
         let (req, url, k, private) = self.with_state(|u| {
             let db = lock(&self.store);
             let mut rng = lock(&self.rng);

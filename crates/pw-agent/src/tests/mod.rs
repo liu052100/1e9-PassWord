@@ -451,6 +451,12 @@ pub(crate) struct ShareFault {
     pub staged: std::sync::Mutex<Vec<String>>,
     pub deny: std::sync::atomic::AtomicBool,
     pub tamper: std::sync::atomic::AtomicBool,
+    pub bad_members: std::sync::atomic::AtomicUsize,
+    pub bad_card: std::sync::atomic::AtomicBool,
+    pub bad_reveal: std::sync::atomic::AtomicBool,
+    pub pulls: std::sync::atomic::AtomicUsize,
+    pub stale: std::sync::atomic::AtomicBool,
+    pub quota: std::sync::atomic::AtomicBool,
     pub reject_write: std::sync::atomic::AtomicBool,
 }
 async fn share_failure(
@@ -472,10 +478,59 @@ async fn share_failure(
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     }
+    if path.starts_with("/v1/shared/blobs/") && f.quota.load(SeqCst) {
+        return (
+            StatusCode::INSUFFICIENT_STORAGE,
+            axum::Json(pw_proto::api::ErrorResponse::new(
+                pw_proto::api::ErrorCode::InsufficientStorage,
+                "quota",
+            )),
+        )
+            .into_response();
+    }
     if path.starts_with("/v1/shared/records/") && f.reject_write.load(SeqCst) {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
+    if path.starts_with("/v1/shared/records/") && f.stale.swap(false, SeqCst) {
+        return (StatusCode::CONFLICT, axum::Json(serde_json::json!({"error":{"code":"gk_stale","message":"stale"},"current_gk_version":999}))).into_response();
+    }
+    if path == "/v1/shares" && f.bad_members.load(SeqCst) != 0 {
+        let resp = next.run(r).await;
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let mut p: pw_proto::api::ListSharesResponse = serde_json::from_slice(&body).unwrap();
+        if f.bad_members.load(SeqCst) == 1 {
+            p.groups[0].members.clear();
+        } else {
+            let m = &mut p.groups[0].members[0];
+            m.status = pw_proto::api::MemberStatus::Active;
+            m.share_version -= 1;
+        }
+        return axum::Json(p).into_response();
+    }
+    if path.starts_with("/v1/shares/invites/") && f.bad_card.load(SeqCst) {
+        let resp = next.run(r).await;
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let mut p: pw_proto::api::InviteCard = serde_json::from_slice(&body).unwrap();
+        p.owner_card = pw_core::encoding::Base64Url::new(vec![0; 64]);
+        return axum::Json(p).into_response();
+    }
+    if path.starts_with("/v1/shares/claims/") && f.bad_reveal.load(SeqCst) {
+        let resp = next.run(r).await;
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let mut p: pw_proto::api::ClaimStatus = serde_json::from_slice(&body).unwrap();
+        if let pw_proto::api::ClaimStatus::Pending { ref mut nonce, .. } = p {
+            nonce[0] ^= 1;
+        }
+        return axum::Json(p).into_response();
+    }
     if path == "/v1/shared/changes" {
+        f.pulls.fetch_add(1, SeqCst);
         if f.deny.load(SeqCst) {
             return StatusCode::UNAUTHORIZED.into_response();
         }

@@ -50,12 +50,13 @@ impl Agent {
             if let Ok(_guard) = self.share_gate.try_lock() {
                 let _ = self.joins().await;
             }
-            if self.mode() != Some(Mode::Sync) || !self.sync_due() {
-                self.sync_members().await;
+            if self.mode() == Some(Mode::Sync) && self.sync_due() {
+                let _guard = self.sync_gate.lock().await;
+                if self.is_unlocked() {
+                    let _ = self.sync_guarded(true).await;
+                }
             }
-        }
-        if self.mode() == Some(Mode::Sync) && self.is_unlocked() && self.sync_due() {
-            let _ = self.sync_now().await;
+            self.sync_members(true).await;
         }
     }
 

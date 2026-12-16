@@ -9,7 +9,7 @@ impl Agent {
         if self.with_state(|u| Ok(u.shares.links.contains_key(&g)))? {
             self.sync_link(g).await?;
         } else if self.mode() == Some(Mode::Sync) {
-            self.sync_guarded().await?;
+            self.sync_guarded(false).await?;
         }
         Ok(())
     }

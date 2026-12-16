@@ -27,9 +27,12 @@ pub(crate) mod owner;
 #[derive(Default)]
 pub(crate) struct Shares {
     pub owned: Vec<OwnedShare>,
+    pub devices: HashMap<Uuid, String>,
     pub known: HashMap<Uuid, bool>,
     pub links: HashMap<Uuid, member::Cache>,
+    pub unavailable: HashMap<Uuid, SharedGroupStatus>,
     previews: HashMap<Uuid, join::Preview>,
+    retry: HashMap<Uuid, (u8, DateTime<Utc>)>,
 }
 pub(crate) fn rollback() -> AgentError {
     AgentError::new(
@@ -86,6 +89,19 @@ fn shared(g: &OwnedShare) -> bool {
         || !g.invites.is_empty()
         || !g.pending.is_empty()
         || g.members.iter().any(|m| m.status == MemberStatus::Active)
+}
+impl Shares {
+    pub fn waiting(&self, g: Uuid, now: DateTime<Utc>) -> bool {
+        self.retry.get(&g).is_some_and(|(_, at)| *at > now)
+    }
+    pub fn retry_later(&mut self, g: Uuid, now: DateTime<Utc>) {
+        let step = self.retry.get(&g).map_or(0, |(n, _)| (*n + 1).min(6));
+        self.retry
+            .insert(g, (step, now + Duration::seconds(5 << step)));
+    }
+    pub fn reset_retry(&mut self, g: Uuid) {
+        self.retry.remove(&g);
+    }
 }
 impl Unlocked {
     pub fn remember_shares(&mut self, db: &Store, groups: Vec<OwnedShare>) -> AgentResult<()> {

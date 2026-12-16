@@ -224,6 +224,7 @@ fn erase(a: &Agent, id: Uuid) -> AgentResult<()> {
     Ok(())
 }
 fn remove(u: &mut Unlocked, g: Uuid) {
+    u.shares.reset_retry(g);
     u.shares.links.remove(&g);
     u.groups.remove(&g);
     u.items.retain(|_, s| s.group_id != g);
@@ -502,16 +503,21 @@ async fn pages(remote: &dyn Remote, mut since: u64) -> AgentResult<api::SharedCh
 
 impl Agent {
     pub(crate) fn has_links(&self) -> AgentResult<bool> {
-        self.with_state(|u| Ok(!u.shares.links.is_empty()))
+        self.with_state(|u| Ok(!u.shares.links.is_empty() || !u.shares.unavailable.is_empty()))
     }
     pub(crate) fn load_links(&self) -> AgentResult<Vec<Uuid>> {
         let mut st = lock(&self.state);
         let u = st.as_mut().ok_or_else(AgentError::locked)?;
         let main = lock(&self.store);
+        u.shares.unavailable.clear();
         for record in main.records_of_kind(Kind::ShareLink)? {
             let id = record.record_id;
             let row = latest(&main, id)?;
-            let link = open_link(&u.amk, u.account_id(), id, row.version, &row.ciphertext)?;
+            let Ok(link) = open_link(&u.amk, u.account_id(), id, row.version, &row.ciphertext)
+            else {
+                tracing::warn!("共享连接 {id} 校验失败");
+                continue;
+            };
             let ShareLink::Active(l) = link else {
                 if let Some(g) = u
                     .shares
@@ -521,7 +527,9 @@ impl Agent {
                 {
                     remove(u, g);
                 }
-                erase(self, id)?;
+                if erase(self, id).is_err() {
+                    tracing::warn!("共享连接 {id} 的缓存清理失败，下次重试");
+                }
                 continue;
             };
             let g = l.group_id;
@@ -529,17 +537,6 @@ impl Agent {
                 c.status.local_only = main.meta_get(&format!("local:{id}"))?.is_some();
                 continue;
             }
-            if u.groups.contains_key(&g) || u.shares.links.contains_key(&g) {
-                return Err(conflict());
-            }
-            let db = Store::open(&cache_path(self, id))?;
-            check_ids(u, &main, g, &db)?;
-            let cached = if db.meta_get(meta::CURSOR)?.is_some() {
-                let (grant, keys) = history(&db, &l)?;
-                Some(view(&db, &l, keys, grant)?)
-            } else {
-                None
-            };
             let status = SharedGroupStatus {
                 group_id: g,
                 link_id: id,
@@ -548,6 +545,38 @@ impl Agent {
                 local_only: main.meta_get(&format!("local:{id}"))?.is_some(),
                 last_sync_at: None,
                 error: None,
+            };
+            let load = || -> AgentResult<_> {
+                if u.groups.contains_key(&g)
+                    || u.shares.links.contains_key(&g)
+                    || main.record(g)?.is_some()
+                {
+                    return Err(conflict());
+                }
+                let db = Store::open(&cache_path(self, id))?;
+                check_ids(u, &main, g, &db)?;
+                let cached = if db.meta_get(meta::CURSOR)?.is_some()
+                    && main.meta_get(&format!("recheck:{id}"))?.is_none()
+                {
+                    let (grant, keys) = history(&db, &l)?;
+                    Some(view(&db, &l, keys, grant)?)
+                } else {
+                    None
+                };
+                Ok((db, cached))
+            };
+            let (db, cached) = match load() {
+                Ok(v) => v,
+                Err(e) => {
+                    u.shares.unavailable.insert(
+                        id,
+                        SharedGroupStatus {
+                            error: Some(e.code().cloned().unwrap_or(LocalErrorCode::Conflict)),
+                            ..status
+                        },
+                    );
+                    continue;
+                }
             };
             u.shares.links.insert(
                 g,
@@ -652,6 +681,27 @@ impl Agent {
     }
     pub(super) async fn leave(&self, caller: &Caller, r: ShareLeaveRequest) -> AgentResult<()> {
         let epoch = self.epoch();
+        if r.force_local
+            && self.with_state(|u| Ok(u.shares.unavailable.contains_key(&r.link_id)))?
+        {
+            self.confirm(
+                caller,
+                "仅本机强制退出，未发修改会丢失，主人端令牌仍可能有效，其他设备不退出".into(),
+            )
+            .await?;
+            let mut st = lock(&self.state);
+            self.check_epoch(epoch)?;
+            let u = st.as_mut().ok_or_else(AgentError::locked)?;
+            let db = lock(&self.store);
+            if !u.shares.unavailable.contains_key(&r.link_id)
+                || latest(&db, r.link_id)?.version != 1
+            {
+                return Err(conflict());
+            }
+            save_link(u, &db, r.link_id, &ShareLink::Left, self, true)?;
+            u.shares.unavailable.remove(&r.link_id);
+            return erase(self, r.link_id);
+        }
         let (g, gate) = self.with_state(|u| {
             u.shares
                 .links
@@ -704,12 +754,19 @@ impl Agent {
         }
         self.finish_leave(g, false)
     }
-    pub(crate) async fn sync_members(&self) {
+    pub(crate) async fn sync_members(&self, background: bool) {
         let Ok(groups) = self.load_links() else {
             return;
         };
         let mut jobs = tokio::task::JoinSet::new();
         for g in groups {
+            if background
+                && self
+                    .with_state(|u| Ok(u.shares.waiting(g, self.now())))
+                    .unwrap_or(true)
+            {
+                continue;
+            }
             if let Some(agent) = self.weak.upgrade() {
                 jobs.spawn(async move {
                     let _ = agent.sync_link(g).await;
@@ -726,21 +783,31 @@ impl Agent {
         let mut cancelled = self.cancel.subscribe();
         self.check_epoch(epoch)?;
         let result = tokio::select! {
-        _=cancelled.changed()=>return Err(AgentError::locked()),
-        r=tokio::time::timeout(std::time::Duration::from_secs(30),self.sync_cache(g,epoch))=>r.unwrap_or_else(|_|Err(AgentError::new(LocalErrorCode::ServerUnreachable,"共享同步超时")))
+            _ = cancelled.changed() => return Err(AgentError::locked()),
+            r = tokio::time::timeout(std::time::Duration::from_secs(30), self.sync_cache(g, epoch)) =>
+                r.unwrap_or_else(|_| Err(AgentError::new(LocalErrorCode::ServerUnreachable, "共享同步超时")))
         };
-        if let Err(e) = &result {
-            if let Some(c) = lock(&self.state)
-                .as_mut()
-                .and_then(|u| u.shares.links.get_mut(&g))
-            {
-                c.status.error = Some(e.code().cloned().unwrap_or(LocalErrorCode::Conflict));
+        if let Some(u) = lock(&self.state).as_mut() {
+            if let Some(c) = u.shares.links.get_mut(&g) {
+                if let Err(e) = &result {
+                    c.status.error = Some(e.code().cloned().unwrap_or(LocalErrorCode::Conflict));
+                    if e.code() != Some(&LocalErrorCode::TokenRevoked) {
+                        u.shares.retry_later(g, self.now());
+                    }
+                } else {
+                    u.shares.reset_retry(g);
+                }
             }
         }
         result
     }
-    async fn sync_cache(&self, g: Uuid, epoch: u64) -> AgentResult<()> {
-        let (remote, cursor) = self.with_state(|u| {
+    async fn pull_cache(
+        &self,
+        g: Uuid,
+        epoch: u64,
+        remote: &dyn Remote,
+    ) -> AgentResult<Option<(Vec<VersionRow>, u64)>> {
+        let cursor = self.with_state(|u| {
             let c = u.shares.links.get(&g).ok_or_else(conflict)?;
             if let Some((_, at)) = c.db.meta_json::<(u8, DateTime<Utc>)>("unauthorized")? {
                 if self.now() - at < Duration::seconds(30) {
@@ -750,12 +817,9 @@ impl Agent {
                     ));
                 }
             }
-            Ok((
-                self.member_remote(&c.link.origin, &c.link.token),
-                c.db.meta_json(meta::CURSOR)?.unwrap_or(0),
-            ))
+            Ok(c.db.meta_json(meta::CURSOR)?.unwrap_or(0))
         })?;
-        let response = pages(remote.as_ref(), cursor).await;
+        let response = pages(remote, cursor).await;
         self.check_epoch(epoch)?;
         let revoked = self.with_state(|u| {
             let c = u.shares.links.get(&g).ok_or_else(conflict)?;
@@ -774,7 +838,7 @@ impl Agent {
             }
         })?;
         if revoked {
-            return self.finish_leave(g, false);
+            return self.finish_leave(g, false).map(|_| None);
         }
         let resp = response?;
         let missing = self.with_state(|u| {
@@ -801,8 +865,9 @@ impl Agent {
             let c = u.shares.links.get(&g).ok_or_else(conflict)?;
             let Some(v) = apply(self, u, c, &resp, files)? else {
                 drop(st);
-                return self.finish_leave(g, false);
+                return self.finish_leave(g, false).map(|_| None);
             };
+            lock(&self.store).meta_del(&format!("recheck:{}", c.status.link_id))?;
             publish(u, g, v)?;
             let c = &u.shares.links[&g];
             let rows = c.db.pending()?;
@@ -811,43 +876,73 @@ impl Agent {
             }
             rows
         };
-        for r in rows.iter().filter(|r| r.kind == Kind::Item) {
-            self.check_epoch(epoch)?;
-            let req = self.with_state(|u| {
-                package(
-                    u,
-                    &u.shares.links.get(&g).ok_or_else(conflict)?.db,
-                    r,
-                    resp.gk_version,
-                    true,
-                )
-            })?;
-            for b in &r.blob_ids {
-                let blob = self.with_state(|u| {
-                    let db = &u.shares.links.get(&g).ok_or_else(conflict)?.db;
-                    if db.blob_uploaded(*b)? {
-                        Ok(None)
-                    } else {
-                        db.blob(*b)
-                    }
+        Ok(Some((rows, resp.gk_version)))
+    }
+
+    async fn sync_cache(&self, g: Uuid, epoch: u64) -> AgentResult<()> {
+        let remote = self.with_state(|u| {
+            let c = u.shares.links.get(&g).ok_or_else(conflict)?;
+            Ok(self.member_remote(&c.link.origin, &c.link.token))
+        })?;
+        'refresh: for round in 0..=1 {
+            let Some((rows, generation)) = self.pull_cache(g, epoch, remote.as_ref()).await? else {
+                return Ok(());
+            };
+            for r in rows.iter().filter(|r| r.kind == Kind::Item) {
+                self.check_epoch(epoch)?;
+                let req = self.with_state(|u| {
+                    package(
+                        u,
+                        &u.shares.links.get(&g).ok_or_else(conflict)?.db,
+                        r,
+                        generation,
+                        true,
+                    )
                 })?;
-                if let Some(data) = blob {
-                    remote.http()?.upload_member_blob(*b, data).await?;
-                    self.with_state(|u| {
-                        u.shares
-                            .links
-                            .get(&g)
-                            .ok_or_else(conflict)?
-                            .db
-                            .mark_blob_uploaded(*b)
+                for b in &r.blob_ids {
+                    let blob = self.with_state(|u| {
+                        let db = &u.shares.links.get(&g).ok_or_else(conflict)?.db;
+                        if db.blob_uploaded(*b)? {
+                            Ok(None)
+                        } else {
+                            db.blob(*b)
+                        }
                     })?;
+                    if let Some(data) = blob {
+                        remote.http()?.upload_member_blob(*b, data).await?;
+                        self.with_state(|u| {
+                            u.shares
+                                .links
+                                .get(&g)
+                                .ok_or_else(conflict)?
+                                .db
+                                .mark_blob_uploaded(*b)
+                        })?;
+                    }
                 }
+                self.check_epoch(epoch)?;
+                if let Err(e) = remote.http()?.member_write(r.record_id, &req).await {
+                    match e {
+                        RemoteError::Api { status: 403, .. } => {
+                            self.pull_cache(g, epoch, remote.as_ref()).await?;
+                        }
+                        RemoteError::VersionConflict(_)
+                        | RemoteError::Api {
+                            code:
+                                ErrorCode::ShareStateChanged
+                                | ErrorCode::GkStale
+                                | ErrorCode::GroupRotating,
+                            ..
+                        } if round == 0 => continue 'refresh,
+                        _ => {}
+                    }
+                    return Err(e.into());
+                }
+                self.with_state(|u| {
+                    acknowledge(&u.shares.links.get(&g).ok_or_else(conflict)?.db, r, &req)
+                })?;
             }
-            self.check_epoch(epoch)?;
-            remote.http()?.member_write(r.record_id, &req).await?;
-            self.with_state(|u| {
-                acknowledge(&u.shares.links.get(&g).ok_or_else(conflict)?.db, r, &req)
-            })?;
+            break;
         }
         Ok(())
     }

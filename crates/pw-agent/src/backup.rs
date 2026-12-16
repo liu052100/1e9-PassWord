@@ -471,6 +471,9 @@ impl Agent {
                 store.clear_records()?;
                 let mut rows: Vec<VersionRow> = Vec::new();
                 for rec in &file.records {
+                    if rec.kind == pw_core::record::RecordKind::ShareLink {
+                        store.meta_set(&format!("recheck:{}", rec.record_id), "1")?;
+                    }
                     for v in &rec.versions {
                         rows.push(VersionRow {
                             record_id: rec.record_id,
@@ -526,6 +529,9 @@ impl Agent {
             *st = Some(loaded);
         }
         *self.join.lock().await = None;
+        if self.load_links().is_err() {
+            tracing::warn!("恢复后部分共享连接尚不可用");
+        }
         self.notify.notify_one();
         let records = file.records.len() as u64;
         let blobs = file.blobs.len() as u64;

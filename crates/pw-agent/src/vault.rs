@@ -187,6 +187,24 @@ impl Unlocked {
     pub fn reload(&mut self, store: &Store) -> AgentResult<()> {
         let acct = self.account_id();
         self.revision = Arc::new(());
+        // 主库新拉入的编号优先，冲突的外部缓存留在磁盘等待处理。
+        let mut conflicts = Vec::new();
+        for (g, cache) in &self.shares.links {
+            for r in cache.db.all_records()? {
+                if store.record(r.record_id)?.is_some() {
+                    conflicts.push(*g);
+                    break;
+                }
+            }
+        }
+        for g in conflicts {
+            if let Some(mut cache) = self.shares.links.remove(&g) {
+                cache.status.error = Some(pw_proto::local::LocalErrorCode::Conflict);
+                self.shares
+                    .unavailable
+                    .insert(cache.status.link_id, cache.status);
+            }
+        }
         self.groups.retain(|g, _| self.shares.links.contains_key(g));
         self.items
             .retain(|_, s| self.shares.links.contains_key(&s.group_id));
@@ -404,13 +422,16 @@ impl Unlocked {
         store: &Store,
         pending: bool,
         group_id: Uuid,
-        item: Item,
+        mut item: Item,
         now: DateTime<Utc>,
         rng: &mut AgentRng,
     ) -> AgentResult<ItemSaved> {
         self.check_item(group_id, None, &item)?;
         let acct = self.account_for(group_id);
-        let pending = pending || self.shares.links.contains_key(&group_id);
+        let member = self.shares.links.get(&group_id);
+        let pending = pending || member.is_some();
+        let device = member.map_or(self.device_id, |c| c.link.member_id);
+        item.updated_by_device = device;
         let store = self.database(store, group_id);
         let id = new_id(rng);
         let ik = ItemKey::generate(rng);
@@ -422,7 +443,7 @@ impl Unlocked {
             group_id,
             ciphertext: wrap_item_key(gk, acct, group_id, id, &ik, rng),
             trashed: false,
-            device_id: Some(self.device_id),
+            device_id: Some(device),
             created_at: now,
             blob_ids: vec![],
         };
@@ -433,7 +454,7 @@ impl Unlocked {
             group_id,
             ciphertext: seal_item(&ik, acct, group_id, id, 1, &item, rng)?,
             trashed: item.trashed,
-            device_id: Some(self.device_id),
+            device_id: Some(device),
             created_at: now,
             blob_ids: item.blob_ids(),
         };
@@ -463,7 +484,7 @@ impl Unlocked {
         store: &Store,
         pending: bool,
         id: Uuid,
-        item: Item,
+        mut item: Item,
         group_id: Uuid,
         now: DateTime<Utc>,
         rng: &mut AgentRng,
@@ -474,8 +495,10 @@ impl Unlocked {
         }
         self.check_item(group_id, Some(&old.item), &item)?;
         let acct = self.account_for(group_id);
-        let device = self.device_id;
-        let pending = pending || self.shares.links.contains_key(&group_id);
+        let member = self.shares.links.get(&group_id);
+        let pending = pending || member.is_some();
+        let device = member.map_or(self.device_id, |c| c.link.member_id);
+        item.updated_by_device = device;
         let store = self.database(store, group_id);
         let (cur_group, cur_trashed) = {
             let s = self.item(id)?;

@@ -658,7 +658,14 @@ impl Agent {
     pub fn status(&self) -> AgentResult<StatusInfo> {
         let shared_groups = lock(&self.state)
             .as_ref()
-            .map(|u| u.shares.links.values().map(|l| l.status.clone()).collect())
+            .map(|u| {
+                u.shares
+                    .links
+                    .values()
+                    .map(|l| l.status.clone())
+                    .chain(u.shares.unavailable.values().cloned())
+                    .collect()
+            })
             .unwrap_or_default();
         let locked = !self.is_unlocked();
         // 先读开关再拿库锁：channel_config 是先拿开关写锁再拿库锁，顺序反过来会互相卡死
@@ -1078,6 +1085,7 @@ impl Agent {
                                 .find(|c| c.link.member_id == it.updated_by_device)
                                 .map(|c| c.link.member_name.clone())
                         })
+                        .or_else(|| u.shares.devices.get(&it.updated_by_device).cloned())
                         .or_else(|| Some(it.updated_by_device.to_string()))
                 },
                 trashed: it.trashed,
@@ -1729,7 +1737,7 @@ impl Agent {
         // 服务端收下后才删本机数据；别的设备凭这一版墓碑验证后再删。
         if self.mode() == Some(Mode::Sync) {
             // 先把还没推上去的修改（包括“放进回收站”本身）推上去
-            self.sync_guarded().await?;
+            self.sync_guarded(false).await?;
             let tomb = {
                 let st = lock(&self.state);
                 let u = st.as_ref().ok_or_else(AgentError::locked)?;
@@ -2298,7 +2306,7 @@ impl Agent {
         *self.join.lock().await = None;
         self.notify.notify_one();
         if mode == Mode::Sync {
-            if let Err(e) = self.sync_guarded().await {
+            if let Err(e) = self.sync_guarded(false).await {
                 tracing::warn!("初始化后首次同步失败：{e}");
             }
         }
@@ -2675,7 +2683,7 @@ impl Agent {
                 u.device_id = grant.device_id;
             }
         }
-        let res = self.sync_guarded().await;
+        let res = self.sync_guarded(false).await;
         self.audit(
             caller,
             LogAction::Admin,
@@ -2698,7 +2706,7 @@ impl Agent {
         }
         let remote = self.remote()?;
         let id = self.with_state(|u| Ok(u.device_id))?;
-        match self.sync_guarded().await {
+        match self.sync_guarded(false).await {
             Ok(_) => match remote.revoke_device(id).await {
                 Ok(()) | Err(RemoteError::Unauthorized) => {}
                 Err(e) => return Err(e.into()),
@@ -2896,7 +2904,7 @@ impl Agent {
             self.check_epoch(epoch)?;
             *st = Some(u);
         }
-        self.sync_guarded().await?;
+        self.sync_guarded(false).await?;
         self.after_unlock();
         Ok(())
     }

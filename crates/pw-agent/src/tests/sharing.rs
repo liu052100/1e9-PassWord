@@ -128,6 +128,16 @@ async fn sharing_role_change_rotation_and_three_401() {
     b.sync().await;
     a.sync_ok().await;
     assert_eq!(a.item(id).await.summary.title, "新版本");
+    for dev in [&a, &b] {
+        let Response::History(h) = dev
+            .call(Request::History(ItemIdRequest { item_id: id }))
+            .await
+        else {
+            panic!()
+        };
+        assert_eq!(h.versions[0].updated_by_device, m.member_id);
+        assert_eq!(h.versions[0].device_name.as_deref(), Some("乙"));
+    }
     assert_eq!(a.call(Request::ShareRemove(m)).await, Response::Ok);
     a.sync_ok().await;
     assert!(list(&a).await.rotation_id.is_none());
@@ -210,10 +220,32 @@ async fn sharing_move_rekeys_and_force_leave_is_local() {
 #[tokio::test]
 async fn sharing_future_write_rejected_and_other_group_survives() {
     let (_s, a, _, id) = setup().await;
+    let Response::GroupSaved(dest) = a
+        .call(Request::CreateGroup(CreateGroupRequest {
+            name: "未受影响".into(),
+            icon: String::new(),
+            default_sensitivity: Sensitivity::Normal,
+        }))
+        .await
+    else {
+        panic!()
+    };
     a.advance(Delta::seconds(301));
     a.rename(id, "未来").await;
+    a.advance(Delta::seconds(-301));
+    let Response::ItemSaved(other) = a
+        .call(Request::CreateItem(CreateItemRequest {
+            group_id: dest.group_id,
+            item: draft("可推送", "fake", None, false),
+        }))
+        .await
+    else {
+        panic!()
+    };
     expect_error(a.sync().await, LocalErrorCode::InvalidRequest);
-    assert!(a.status().await.pending_changes > 0);
+    let db = crate::agent::lock(&a.agent.store);
+    assert!(db.is_pending(id, 2).unwrap());
+    assert!(!db.is_pending(other.item_id, 1).unwrap());
 }
 #[tokio::test]
 async fn sharing_emergency_revoke_resume_and_old_member_history() {
@@ -816,4 +848,292 @@ async fn sharing_two_origins_and_downgrade_keep_pending_isolated() {
     b.sync_ok().await;
     a.sync_ok().await;
     assert_eq!(a.item(id).await.summary.title, "待发");
+}
+
+#[tokio::test]
+async fn sharing_card_reveal_and_two_owner_devices() {
+    let srv = TestServer::start().await;
+    let a = Dev::new(471);
+    let sk = init_with_server(&a, &srv).await;
+    let b = Dev::new(472);
+    b.init_local().await;
+    let group_id = a.default_group().await;
+    let Response::ShareInvited(i) = invite(&a, group_id, Role::Read).await else {
+        panic!()
+    };
+    let preview = Request::ShareJoin(ShareJoinRequest::Preview {
+        url: i.url,
+        member_name: "乙".into(),
+    });
+    srv.fault.bad_card.store(true, Ordering::SeqCst);
+    expect_error(
+        b.call(preview.clone()).await,
+        LocalErrorCode::InvalidRequest,
+    );
+    srv.fault.bad_card.store(false, Ordering::SeqCst);
+    let Response::ShareJoinState(state) = b.call(preview).await else {
+        panic!()
+    };
+    let join_id = state.join_id;
+    b.call(Request::ShareJoin(ShareJoinRequest::Accept { join_id }))
+        .await;
+    let other = Dev::new(473);
+    join(&other, &a, &srv, &sk).await;
+    let p = list(&other).await.pending.remove(0);
+    assert_eq!(p.status, PendingStatus::Ready);
+    assert_eq!(p, list(&a).await.pending.remove(0));
+    srv.fault.bad_reveal.store(true, Ordering::SeqCst);
+    b.advance(Delta::seconds(3));
+    expect_error(
+        b.call(Request::ShareJoinStatus(ShareJoinStatusRequest { join_id }))
+            .await,
+        LocalErrorCode::RollbackDetected,
+    );
+    srv.fault.bad_reveal.store(false, Ordering::SeqCst);
+    srv.clock.advance(Delta::seconds(3));
+    let ShareJoinStatus::Pending { code } = status(&b, join_id).await else {
+        panic!()
+    };
+    b.lock().await;
+    b.unlock().await;
+    let Response::ShareJoins { joins } = b.call(Request::ShareJoins).await else {
+        panic!()
+    };
+    assert!(matches!(&joins[0].status,ShareJoinStatus::Pending{code:c} if c==&code));
+    assert_eq!(
+        a.call(Request::ShareApprove(ShareApproveRequest {
+            group_id,
+            member_id: p.member_id,
+            code
+        }))
+        .await,
+        Response::Ok
+    );
+}
+
+#[tokio::test]
+async fn sharing_backup_needs_online_snapshot() {
+    let (srv, a, _, id) = setup().await;
+    let b = Dev::new(474);
+    let sk = b.init_local().await;
+    approve(&srv, &a, &b, Role::Read).await;
+    b.advance(Delta::seconds(2));
+    let Response::BackupDone(info) = b.call(Request::BackupNow).await else {
+        panic!()
+    };
+    let file = pw_core::export::ExportFile::from_json(&std::fs::read(&info.path).unwrap()).unwrap();
+    assert!(file.records.iter().all(|r| r.record_id != id));
+    let c = Dev::new(475);
+    c.faults.offline.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        c.call(Request::BackupRestore(BackupRestoreRequest {
+            path: info.path,
+            secret_key: Some(sk.into()),
+            password: Some(PASSWORD.into())
+        }))
+        .await,
+        Response::Restored(_)
+    ));
+    assert!(c.titles().await.is_empty());
+    c.sync_ok().await;
+    assert!(c.titles().await.is_empty());
+    c.faults.offline.store(false, Ordering::SeqCst);
+    c.sync_ok().await;
+    assert_eq!(c.item(id).await.summary.title, "原件");
+}
+
+#[tokio::test]
+async fn sharing_stale_refresh_and_independent_backoff() {
+    let (srv, a, b, id) = setup().await;
+    approve(&srv, &a, &b, Role::Edit).await;
+    b.rename(id, "刷新后重发").await;
+    srv.fault.stale.store(true, Ordering::SeqCst);
+    b.sync_ok().await;
+    a.sync_ok().await;
+    assert_eq!(a.item(id).await.summary.title, "刷新后重发");
+    srv.fault.reject_write.store(true, Ordering::SeqCst);
+    b.rename(id, "稍后重试").await;
+    b.agent.tick().await;
+    let n = srv.fault.pulls.load(Ordering::SeqCst);
+    b.agent.tick().await;
+    assert_eq!(srv.fault.pulls.load(Ordering::SeqCst), n);
+    srv.fault.reject_write.store(false, Ordering::SeqCst);
+    b.advance(Delta::seconds(31));
+    b.agent.tick().await;
+    a.sync_ok().await;
+    assert_eq!(a.item(id).await.summary.title, "稍后重试");
+}
+
+#[tokio::test]
+async fn sharing_corrupt_cache_does_not_stop_other_connection() {
+    let (s, a, b, _) = setup().await;
+    let (_, link) = approve(&s, &a, &b, Role::Read).await;
+    let other = TestServer::start().await;
+    let second = Dev::new(481);
+    init_with_server(&second, &other).await;
+    let id = second.create_login("其他连接", "fake").await;
+    second.sync_ok().await;
+    approve(&other, &second, &b, Role::Read).await;
+    b.lock().await;
+    let path = b.dir.path().join(format!("home/shares/{link}.db"));
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute(
+            "UPDATE versions SET ciphertext=x'00' WHERE kind='group_share'",
+            [],
+        )
+        .unwrap();
+    second.rename(id, "正常同步").await;
+    second.sync_ok().await;
+    b.unlock().await;
+    b.sync_ok().await;
+    assert_eq!(b.item(id).await.summary.title, "正常同步");
+    assert!(b
+        .status()
+        .await
+        .shared_groups
+        .iter()
+        .any(|v| v.link_id == link && v.error == Some(LocalErrorCode::RollbackDetected)));
+    assert_eq!(
+        b.call(Request::ShareLeave(ShareLeaveRequest {
+            link_id: link,
+            force_local: true
+        }))
+        .await,
+        Response::Ok
+    );
+    assert_eq!(b.status().await.shared_groups.len(), 1);
+}
+
+#[tokio::test]
+async fn sharing_rotation_blocked_by_corrupt_item_then_repaired() {
+    let (srv, a, b, id) = setup().await;
+    let (m, _) = approve(&srv, &a, &b, Role::Read).await;
+    assert_eq!(a.call(Request::ShareRemove(m)).await, Response::Ok);
+    let task = list(&a).await.rotation_id.unwrap();
+    let db = rusqlite::Connection::open(a.dir.path().join("home/vault.db")).unwrap();
+    let row = crate::agent::lock(&a.agent.store)
+        .latest(id)
+        .unwrap()
+        .unwrap();
+    let sql = "UPDATE versions SET ciphertext=? WHERE record_id=? AND version=?";
+    db.execute(
+        sql,
+        rusqlite::params![vec![0u8], id.to_string(), row.version],
+    )
+    .unwrap();
+    expect_error(a.sync().await, LocalErrorCode::RotationBlocked);
+    assert_eq!(list(&a).await.blocked_item_id, Some(id));
+    db.execute(
+        sql,
+        rusqlite::params![row.ciphertext, id.to_string(), row.version],
+    )
+    .unwrap();
+    assert_eq!(
+        a.call(Request::ShareRotation(ShareRotationRequest {
+            group_id: m.group_id,
+            rotation_id: task,
+            action: RotationAction::Retry
+        }))
+        .await,
+        Response::Ok
+    );
+    assert!(list(&a).await.rotation_id.is_none());
+}
+
+#[tokio::test]
+async fn sharing_revoked_member_cannot_disappear_or_return() {
+    let (srv, a, b, _) = setup().await;
+    let (m, _) = approve(&srv, &a, &b, Role::Read).await;
+    assert_eq!(a.call(Request::ShareRemove(m)).await, Response::Ok);
+    let task = list(&a).await.rotation_id.unwrap();
+    for fault in [1, 2] {
+        srv.fault.bad_members.store(fault, Ordering::SeqCst);
+        expect_error(a.sync().await, LocalErrorCode::RollbackDetected);
+    }
+    srv.fault.bad_members.store(0, Ordering::SeqCst);
+    assert_eq!(list(&a).await.rotation_id, Some(task));
+    a.sync_ok().await;
+    assert!(list(&a).await.rotation_id.is_none());
+}
+
+#[tokio::test]
+async fn sharing_browser_move_and_mcp_permissions() {
+    let (srv, a, b, id) = setup().await;
+    let dest = b.default_group().await;
+    let (m, _) = approve(&srv, &a, &b, Role::Read).await;
+    let save = Request::SaveLogin(SaveLoginRequest {
+        item_id: Some(id),
+        group_id: Some(dest),
+        title: None,
+        url: "https://example.org/login".into(),
+        username: "test".into(),
+        password: "fake".into(),
+    });
+    expect_denied(
+        b.call_as(Channel::Browser, save.clone()).await,
+        DeniedReason::ShareReadOnly,
+    );
+    expect_denied(
+        b.call_as(
+            Channel::Mcp,
+            Request::Reveal(RevealRequest {
+                item_id: id,
+                field_ids: vec![],
+                version: None,
+                purpose: RevealPurpose::Display,
+            }),
+        )
+        .await,
+        DeniedReason::NotAiReadable,
+    );
+    assert!(
+        matches!(b.call_as(Channel::Mcp,Request::Status).await,Response::Status(s) if s.shared_groups.is_empty())
+    );
+    assert_eq!(
+        a.call(Request::ShareSetRole(ShareSetRoleRequest {
+            group_id: m.group_id,
+            member_id: m.member_id,
+            role: Role::Edit
+        }))
+        .await,
+        Response::Ok
+    );
+    b.sync_ok().await;
+    let Response::ItemSaved(saved) = b.call_as(Channel::Browser, save).await else {
+        panic!()
+    };
+    assert_ne!(saved.item_id, id);
+    assert_eq!(saved.group_id, dest);
+    a.sync_ok().await;
+    assert!(a.item(id).await.summary.trashed);
+}
+
+#[tokio::test]
+async fn sharing_attachment_quota_preserves_outbox() {
+    let (srv, a, b, id) = setup().await;
+    approve(&srv, &a, &b, Role::Edit).await;
+    let path = b.dir.path().join("fake.txt");
+    std::fs::write(&path, b"fake").unwrap();
+    assert!(matches!(
+        b.call(Request::AddAttachment(AddAttachmentRequest {
+            item_id: id,
+            path: path.to_string_lossy().into(),
+            name: None
+        }))
+        .await,
+        Response::ItemSaved(_)
+    ));
+    srv.fault.quota.store(true, Ordering::SeqCst);
+    b.sync_ok().await;
+    assert_eq!(
+        b.status().await.shared_groups[0].error,
+        Some(LocalErrorCode::ServerError)
+    );
+    a.sync_ok().await;
+    assert!(a.item(id).await.attachments.is_empty());
+    srv.fault.quota.store(false, Ordering::SeqCst);
+    b.sync_ok().await;
+    a.sync_ok().await;
+    assert_eq!(a.item(id).await.attachments.len(), 1);
 }
