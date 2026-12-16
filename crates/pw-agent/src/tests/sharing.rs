@@ -1361,7 +1361,11 @@ async fn review_owner_list_race_refreshes_before_reporting_rollback() {
             .await,
             Response::Ok
         );
-        *s.fault.old_list.lock().unwrap() = Some(pw_proto::api::ListSharesResponse { groups });
+        s.fault
+            .old_lists
+            .lock()
+            .unwrap()
+            .push_back(pw_proto::api::ListSharesResponse { groups });
         if role == Role::Edit {
             other.sync_ok().await;
         }
@@ -1476,8 +1480,10 @@ async fn review_converted_changed_source_isolated_and_retryable() {
     a.sync_ok().await;
     converted(&a, id, saved.item_id);
     let version = a.rename(id, "更新过的原件").await;
-    expect_error(a.sync().await, LocalErrorCode::MoveIncomplete);
     a.sync_ok().await;
+    assert_move_warning(&a, id).await;
+    a.sync_ok().await;
+    assert_move_warning(&a, id).await;
     assert!(!a.item(id).await.summary.trashed);
     let retry = Request::UpdateItem(UpdateItemRequest {
         item_id: id,
@@ -1486,6 +1492,7 @@ async fn review_converted_changed_source_isolated_and_retryable() {
         patch: ItemPatch::default(),
     });
     assert_eq!(a.call(retry).await, Response::ItemSaved(saved));
+    assert!(a.status().await.sync_error.is_none());
     assert!(a.item(id).await.summary.trashed);
     assert_eq!(a.titles().await, vec!["副本"]);
 }
@@ -1495,11 +1502,7 @@ async fn review_move_lost_trash_ack_checks_actual_state() {
     let dest = b.default_group().await;
     approve(&s, &a, &b, Role::Edit).await;
     s.fault.lost_write.store(true, Ordering::SeqCst);
-    let request = moving(id, dest);
-    let mut response = b.call(request.clone()).await;
-    if matches!(response, Response::Error(_)) {
-        response = b.call(request).await;
-    }
+    let response = b.call(moving(id, dest)).await;
     assert!(matches!(response, Response::ItemSaved(_)));
     assert!(b.item(id).await.summary.trashed);
     assert_eq!(b.titles().await.len(), 1);
@@ -1529,8 +1532,10 @@ async fn review_move_target_outbox_has_recovery_marker() {
         .unwrap();
     b.lock().await;
     b.unlock().await;
+    assert_move_warning(&b, id).await;
     s.fault.reject_write.store(false, Ordering::SeqCst);
     assert!(matches!(b.call(request).await, Response::ItemSaved(_)));
+    assert!(b.status().await.sync_error.is_none());
     a.sync_ok().await;
     assert_eq!(a.titles().await.len(), 2);
 }
@@ -1581,7 +1586,11 @@ async fn review_move_abandon_keeps_both_items() {
         move_to_group: Some(m.group_id),
         patch: ItemPatch::default(),
     });
-    assert!(matches!(b.call(abandon).await, Response::ItemSaved(_)));
+    assert_move_warning(&b, id).await;
+    assert!(
+        matches!(b.call_as(Channel::Desktop, abandon).await, Response::ItemSaved(saved) if saved.item_id == id)
+    );
+    assert!(b.status().await.sync_error.is_none());
     assert!(crate::agent::lock(&b.agent.store)
         .meta_get(&format!("move:{id}"))
         .unwrap()
@@ -1621,4 +1630,161 @@ async fn review_corrupt_claim_pin_isolated() {
     assert_eq!(p.member_id, m.member_id);
     assert_eq!(p.status, PendingStatus::RejectOnly);
     assert_eq!(a.call(Request::ShareReject(m)).await, Response::Ok);
+}
+
+async fn assert_move_warning(d: &Dev, id: Uuid) {
+    let warning = d.status().await.sync_error.unwrap();
+    assert!(warning.contains("move_incomplete") && warning.contains(&id.to_string()));
+}
+
+#[tokio::test]
+async fn review2_move_retry_never_discards_patch() {
+    let (s, a, b, id) = setup().await;
+    let dest = b.default_group().await;
+    approve(&s, &a, &b, Role::Edit).await;
+    s.fault.reject_write.store(true, Ordering::SeqCst);
+    expect_error(
+        b.call(moving(id, dest)).await,
+        LocalErrorCode::MoveIncomplete,
+    );
+    s.fault.reject_write.store(false, Ordering::SeqCst);
+    let (_, copy) = b.agent.pending_move(id).unwrap().unwrap();
+    let edit = Request::UpdateItem(UpdateItemRequest {
+        item_id: id,
+        base_version: Some(b.item(id).await.summary.version),
+        move_to_group: Some(dest),
+        patch: ItemPatch {
+            title: Some("新名称".into()),
+            ..Default::default()
+        },
+    });
+    let login = Request::SaveLogin(SaveLoginRequest {
+        item_id: Some(id),
+        group_id: Some(dest),
+        title: None,
+        url: "https://example.org/login".into(),
+        username: "test".into(),
+        password: "fake-new".into(),
+    });
+    for (channel, req) in [
+        (Channel::Desktop, edit.clone()),
+        (Channel::Cli, edit),
+        (Channel::Browser, login),
+    ] {
+        let error = expect_error(
+            b.call_as(channel, req).await,
+            LocalErrorCode::MoveIncomplete,
+        );
+        assert!(error.message.contains("先完成移动再修改"));
+        assert!(!b.item(id).await.summary.trashed);
+        assert_eq!(b.item(copy.item_id).await.summary.version, copy.version);
+        assert!(b.agent.pending_move(id).unwrap().is_some());
+    }
+    assert_eq!(b.call(moving(id, dest)).await, Response::ItemSaved(copy));
+}
+
+async fn roster(a: &Dev) -> pw_proto::api::ListSharesResponse {
+    let groups = a
+        .agent
+        .owned(a.agent.remote().unwrap().as_ref())
+        .await
+        .unwrap();
+    pw_proto::api::ListSharesResponse { groups }
+}
+
+#[tokio::test]
+async fn review2_alternating_old_rosters_report_rollback() {
+    let (s, a, b, _) = setup().await;
+    let (m, _) = approve(&s, &a, &b, Role::Read).await;
+    let mut old = vec![];
+    for role in [Role::Edit, Role::Read] {
+        old.push(roster(&a).await);
+        assert_eq!(
+            a.call(Request::ShareSetRole(ShareSetRoleRequest {
+                group_id: m.group_id,
+                member_id: m.member_id,
+                role
+            }))
+            .await,
+            Response::Ok
+        );
+    }
+    a.sync_ok().await;
+    s.fault
+        .old_lists
+        .lock()
+        .unwrap()
+        .extend(old.into_iter().cycle().take(6));
+    expect_error(a.sync().await, LocalErrorCode::RollbackDetected);
+}
+
+#[tokio::test]
+async fn review2_earlier_conflict_cannot_hide_later_rollback() {
+    let (s, a, b, _) = setup().await;
+    approve(&s, &a, &b, Role::Read).await;
+    let c = Dev::new(602);
+    c.init_local().await;
+    approve(&s, &a, &c, Role::Edit).await;
+    a.sync_ok().await;
+    let mut list = roster(&a).await;
+    let members = &mut list.groups[0].members;
+    members[0].share_version += 1;
+    members[1].share_version -= 1;
+    s.fault.old_lists.lock().unwrap().extend(vec![list; 6]);
+    expect_error(a.sync().await, LocalErrorCode::RollbackDetected);
+}
+
+#[tokio::test]
+async fn review2_changing_roster_does_not_mask_tampered_page() {
+    let (s, a, b, id) = setup().await;
+    approve(&s, &a, &b, Role::Read).await;
+    let first = roster(&a).await;
+    let mut next = first.clone();
+    next.groups[0].members[0].share_version += 1;
+    s.fault
+        .old_lists
+        .lock()
+        .unwrap()
+        .extend([first, next].into_iter().cycle().take(6));
+    crate::agent::lock(&a.agent.store)
+        .meta_set(crate::agent::meta::CURSOR, "0")
+        .unwrap();
+    *a.faults.changes_hook.lock().unwrap() = Some(Box::new(move |mut page| {
+        for c in &mut page.changes {
+            if c.record_id == id {
+                c.ciphertext = pw_core::encoding::Base64Url::new(vec![0; 64]);
+            }
+        }
+        page
+    }));
+    expect_error(a.sync().await, LocalErrorCode::RollbackDetected);
+}
+
+#[tokio::test]
+async fn review2_replaced_pinned_claim_warns_until_verified_again() {
+    let (s, a, b, _) = setup().await;
+    claim_only(&a, &b, a.default_group().await).await;
+    s.fault.bad_claim.store(true, Ordering::SeqCst);
+    assert_eq!(list(&a).await.pending[0].status, PendingStatus::RejectOnly);
+    assert!(a.status().await.sync_error.is_none());
+    s.fault.bad_claim.store(false, Ordering::SeqCst);
+    assert_eq!(list(&a).await.pending[0].status, PendingStatus::Ready);
+    s.fault.bad_claim.store(true, Ordering::SeqCst);
+    assert_eq!(list(&a).await.pending[0].status, PendingStatus::RejectOnly);
+    assert!(a
+        .status()
+        .await
+        .sync_error
+        .unwrap()
+        .contains("rollback_detected"));
+    a.sync_ok().await;
+    assert!(a
+        .status()
+        .await
+        .sync_error
+        .unwrap()
+        .contains("rollback_detected"));
+    s.fault.bad_claim.store(false, Ordering::SeqCst);
+    a.sync_ok().await;
+    assert!(a.status().await.sync_error.is_none());
 }

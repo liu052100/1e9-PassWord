@@ -454,7 +454,7 @@ pub(crate) struct ShareFault {
     pub bad_members: std::sync::atomic::AtomicUsize,
     pub bad_claim: std::sync::atomic::AtomicBool,
     pub refuse_reveal: std::sync::atomic::AtomicBool,
-    pub old_list: std::sync::Mutex<Option<pw_proto::api::ListSharesResponse>>,
+    pub old_lists: std::sync::Mutex<std::collections::VecDeque<pw_proto::api::ListSharesResponse>>,
     pub slow_pull: std::sync::atomic::AtomicBool,
     pub lost_write: std::sync::atomic::AtomicBool,
     pub offline_after_stage: std::sync::Mutex<Option<Arc<Faults>>>,
@@ -501,7 +501,7 @@ async fn share_failure(
         return StatusCode::CONFLICT.into_response();
     }
     if path == "/v1/shares" {
-        if let Some(previous) = f.old_list.lock().unwrap().take() {
+        if let Some(previous) = f.old_lists.lock().unwrap().pop_front() {
             return axum::Json(previous).into_response();
         }
         if f.bad_claim.load(SeqCst) {
