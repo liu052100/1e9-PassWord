@@ -132,45 +132,83 @@ jobs:
             --title "1e9-PassWord $GITHUB_REF_NAME" \
             --notes-file notes.md
 
-      # 给国内用户的下载副本：传到同步服务器的 /updates/（目录布局见 docs/自动更新.md）。
-      # 客户端照样验签，副本只是加速；没配置这几个 secrets 就跳过。服务器端账号只能用 SFTP 写这个目录。
+  # 给国内用户的下载副本：传到同步服务器的 /updates/（目录布局见 docs/自动更新.md）。
+  # 客户端照样验签，副本只是加速；没配置 MIRROR_* secrets 就跳过。服务器端账号只能用 SFTP 写这个目录。
+  # 单独一个任务：失败了可以只重跑这一步（发布那步不能重跑，Release 已经建好）；同一时间只跑一个，不会互相覆盖。
+  mirror:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    concurrency:
+      group: update-mirror
+      cancel-in-progress: false
+    steps:
       - name: 同步到更新镜像
-        timeout-minutes: 20
         env:
+          GH_TOKEN: ${{ github.token }}
           MIRROR_TARGET: ${{ secrets.MIRROR_TARGET }}
           MIRROR_PORT: ${{ secrets.MIRROR_PORT }}
           MIRROR_SSH_KEY: ${{ secrets.MIRROR_SSH_KEY }}
           MIRROR_KNOWN_HOSTS: ${{ secrets.MIRROR_KNOWN_HOSTS }}
         run: |
+          set -euo pipefail
           if [[ -z "$MIRROR_TARGET" || -z "$MIRROR_SSH_KEY" || -z "$MIRROR_KNOWN_HOSTS" ]]; then
             echo "::notice::没有配置更新镜像，跳过"
             exit 0
           fi
-          test -s out/latest.json
-          install -d -m 700 ~/.ssh
-          printf '%s\n' "$MIRROR_SSH_KEY" > ~/.ssh/mirror_key
-          printf '%s\n' "$MIRROR_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/mirror_key ~/.ssh/known_hosts
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
           tag="$GITHUB_REF_NAME"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir files \
+            --pattern '*.exe' --pattern '*.exe.sig' --pattern '*.deb' --pattern '*.deb.sig' --pattern 'latest.json'
+          if [[ ! -s files/latest.json ]]; then
+            echo "::notice::这次发布没有更新清单（没配签名钥匙），跳过"
+            exit 0
+          fi
+          printf '%s\n' "$MIRROR_SSH_KEY" > key
+          printf '%s\n' "$MIRROR_KNOWN_HOSTS" > known_hosts
+          run_sftp() {
+            for i in 1 2 3; do
+              if sftp -b "$1" -i key -P "${MIRROR_PORT:-22}" -o IdentitiesOnly=yes \
+                   -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$work/known_hosts" \
+                   -o ConnectTimeout=30 "$MIRROR_TARGET"; then
+                return 0
+              fi
+              echo "第 $i 次 SFTP 失败" >&2
+              [[ $i -lt 3 ]] && sleep 20
+            done
+            return 1
+          }
+          # 重跑旧标签的发布时，不让旧版本的清单盖掉镜像上更新的清单
+          echo "-get updates/latest.json remote.json" > check.batch
+          run_sftp check.batch
+          mine="$(jq -r .version files/latest.json)"
+          remote=""
+          if [[ -s remote.json ]]; then
+            remote="$(jq -r '.version // empty' remote.json 2>/dev/null || true)"
+          fi
+          replace_manifest=1
+          if [[ -n "$remote" && "$remote" != "$mine" &&
+                "$(printf '%s\n%s\n' "$remote" "$mine" | sort -V | tail -n1)" == "$remote" ]]; then
+            echo "::notice::镜像上已经是更新的 $remote，只传安装包，不换清单"
+            replace_manifest=0
+          fi
+          tmp="updates/latest.json.tmp-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           {
             echo "-mkdir updates/download"
             echo "-mkdir updates/download/$tag"
-            for f in out/*.exe out/*.exe.sig out/*.deb out/*.deb.sig; do
+            for f in files/*.exe files/*.exe.sig files/*.deb files/*.deb.sig; do
               echo "put $f updates/download/$tag/$(basename "$f")"
             done
             # 清单最后传、原子替换：客户端不会看到指向还没传完文件的清单
-            echo "put out/latest.json updates/latest.json.tmp"
-            echo "rename updates/latest.json.tmp updates/latest.json"
-          } > mirror.batch
-          for i in 1 2 3; do
-            if sftp -b mirror.batch -i ~/.ssh/mirror_key -P "${MIRROR_PORT:-22}" \
-                 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=30 \
-                 "$MIRROR_TARGET"; then
-              rm -f ~/.ssh/mirror_key
-              exit 0
+            if [[ $replace_manifest == 1 ]]; then
+              echo "put files/latest.json $tmp"
+              echo "rename $tmp updates/latest.json"
             fi
-            echo "第 $i 次上传失败，稍后重试" >&2
-            sleep 20
-          done
-          rm -f ~/.ssh/mirror_key
-          exit 1
+          } > upload.batch
+          run_sftp upload.batch

@@ -151,10 +151,11 @@ const MIRROR_MANIFEST: &str = "https://vault.example.com/base/updates/latest.jso
 const MIRROR_PACKAGE: &str = "https://vault.example.com/base/updates/download/v1/test.deb";
 
 #[tokio::test]
-async fn compare_valid_manifests_concurrently_and_keep_github_on_ties() {
+async fn fetch_both_manifests_and_use_the_mirror_only_when_github_fails() {
     for (github, mirror, expected, source) in [
-        ("1.9.0", "1.10.0", "1.10.0", MIRROR_MANIFEST),
+        ("1.9.0", "1.10.0", "1.9.0", MANIFEST),
         ("1.10.0", "1.9.0", "1.10.0", MANIFEST),
+        ("broken", "1.3.0", "1.3.0", MIRROR_MANIFEST),
         ("1.3.0", "1.3.0+build", "1.3.0", MANIFEST),
         ("1.3.0", "offline", "1.3.0", MANIFEST),
         ("offline", "1.3.0", "1.3.0", MIRROR_MANIFEST),
@@ -182,6 +183,9 @@ async fn compare_valid_manifests_concurrently_and_keep_github_on_ties() {
                 }
                 let mut value = manifest(version);
                 value["notes"] = json!(url);
+                if version == "broken" {
+                    value["version"] = json!("x");
+                }
                 if version == "bad-url" {
                     value["version"] = json!("9.0.0");
                     value["platforms"]["linux-x86_64-deb"]["url"] = json!(MIRROR_PACKAGE);
@@ -319,12 +323,9 @@ async fn download_from_mirror_and_github_at_once_and_keep_the_first_verified() {
             ("version", _) => assert!(result.err().unwrap().contains("版本号")),
             _ => assert_eq!(std::fs::read(result.unwrap().path()).unwrap(), BODY),
         }
-        // 下载进度不倒退
-        let downloads: Vec<_> = events
-            .iter()
-            .filter(|p| p.stage == "download")
-            .map(|p| p.downloaded)
-            .collect();
+        // 只报下载进度，且不倒退
+        assert!(events.iter().all(|p| p.stage == "download"));
+        let downloads: Vec<_> = events.iter().map(|p| p.downloaded).collect();
         assert!(
             downloads.windows(2).all(|w| w[0] <= w[1]),
             "{mirror}/{github}"

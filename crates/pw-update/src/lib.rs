@@ -303,12 +303,13 @@ async fn check_with(
         };
         let selected = if let Some(root) = root {
             let url = format!("{root}/updates/latest.json");
+            // 两份同时取，但以 GitHub 的为准；只有 GitHub 取不到时才用同步服务器上的。
+            // 镜像清单坏了或版本对不上不会挡住 GitHub 上正常的更新。
             let (github, mirrored) = tokio::join!(load(MANIFEST), load(&url));
             match (github, mirrored) {
-                (Ok(Some(g)), Ok(Some(m))) if m.0.cmp_precedence(&g.0).is_gt() => Some(m),
-                (Ok(Some(g)), _) => Some(g),
-                (_, Ok(Some(m))) => Some(m),
-                (g, _) => g?,
+                (Ok(g), _) => g,
+                (Err(_), Ok(Some(m))) => Some(m),
+                (Err(e), _) => return Err(e),
             }
         } else {
             load(MANIFEST).await?
@@ -383,12 +384,13 @@ async fn download_with(
     };
     // 镜像和 GitHub 同时下，先下完且验签通过的那份胜出，另一份随即取消（临时目录随之删除）。
     // 同步服务器带宽可能比用户到 GitHub 的线路还慢，固定先后会拖慢一部分用户。
-    // 两路进度只报下得多的那一路，进度条不来回跳。
+    // 两路进度只报下得多的那一路，进度条不来回跳；“校验”阶段不报，免得一路校验时另一路的下载进度又把它盖回去
+    // （校验只要零点几秒，结果马上就出来）。
     // 用 Mutex 而不是 RefCell：桌面的 Tauri 命令要求整个 future 可跨线程。
     let shown = std::sync::Mutex::new((&mut progress, 0u64));
     let report = |p: Progress| {
         let mut shown = shown.lock().unwrap_or_else(|e| e.into_inner());
-        if p.stage != "download" || p.downloaded >= shown.1 {
+        if p.stage == "download" && p.downloaded >= shown.1 {
             shown.1 = p.downloaded;
             (shown.0)(p);
         }

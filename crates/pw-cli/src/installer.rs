@@ -8,7 +8,7 @@
 use crate::error::{CliError, Result};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_EXPAND_SZ};
+use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_EXPAND_SZ, REG_SZ};
 use winreg::{RegKey, RegValue};
 
 const BROWSERS: [&str; 2] = [r"Software\Google\Chrome", r"Software\Microsoft\Edge"];
@@ -30,21 +30,31 @@ pub fn finish(expect_version: &str) -> Result<()> {
     let exe = std::env::current_exe()?;
     let dir = install_dir(&exe)?;
     let rt = crate::runtime();
-    rt.block_on(stop_agent(&exe, Some(mine)))?;
-    crate::agent_cmd::autostart(crate::cli::AgentAction::InstallAutostart)?;
+    // 每一步都做完再报第一个错误：某处登记失败时，代理照样换成新版并启动
+    let mut first_error = None;
+    let mut step = |r: Result<()>| {
+        if let Err(e) = r {
+            first_error.get_or_insert(e);
+        }
+    };
+    step(rt.block_on(stop_agent(&exe, Some(mine))));
+    stop_native_hosts(&exe);
+    step(crate::agent_cmd::autostart(
+        crate::cli::AgentAction::InstallAutostart,
+    ));
     let reg = Registry::current_user();
-    reg.register_native_hosts(&dir)?;
-    reg.add_to_path(&dir)?;
+    step(reg.register_native_hosts(&dir));
+    step(reg.add_to_path(&dir));
     remove_old_binaries(&dir);
-    if rt
-        .block_on(probe(&crate::client::channel_address()))
-        .is_none()
-    {
+    if matches!(
+        rt.block_on(probe(&crate::client::channel_address())),
+        Probe::NotRunning
+    ) {
         if let Err(e) = rt.block_on(crate::agent_cmd::spawn_detached()) {
             eprintln!("warning: could not start pw agent ({e}). Run pw agent --detach to retry.");
         }
     }
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
 /// `pw installer remove`（卸载前）
@@ -52,8 +62,9 @@ pub fn remove() -> Result<()> {
     let exe = std::env::current_exe()?;
     let dir = install_dir(&exe)?;
     crate::runtime().block_on(stop_agent(&exe, None))?;
-    crate::agent_cmd::autostart(crate::cli::AgentAction::UninstallAutostart)?;
+    stop_native_hosts(&exe);
     let reg = Registry::current_user();
+    reg.remove_autostart(&exe)?;
     reg.unregister_native_hosts(&dir)?;
     reg.remove_from_path(&dir)?;
     remove_old_binaries(&dir);
@@ -91,44 +102,92 @@ fn remove_old_binaries(dir: &Path) {
 
 // ---------- 后台代理 ----------
 
-/// 连上本机通道，拿到占着它的进程号和它报告的版本；没有代理在跑时返回 None。
-async fn probe(addr: &str) -> Option<(u32, Option<String>)> {
+/// 本机通道上的情况。
+enum Probe {
+    /// 管道不存在：没有代理在跑。
+    NotRunning,
+    /// 代理答话了，报告了版本。
+    Known { pid: u32, version: String },
+    /// 管道在，但代理没答上话（正在启动、卡住或协议不认识）。
+    Unknown { pid: u32 },
+    /// 管道在但连不上或查不到对方（别的用户的管道、权限不足等）。不能当成没有代理。
+    Unreachable(std::io::Error),
+}
+
+impl Probe {
+    fn describe(&self) -> String {
+        match self {
+            Probe::NotRunning => "not running".into(),
+            Probe::Known { pid, version } => format!("process {pid}, version {version}"),
+            Probe::Unknown { pid } => format!("process {pid} did not report its version"),
+            Probe::Unreachable(e) => format!("cannot connect: {e}"),
+        }
+    }
+}
+
+const ERROR_FILE_NOT_FOUND: i32 = 2;
+const ERROR_PIPE_BUSY: i32 = 231;
+
+async fn probe(addr: &str) -> Probe {
     use std::os::windows::io::AsRawHandle;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     let stream = loop {
         match pw_agent::ipc::connect_stream(addr).await {
             Ok(s) => break s,
+            Err(e) if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND) => return Probe::NotRunning,
             // 所有实例都忙：稍等再试
-            Err(e) if e.raw_os_error() == Some(231) && tokio::time::Instant::now() < deadline => {
+            Err(e)
+                if e.raw_os_error() == Some(ERROR_PIPE_BUSY)
+                    && tokio::time::Instant::now() < deadline =>
+            {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            Err(_) => return None,
+            Err(e) => return Probe::Unreachable(e),
         }
     };
-    let pid = pipe_server_pid(stream.as_raw_handle())?;
-    let version = tokio::time::timeout(
+    let Some(pid) = pipe_server_pid(stream.as_raw_handle()) else {
+        return Probe::Unreachable(std::io::Error::last_os_error());
+    };
+    match tokio::time::timeout(
         Duration::from_secs(3),
         crate::client::AgentClient::handshake(Box::new(stream), pw_proto::local::Channel::Cli),
     )
     .await
-    .ok()
-    .and_then(|r| r.ok())
-    .map(|c| c.hello.agent_version.clone());
-    Some((pid, version))
+    {
+        Ok(Ok(client)) => Probe::Known {
+            pid,
+            version: client.hello.agent_version.clone(),
+        },
+        _ => Probe::Unknown { pid },
+    }
 }
 
-/// 停掉本安装目录里旧版本的代理（`keep` 为 None 时不论版本都停）。
-/// 别处的代理（开发版等）不动，只提示。
+/// 停掉本安装目录里的代理。`keep` 是新版本号：已经是这个版本的、以及答不上版本的（可能是刚启动的新代理）
+/// 都不停；为 None 时（卸载）不论版本都停。别处的代理（开发版等）不动，只提示。
 async fn stop_agent(exe: &Path, keep: Option<&str>) -> Result<()> {
     let addr = crate::client::channel_address();
-    for _ in 0..5 {
-        let Some((pid, version)) = probe(&addr).await else {
-            return Ok(());
+    let mut waits = 0;
+    for _ in 0..8 {
+        let pid = match probe(&addr).await {
+            Probe::NotRunning => return Ok(()),
+            Probe::Known { version, .. } if keep == Some(version.as_str()) => return Ok(()),
+            Probe::Known { pid, .. } => pid,
+            Probe::Unknown { pid } if keep.is_none() => pid,
+            other => {
+                if waits < 4 {
+                    waits += 1;
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    continue;
+                }
+                eprintln!(
+                    "warning: the running pw agent could not be checked ({}) and was left running.",
+                    other.describe()
+                );
+                return Ok(());
+            }
         };
-        if keep.is_some() && version.as_deref() == keep {
-            return Ok(());
-        }
-        let image = process::image_path(pid)?;
+        let process = process::Process::open(pid)?;
+        let image = process.image_path()?;
         if !same_install(&image, exe) {
             eprintln!(
                 "warning: the running pw agent is from {} and was left running.",
@@ -136,13 +195,57 @@ async fn stop_agent(exe: &Path, keep: Option<&str>) -> Result<()> {
             );
             return Ok(());
         }
-        process::terminate(pid, Duration::from_secs(5))?;
+        process.terminate(Duration::from_secs(5))?;
         // 管道要等进程完全退出才消失
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if matches!(probe(&addr).await, Probe::NotRunning) {
+        return Ok(());
     }
     Err(fail(
         "the running pw agent could not be stopped. End pw.exe in Task Manager, then run the installer again.".into(),
     ))
+}
+
+/// 结束浏览器为插件启动的旧 pw.exe（原生主机）。它们跑的是改名让位的旧文件，插件断开后会用新 pw.exe 重连。
+/// 只认本安装目录、由浏览器（或浏览器启动的 cmd.exe）启动、且比本进程早启动的；pw mcp 等不动。
+fn stop_native_hosts(exe: &Path) {
+    let me = process::creation_time(std::process::id());
+    let Some(me) = me else { return };
+    for pid in native_host_candidates(&process::snapshot()) {
+        let Ok(p) = process::Process::open(pid) else {
+            continue;
+        };
+        let old = p.creation_time().is_some_and(|t| t < me);
+        if old && p.image_path().is_ok_and(|image| same_install(&image, exe)) {
+            if let Err(e) = p.terminate(Duration::from_secs(5)) {
+                eprintln!("warning: could not stop the old browser helper: {e}");
+            }
+        }
+    }
+}
+
+/// 从进程表里挑出父进程是浏览器（Windows 版 Chrome/Edge 经 cmd.exe 启动原生主机）的 pw.exe。
+fn native_host_candidates(procs: &[process::Entry]) -> Vec<u32> {
+    const BROWSER_EXES: [&str; 2] = ["chrome.exe", "msedge.exe"];
+    let name_of = |pid: u32| {
+        procs
+            .iter()
+            .find(|p| p.pid == pid)
+            .map(|p| (p.name.to_lowercase(), p.parent))
+    };
+    let is_browser =
+        |pid: u32| name_of(pid).is_some_and(|(n, _)| BROWSER_EXES.contains(&n.as_str()));
+    procs
+        .iter()
+        .filter(|p| p.name.eq_ignore_ascii_case("pw.exe"))
+        .filter(|p| match name_of(p.parent) {
+            Some((name, _)) if BROWSER_EXES.contains(&name.as_str()) => true,
+            Some((name, grandparent)) if name == "cmd.exe" => is_browser(grandparent),
+            _ => false,
+        })
+        .map(|p| p.pid)
+        .collect()
 }
 
 /// 代理是否来自这个安装目录：包括已被改名让位的旧文件（改名后进程仍报告原来的路径，这里两种都认）。
@@ -166,62 +269,153 @@ mod process {
     use super::{fail, Result};
     use std::path::PathBuf;
     use std::time::Duration;
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
-        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-        PROCESS_TERMINATE,
+        GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
+        WaitForSingleObject, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     };
 
     struct Handle(HANDLE);
     impl Drop for Handle {
         fn drop(&mut self) {
-            // SAFETY: 句柄由 OpenProcess 打开，只关闭一次。
+            // SAFETY: 句柄由本模块打开，只关闭一次。
             unsafe { CloseHandle(self.0) };
         }
     }
 
-    fn open(pid: u32, access: u32) -> Result<Handle> {
-        // SAFETY: 只按进程号打开句柄，失败返回空句柄。
-        let h = unsafe { OpenProcess(access, 0, pid) };
-        if h.is_null() {
-            return Err(fail(format!(
-                "cannot open pw agent process {pid}: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        Ok(Handle(h))
+    /// 同一个句柄先查路径再结束，查和杀之间进程号不会被别的进程顶替。
+    pub struct Process {
+        pid: u32,
+        handle: Handle,
     }
 
-    pub fn image_path(pid: u32) -> Result<PathBuf> {
-        let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
-        let mut buf = vec![0u16; 32768];
-        let mut len = buf.len() as u32;
-        // SAFETY: 缓冲区长度通过 len 传入，系统写入后更新 len。
-        let ok = unsafe {
-            QueryFullProcessImageNameW(h.0, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len)
-        };
-        if ok == 0 {
-            return Err(fail(format!(
-                "cannot read pw agent path: {}",
-                std::io::Error::last_os_error()
-            )));
+    impl Process {
+        pub fn open(pid: u32) -> Result<Self> {
+            Self::open_with(
+                pid,
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
+            )
         }
-        Ok(PathBuf::from(String::from_utf16_lossy(
-            &buf[..len as usize],
-        )))
-    }
 
-    pub fn terminate(pid: u32, wait: Duration) -> Result<()> {
-        let h = open(pid, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE)?;
-        // SAFETY: 句柄带结束和等待权限；进程已退出时 TerminateProcess 失败但等待立即返回。
-        unsafe {
-            TerminateProcess(h.0, 1);
-            if WaitForSingleObject(h.0, wait.as_millis() as u32) != WAIT_OBJECT_0 {
-                return Err(fail(format!("pw agent process {pid} did not exit")));
+        fn open_with(pid: u32, access: u32) -> Result<Self> {
+            // SAFETY: 只按进程号打开句柄，失败返回空句柄。
+            let h = unsafe { OpenProcess(access, 0, pid) };
+            if h.is_null() {
+                return Err(fail(format!(
+                    "cannot open pw process {pid}: {}",
+                    std::io::Error::last_os_error()
+                )));
             }
+            Ok(Self {
+                pid,
+                handle: Handle(h),
+            })
         }
-        Ok(())
+
+        pub fn image_path(&self) -> Result<PathBuf> {
+            let mut buf = vec![0u16; 32768];
+            let mut len = buf.len() as u32;
+            // SAFETY: 缓冲区长度通过 len 传入，系统写入后更新 len。
+            let ok = unsafe {
+                QueryFullProcessImageNameW(
+                    self.handle.0,
+                    PROCESS_NAME_WIN32,
+                    buf.as_mut_ptr(),
+                    &mut len,
+                )
+            };
+            if ok == 0 {
+                return Err(fail(format!(
+                    "cannot read the path of pw process {}: {}",
+                    self.pid,
+                    std::io::Error::last_os_error()
+                )));
+            }
+            Ok(PathBuf::from(String::from_utf16_lossy(
+                &buf[..len as usize],
+            )))
+        }
+
+        /// 进程启动时间（FILETIME 的 100 纳秒计数）。
+        pub fn creation_time(&self) -> Option<u64> {
+            let zero = FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            };
+            let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+            // SAFETY: 四个输出参数都是有效的 FILETIME。
+            let ok = unsafe {
+                GetProcessTimes(
+                    self.handle.0,
+                    &mut created,
+                    &mut exited,
+                    &mut kernel,
+                    &mut user,
+                )
+            };
+            (ok != 0).then(|| {
+                (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)
+            })
+        }
+
+        pub fn terminate(&self, wait: Duration) -> Result<()> {
+            // SAFETY: 句柄带结束和等待权限；进程已退出时 TerminateProcess 失败但等待立即返回。
+            unsafe {
+                TerminateProcess(self.handle.0, 1);
+                if WaitForSingleObject(self.handle.0, wait.as_millis() as u32) != WAIT_OBJECT_0 {
+                    return Err(fail(format!("pw process {} did not exit", self.pid)));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    pub fn creation_time(pid: u32) -> Option<u64> {
+        Process::open_with(pid, PROCESS_QUERY_LIMITED_INFORMATION)
+            .ok()?
+            .creation_time()
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct Entry {
+        pub pid: u32,
+        pub parent: u32,
+        pub name: String,
+    }
+
+    /// 当前所有进程的进程号、父进程号和文件名。拿不到时返回空表。
+    pub fn snapshot() -> Vec<Entry> {
+        // SAFETY: 快照句柄失败时是 INVALID_HANDLE_VALUE；成功后由 Handle 关闭。
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snap == INVALID_HANDLE_VALUE {
+            return Vec::new();
+        }
+        let snap = Handle(snap);
+        // SAFETY: PROCESSENTRY32W 全零是合法初值，dwSize 按要求填好。
+        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut out = Vec::new();
+        // SAFETY: entry 是带正确 dwSize 的有效缓冲区。
+        let mut ok = unsafe { Process32FirstW(snap.0, &mut entry) };
+        while ok != 0 {
+            let name = &entry.szExeFile;
+            let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+            out.push(Entry {
+                pid: entry.th32ProcessID,
+                parent: entry.th32ParentProcessID,
+                name: String::from_utf16_lossy(&name[..end]),
+            });
+            // SAFETY: 同上。
+            ok = unsafe { Process32NextW(snap.0, &mut entry) };
+        }
+        out
     }
 }
 
@@ -264,7 +458,8 @@ impl Registry {
             let Ok(key) = self.hkcu.open_subkey(&path) else {
                 continue;
             };
-            if key.get_value::<String, _>("").ok().as_deref() == Some(manifest.as_str()) {
+            let current = key.get_value::<String, _>("").unwrap_or_default();
+            if same_text(&current, &manifest) {
                 drop(key);
                 self.hkcu.delete_subkey(&path)?;
             }
@@ -272,15 +467,41 @@ impl Registry {
         Ok(())
     }
 
-    /// 读用户 PATH 的原始值（不展开 %变量%）和类型。
+    /// 卸载时删掉开机自启，但只删指向本安装的那一项（开发版等登记的不动）。
+    fn remove_autostart(&self, exe: &Path) -> Result<()> {
+        use pw_agent::autostart::{windows_run_command, AUTOSTART_NAME, WINDOWS_RUN_KEY};
+        let Ok(run) = self
+            .hkcu
+            .open_subkey_with_flags(self.key(WINDOWS_RUN_KEY), KEY_READ | KEY_WRITE)
+        else {
+            return Ok(());
+        };
+        let current = run
+            .get_value::<String, _>(AUTOSTART_NAME)
+            .unwrap_or_default();
+        if same_text(&current, &windows_run_command(exe)) {
+            run.delete_value(AUTOSTART_NAME)?;
+        }
+        Ok(())
+    }
+
+    /// 读用户 PATH 的原始值（不展开 %变量%）和类型。只有“不存在”算空；读不出来或类型不对就报错，
+    /// 免得把用户的 PATH 当成空的覆盖掉。
     fn read_path(&self) -> Result<(RegKey, Option<(String, RegValue<'static>)>)> {
         let (env, _) = self
             .hkcu
             .create_subkey_with_flags(self.key(ENVIRONMENT), KEY_READ | KEY_WRITE)?;
-        let raw = env
-            .get_raw_value("Path")
-            .ok()
-            .map(|v| (decode(&v.bytes), v));
+        let raw = match env.get_raw_value("Path") {
+            Ok(v) if v.vtype == REG_SZ || v.vtype == REG_EXPAND_SZ => Some((decode(&v.bytes), v)),
+            Ok(v) => {
+                return Err(fail(format!(
+                    "the user PATH has registry type {:?}; it was left unchanged",
+                    v.vtype
+                )))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(fail(format!("cannot read the user PATH: {e}"))),
+        };
         Ok((env, raw))
     }
 
@@ -305,10 +526,11 @@ impl Registry {
         let original = raw.as_ref().map(|(s, _)| s.as_str()).unwrap_or("");
         let updated = update_path(original, &dir, false);
         if raw.is_none() || updated != original {
-            let kind = raw.map(|(_, v)| v.vtype).unwrap_or(REG_EXPAND_SZ);
-            Self::write_path(&env, &updated, kind)?;
+            // 先记标记再改 PATH：标记写不进去就不改，免得卸载时认不出这一项
             let (marker, _) = self.hkcu.create_subkey(self.key(MARKER))?;
             marker.set_value("AddedPath", &dir.to_string())?;
+            let kind = raw.map(|(_, v)| v.vtype).unwrap_or(REG_EXPAND_SZ);
+            Self::write_path(&env, &updated, kind)?;
         }
         Ok(())
     }
@@ -321,7 +543,7 @@ impl Registry {
             .open_subkey(self.key(MARKER))
             .and_then(|k| k.get_value::<String, _>("AddedPath"))
             .ok();
-        if added.as_deref() != Some(dir.as_ref()) {
+        if !added.is_some_and(|a| same_text(&a, &dir)) {
             return Ok(());
         }
         let (env, raw) = self.read_path()?;
@@ -334,6 +556,11 @@ impl Registry {
         self.hkcu.delete_subkey(self.key(MARKER))?;
         Ok(())
     }
+}
+
+/// Windows 路径不区分大小写（包括非英文字母）。
+fn same_text(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
 }
 
 /// 在分号分隔的 PATH 里加上或去掉一个目录（不区分大小写，保留其他项原样，包括空项和 %变量%）。
@@ -378,7 +605,6 @@ fn encode(value: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use winreg::enums::REG_SZ;
 
     #[test]
     fn path_round_trip_keeps_other_entries() {
@@ -540,13 +766,15 @@ mod tests {
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        let image = process::image_path(child.id()).unwrap();
+        let p = process::Process::open(child.id()).unwrap();
+        let image = p.image_path().unwrap();
         assert!(image
             .file_name()
             .unwrap()
             .to_string_lossy()
             .eq_ignore_ascii_case("PING.EXE"));
-        process::terminate(child.id(), Duration::from_secs(5)).unwrap();
+        assert!(p.creation_time().unwrap() > 0);
+        p.terminate(Duration::from_secs(5)).unwrap();
         assert!(child.try_wait().unwrap().is_some());
     }
 
@@ -566,8 +794,90 @@ mod tests {
             Some(std::process::id())
         );
         // 没有服务端时 probe 视为没有代理在跑
-        assert!(probe(&format!(r"\\.\pipe\1e9pw-none-{}", unique()))
-            .await
-            .is_none());
+        assert!(matches!(
+            probe(&format!(r"\\.\pipe\1e9pw-none-{}", unique())).await,
+            Probe::NotRunning
+        ));
+    }
+
+    #[test]
+    fn path_with_unexpected_type_is_left_alone() {
+        let t = TempRegistry::new();
+        let reg = &t.0;
+        let (env, _) = reg.hkcu.create_subkey(reg.key(ENVIRONMENT)).unwrap();
+        env.set_value("Path", &7u32).unwrap();
+        assert!(reg.add_to_path(Path::new(r"C:\Pw Test")).is_err());
+        assert_eq!(env.get_value::<u32, _>("Path").unwrap(), 7);
+        assert!(reg.hkcu.open_subkey(reg.key(MARKER)).is_err());
+    }
+
+    #[test]
+    fn marker_and_native_host_match_ignore_case() {
+        let t = TempRegistry::new();
+        let reg = &t.0;
+        reg.register_native_hosts(Path::new(r"C:\Pw Test")).unwrap();
+        reg.add_to_path(Path::new(r"C:\Pw Test")).unwrap();
+        reg.unregister_native_hosts(Path::new(r"c:\pw test"))
+            .unwrap();
+        reg.remove_from_path(Path::new(r"c:\PW TEST")).unwrap();
+        let (_, raw) = reg.read_path().unwrap();
+        assert!(raw.is_none_or(|(v, _)| v.is_empty()));
+        for browser in BROWSERS {
+            assert!(reg
+                .hkcu
+                .open_subkey(reg.key(&format!(r"{browser}\{NATIVE_HOST}")))
+                .is_err());
+        }
+    }
+
+    #[test]
+    fn autostart_removed_only_when_it_points_here() {
+        use pw_agent::autostart::{windows_run_command, AUTOSTART_NAME, WINDOWS_RUN_KEY};
+        let t = TempRegistry::new();
+        let reg = &t.0;
+        let exe = Path::new(r"C:\Pw Test\pw.exe");
+        let (run, _) = reg.hkcu.create_subkey(reg.key(WINDOWS_RUN_KEY)).unwrap();
+        let other = windows_run_command(Path::new(r"D:\dev\pw.exe"));
+        run.set_value(AUTOSTART_NAME, &other).unwrap();
+        reg.remove_autostart(exe).unwrap();
+        assert_eq!(run.get_value::<String, _>(AUTOSTART_NAME).unwrap(), other);
+        run.set_value(
+            AUTOSTART_NAME,
+            &windows_run_command(Path::new(r"c:\pw test\PW.exe")),
+        )
+        .unwrap();
+        reg.remove_autostart(exe).unwrap();
+        assert!(run.get_value::<String, _>(AUTOSTART_NAME).is_err());
+        // 没有登记时什么也不做
+        reg.remove_autostart(exe).unwrap();
+    }
+
+    #[test]
+    fn native_hosts_are_pw_started_by_a_browser() {
+        let entry = |pid, parent, name: &str| process::Entry {
+            pid,
+            parent,
+            name: name.into(),
+        };
+        let procs = vec![
+            entry(1, 0, "chrome.exe"),
+            entry(2, 1, "cmd.exe"),
+            entry(3, 2, "pw.exe"), // Chrome 经 cmd.exe 启动的原生主机
+            entry(4, 1, "PW.EXE"), // 浏览器直接启动的
+            entry(5, 0, "msedge.exe"),
+            entry(6, 5, "cmd.exe"),
+            entry(7, 6, "pw.exe"),
+            entry(8, 0, "explorer.exe"),
+            entry(9, 8, "cmd.exe"),
+            entry(10, 9, "pw.exe"),  // 终端里跑的命令行
+            entry(11, 8, "pw.exe"),  // 开始菜单启动的代理
+            entry(12, 99, "pw.exe"), // 父进程已退出
+            entry(13, 1, "node.exe"),
+        ];
+        assert_eq!(native_host_candidates(&procs), vec![3, 4, 7]);
+        // 真实进程表能读出来，且包含本进程
+        assert!(process::snapshot()
+            .iter()
+            .any(|p| p.pid == std::process::id()));
     }
 }
