@@ -1842,10 +1842,7 @@ impl MockAgentCore {
                     Response::ShareJoinState(state)
                 }
                 ShareJoinRequest::Accept { join_id } => {
-                    let Some(rec) = self
-                        .pending_joins
-                        .iter_mut()
-                        .find(|j| j.join_id == join_id)
+                    let Some(rec) = self.pending_joins.iter_mut().find(|j| j.join_id == join_id)
                     else {
                         return Response::Error(LocalError::new(
                             LocalErrorCode::NotFound,
@@ -1863,10 +1860,7 @@ impl MockAgentCore {
                     })
                 }
                 ShareJoinRequest::Cancel { join_id } => {
-                    let Some(pos) = self
-                        .pending_joins
-                        .iter()
-                        .position(|j| j.join_id == join_id)
+                    let Some(pos) = self.pending_joins.iter().position(|j| j.join_id == join_id)
                     else {
                         return Response::Error(LocalError::new(
                             LocalErrorCode::NotFound,
@@ -2736,10 +2730,10 @@ mod tests {
         let Response::Groups(grps) = core.handle(Request::ListGroups, &clock, &mut rng) else {
             panic!()
         };
-        assert!(grps
-            .groups
-            .iter()
-            .any(|g| g.id == g_ro && g.shared_from.as_ref().is_some_and(|s| s.role == ShareRole::Read)));
+        assert!(grps.groups.iter().any(|g| g.id == g_ro
+            && g.shared_from
+                .as_ref()
+                .is_some_and(|s| s.role == ShareRole::Read)));
         assert!(matches!(
             core.handle(
                 Request::UpdateItem(UpdateItemRequest {
