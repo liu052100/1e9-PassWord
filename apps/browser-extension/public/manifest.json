@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "1e9-PassWord",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "1e9-PassWord 密码库浏览器插件：通过本机 pw native-host 原生消息桥匹配填充、保存新登录与复制验证码，插件本身不保存任何密钥。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAi21jfmlRF8Xebx2qHh4keSb/64/IHBPOg1ylx0OoU7+lR91kbxSMBR0t9Uyx/82Yxq8vxLfLihl6PfhNRuy1cW2Ig8dym4fVm3kJECOawjU1Wcl5NLnAFtEMGA+ICc/yUdTDfIOL8cnDxOUGGu2uMZJRK+S+XO+Pf6uis77lj3MrfwSSq1TACRe3Oy2jAPLYCdeYQK2KeCCOYHaZCZ6d2y5cCFXNkUwDBJ1mUBc4Vsd3TGFPmmRoqKVb/izwHofNSSln1d91BNB+8AyY3kvFUIVP2dMMd/oHlJrjirpIIguG4R8R8/dNYRY2HS5X7zB4m+7dx+yWFTGkgbQxe6jRQQIDAQAB",
   "permissions": [
