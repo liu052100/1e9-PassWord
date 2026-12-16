@@ -16,6 +16,9 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+mod sharing;
+pub use sharing::*;
+
 /// API 路径。
 pub mod paths {
     use super::Uuid;
@@ -547,9 +550,9 @@ pub struct UpdateKeysetRequest {
 /// `version` 必须等于当前最新 + 1（新记录 `base_version` = 0、`version` = 1），否则 409
 /// [`ErrorResponse::version_conflict`]。`group_id` 的取值见 `pw_core::record`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PutVersionRequest {
+pub struct PutVersionRequest<K = RecordKind> {
     /// 种类
-    pub kind: RecordKind,
+    pub kind: K,
     /// 所属分组
     pub group_id: Uuid,
     /// 客户端看到的最新版本
@@ -590,13 +593,13 @@ pub struct ChangesQuery {
 
 /// 一个变化（某条记录的一个新版本）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Change {
+pub struct Change<K = RecordKind> {
     /// 序号
     pub seq: u64,
     /// 记录编号
     pub record_id: Uuid,
     /// 种类
-    pub kind: RecordKind,
+    pub kind: K,
     /// 所属分组
     pub group_id: Uuid,
     /// 版本号
@@ -619,9 +622,9 @@ pub struct Change {
 
 /// `GET /v1/changes` 响应。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangesResponse {
+pub struct ChangesResponse<K = RecordKind> {
     /// 新版本（含全部历史版本），按 `seq` 升序
-    pub changes: Vec<Change>,
+    pub changes: Vec<Change<K>>,
     /// 本页墓碑对应的记录编号，只作提示；客户端只凭 `changes` 里验证通过的墓碑删除本机数据
     #[serde(default)]
     pub purged: Vec<Uuid>,

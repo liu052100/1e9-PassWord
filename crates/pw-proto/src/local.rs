@@ -18,6 +18,9 @@ use pw_core::template::Template;
 use pw_core::uuid::Uuid;
 use serde::{Deserialize, Serialize};
 
+mod sharing;
+pub use sharing::*;
+
 /// 本机通道协议版本。
 pub const PROTOCOL_VERSION: u32 = 1;
 /// 等人确认的超时（秒）。
@@ -189,6 +192,24 @@ pub enum Request {
     ChannelConfig(ChannelConfigRequest),
     /// 查看或修改本机 MCP HTTP 服务（仅桌面程序）。
     McpHttpConfig(McpHttpConfigRequest),
+    /// 创建邀请。
+    ShareInvite(ShareInviteRequest),
+    /// 查看主人管理的共享。
+    ShareList,
+    /// 批准申请。
+    ShareApprove(ShareApproveRequest),
+    /// 拒绝申请。
+    ShareReject(ShareMemberRequest),
+    /// 修改成员权限。
+    ShareSetRole(ShareSetRoleRequest),
+    /// 移除成员并开始换钥匙。
+    ShareRemove(ShareMemberRequest),
+    /// 预览或接受邀请。
+    ShareJoin(ShareJoinRequest),
+    /// 查看加入进度。
+    ShareJoinStatus(ShareJoinStatusRequest),
+    /// 退出共享。
+    ShareLeave(ShareLeaveRequest),
 }
 
 impl Request {
@@ -241,6 +262,15 @@ impl Request {
             Request::SaveAttachment(_) => "save_attachment",
             Request::ChannelConfig(_) => "channel_config",
             Request::McpHttpConfig(_) => "mcp_http_config",
+            Request::ShareInvite(_) => "share_invite",
+            Request::ShareList => "share_list",
+            Request::ShareApprove(_) => "share_approve",
+            Request::ShareReject(_) => "share_reject",
+            Request::ShareSetRole(_) => "share_set_role",
+            Request::ShareRemove(_) => "share_remove",
+            Request::ShareJoin(_) => "share_join",
+            Request::ShareJoinStatus(_) => "share_join_status",
+            Request::ShareLeave(_) => "share_leave",
         }
     }
 
@@ -759,6 +789,12 @@ pub enum Response {
     Initialized(InitResult),
     /// 加入进度
     JoinState(JoinState),
+    /// 生成的共享邀请。
+    ShareInvited(ShareInvited),
+    /// 主人的共享分组。
+    ShareList(ShareList),
+    /// 加入共享进度。
+    ShareJoinState(ShareJoinState),
     /// 同步完成
     Synced(SyncResult),
     /// 应急卡内容
@@ -830,6 +866,9 @@ pub struct StatusInfo {
     /// 旧版 agent 不报告 HTTP 状态。
     #[serde(default)]
     pub mcp_http: Option<McpHttpStatus>,
+    /// 已加入的共享分组，锁定时省略。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_groups: Vec<SharedGroupStatus>,
 }
 
 /// 本机 MCP HTTP 默认端口。
@@ -1123,6 +1162,9 @@ pub struct GroupSummary {
     pub item_count: u32,
     /// 当前版本
     pub version: u64,
+    /// 只在别人共享给我的分组上出现。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_from: Option<SharedFrom>,
 }
 
 /// `list_groups` 结果。
@@ -1785,6 +1827,7 @@ mod tests {
             backup_error: None,
             ssh_agent: None,
             channels: Default::default(),
+            shared_groups: vec![],
             mcp_http: Some(McpHttpStatus {
                 allow_run: false,
                 enabled: true,
