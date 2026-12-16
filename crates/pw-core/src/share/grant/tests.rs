@@ -1,6 +1,33 @@
 use super::*;
 use rand_core::{Infallible, TryCryptoRng, TryRng};
 
+#[test]
+fn grant_and_revocation_messages_match_python() {
+    let (owner, p, _, expected) = super::super::tests::known_answers();
+    let mut g = super::super::tests::grant(&p);
+    g.gk_version = 0x0102_0304_0506_0708;
+    g.context.version = 257;
+    let enc: Bytes32 = std::array::from_fn(|i| i as u8);
+    let ct: Vec<u8> = (32..100).collect();
+    assert_eq!(
+        hex::encode(g.message(&enc, &ct).unwrap()),
+        expected["grant_message"]
+    );
+    let active: Envelope = parse_json(&g.signed(&owner, Some((enc, ct))).unwrap()).unwrap();
+    assert_eq!(hex::encode(active.signature), expected["grant_signature"]);
+    g.context.version += 1;
+    g.role = GrantRole::Revoked;
+    assert_eq!(
+        hex::encode(g.message(&[], &[]).unwrap()),
+        expected["revocation_message"]
+    );
+    let revoked: Envelope = parse_json(&sign_revocation(&owner, &g).unwrap()).unwrap();
+    assert_eq!(
+        hex::encode(revoked.signature),
+        expected["revocation_signature"]
+    );
+}
+
 // RFC 9180 A.2.1：发送接口从 ikmE 派生临时钥匙。
 #[test]
 fn hpke_rfc9180_a_2_1() {

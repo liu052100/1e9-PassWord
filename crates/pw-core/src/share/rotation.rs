@@ -54,17 +54,31 @@ pub fn check_grant_change(previous: Option<&Grant>, next: &Grant) -> Result<()> 
     Ok(())
 }
 
-/// 成员解封后校验同代同钥、换代换钥，撤销不能带钥匙。
+/// history 按代升序包含该连接首次加入至上一版的全部已验 GK，每代一把。
+/// 同代必须保留当前钥匙，换代不得复用任何历史钥匙。
 pub fn check_group_key_change(
     previous: &Grant,
-    old: &GroupKey,
+    history: &[GroupKey],
     next: &Grant,
     new: &GroupKey,
 ) -> Result<()> {
     check_grant_change(Some(previous), next)?;
-    let same = bool::from(old.as_bytes().ct_eq(new.as_bytes()));
-    if next.role == GrantRole::Revoked || same != (next.gk_version == previous.gk_version) {
+    let current = history.last().ok_or_else(rollback)?;
+    if next.role == GrantRole::Revoked {
         return Err(rollback());
+    }
+    if next.gk_version == previous.gk_version {
+        if !bool::from(current.as_bytes().ct_eq(new.as_bytes())) {
+            return Err(rollback());
+        }
+    } else {
+        let mut reused = false;
+        for key in history {
+            reused |= bool::from(key.as_bytes().ct_eq(new.as_bytes()));
+        }
+        if reused {
+            return Err(rollback());
+        }
     }
     Ok(())
 }

@@ -287,18 +287,20 @@ pub fn verify_group_share(owner_pub: &Bytes32, ctx: &GrantContext, data: &[u8]) 
     Ok(verified(owner_pub, ctx, data)?.grant)
 }
 
-/// 成员验签并解出 GK。首版必须传名片权限，后续版本由历史检查权限变化。
+/// 成员按本地固定的完整收件人验收。首版传名片权限，后续版本由历史检查权限变化。
 pub fn open_group_share(
     owner_sign_pub: &Bytes32,
     member: &MemberKeys,
     ctx: &GrantContext,
+    expected_recipient: &Recipient,
     expected_role: Option<Role>,
     data: &[u8],
 ) -> Result<(Grant, GroupKey)> {
     let Verified { grant, encrypted } = verified(owner_sign_pub, ctx, data)?;
     if (ctx.version == 1) != expected_role.is_some()
         || expected_role.is_some_and(|role| grant.role != GrantRole::Active(role))
-        || grant.recipient.public() != member.public()
+        || &grant.recipient != expected_recipient
+        || expected_recipient.public() != member.public()
     {
         return Err(Error::Decrypt);
     }

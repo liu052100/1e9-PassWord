@@ -439,7 +439,8 @@ impl ExportFile {
                             v.ciphertext.as_bytes(),
                         )?);
                     }
-                    groups.insert(r.group_id, generations);
+                    let current_k = r.versions.last().ok_or(Error::Decrypt)?.version;
+                    groups.insert(r.group_id, (current_k, generations));
                 }
                 RecordKind::ItemKey => {
                     wrappers.insert(r.record_id, r);
@@ -472,7 +473,8 @@ impl ExportFile {
                 }
                 RecordKind::GroupShare => {
                     let pk = id.owner_sign.as_ref().ok_or(Error::Decrypt)?.public();
-                    let current_k = groups.get(&g).ok_or(Error::Decrypt)?.len() as u64;
+                    let &(current_k, _) = groups.get(&g).ok_or(Error::Decrypt)?;
+                    let latest = r.versions.last().ok_or(Error::Decrypt)?.version;
                     let mut prev = None;
                     for v in &r.versions {
                         let ctx = GrantContext {
@@ -484,7 +486,7 @@ impl ExportFile {
                         let grant = share::verify_group_share(&pk, &ctx, v.ciphertext.as_bytes())?;
                         share::check_grant_change(prev.as_ref(), &grant)?;
                         if grant.gk_version > current_k
-                            || (v.version == r.versions.len() as u64
+                            || (v.version == latest
                                 && grant.role != share::GrantRole::Revoked
                                 && grant.gk_version != current_k)
                         {
@@ -497,7 +499,7 @@ impl ExportFile {
                     if record != g {
                         return Err(Error::Decrypt);
                     }
-                    let generations = groups.get(&g).ok_or(Error::Decrypt)?;
+                    let (_, generations) = groups.get(&g).ok_or(Error::Decrypt)?;
                     for (i, v) in r.versions.iter().rev().enumerate() {
                         if v.group_id != g
                             || !candidates(generations, i == 0).any(|key| {
@@ -518,7 +520,7 @@ impl ExportFile {
                     }
                     let mut items = HashMap::<Uuid, Vec<ItemKey>>::new();
                     for (i, v) in wraps.versions.iter().enumerate() {
-                        let generations = groups.get(&v.group_id).ok_or(Error::Decrypt)?;
+                        let (_, generations) = groups.get(&v.group_id).ok_or(Error::Decrypt)?;
                         let current = !r.purged && i + 1 == wraps.versions.len();
                         let ik = candidates(generations, current)
                             .find_map(|key| v.unwrap_item_key(key, a, record).ok())

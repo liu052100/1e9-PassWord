@@ -324,14 +324,19 @@ pub fn verify_claim(keys: &InviteKeys, ctx: &InviteContext, claim: &Claim) -> Re
         .map_err(|_| Error::Decrypt)
 }
 
-/// 主人只对已经验过 MAC 并持久化的那份申请公布。
+/// 主人固定申请后，重新核验申请、名片身份和承诺，再签名公布。
 pub fn reveal_claim(
     owner: &OwnerSign,
+    keys: &InviteKeys,
     ctx: &InviteContext,
+    card: &Card,
     claim: &Claim,
     nonce: &Bytes32,
 ) -> Result<Reveal> {
-    verify_claim_signature(ctx, claim)?;
+    verify_claim(keys, ctx, claim)?;
+    if card.owner_sign_pub != owner.public() || commitment(ctx.inv, nonce) != card.commitment {
+        return Err(Error::Decrypt);
+    }
     Ok(Reveal {
         nonce: *nonce,
         owner_signature: owner.sign(&claim.reveal_message(ctx, nonce)?),

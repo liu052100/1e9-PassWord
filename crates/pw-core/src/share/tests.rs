@@ -86,6 +86,57 @@ fn invite_vectors() {
     assert!(invite::code_string(&bytes).expose() == "054600");
 }
 
+// 与 tests/vectors/share_v1.py 使用相同的固定假材料，期望值由 Python 独立生成。
+pub(super) fn known_answers() -> (OwnerSign, Pending, Bytes32, Value) {
+    let owner = OwnerSign([1; 32]);
+    let nonce = std::array::from_fn(|i| 32 + i as u8);
+    let context = InviteContext {
+        inv: "11111111-1111-4111-8111-111111111111".parse().unwrap(),
+        account_id: "22334455-6677-4899-aabb-ccddeeff0011".parse().unwrap(),
+        group_id: "33445566-7788-49aa-bbcc-ddeeff001122".parse().unwrap(),
+        role: Role::Edit,
+        expires_at: "2026-12-16T08:00:00Z".parse().unwrap(),
+    };
+    let card = Card {
+        origin: "https://vault.example.com".into(),
+        owner_name: "小张".into(),
+        group_name: "项目A".into(),
+        owner_sign_pub: owner.public(),
+        commitment: commitment(context.inv, &nonce),
+    };
+    let pending = Pending {
+        context,
+        card,
+        member_id: "44556677-8899-4abb-8cdd-eeff00112233".parse().unwrap(),
+        member_name: "小王".into(),
+        keys: MemberKeys {
+            enc: [2; 32],
+            sign: [3; 32],
+        },
+        token: encode_b64(&[4; 32]).into(),
+        secret: InviteSecret::from_bytes(std::array::from_fn(|i| i as u8)),
+        claimed: true,
+        reveal: None,
+    };
+    let expected = serde_json::from_str(include_str!("../../tests/vectors/share_v1.json")).unwrap();
+    (owner, pending, nonce, expected)
+}
+
+#[test]
+fn member_mac_and_claim_and_reveal_signatures_match_python() {
+    let (owner, p, n, expected) = known_answers();
+    let ctx = &p.context;
+    let keys = derive_invite(&p.secret, ctx.inv).unwrap();
+    let request = claim(&p);
+    assert_eq!(hex::encode(request.mac), expected["member_mac"]);
+    assert_eq!(hex::encode(request.signature), expected["claim_signature"]);
+    let reveal = reveal_claim(&owner, &keys, ctx, &p.card, &request, &n).unwrap();
+    assert_eq!(
+        hex::encode(reveal.owner_signature),
+        expected["owner_signature"]
+    );
+}
+
 #[test]
 fn card_mac_and_context_are_bound() {
     let (mut rng, _, p, _) = fixture();
@@ -128,6 +179,24 @@ fn card_mac_and_context_are_bound() {
 }
 
 #[test]
+fn reveal_rechecks_mac_signature_owner_and_commitment() {
+    let (mut rng, id, p, n) = fixture();
+    let owner = id.owner_sign.unwrap();
+    let c = &p.context;
+    let keys = derive_invite(&p.secret, c.inv).unwrap();
+    let wrong = derive_invite(&InviteSecret::generate(&mut rng), c.inv).unwrap();
+    let foreign = sign_claim(&wrong, c, &p.keys, p.member_id, &p.member_name, &p.token).unwrap();
+    verify_claim_signature(c, &foreign).unwrap();
+    assert!(reveal_claim(&owner, &keys, c, &p.card, &foreign, &n).is_err());
+    let mut request = claim(&p);
+    assert!(reveal_claim(&owner, &keys, c, &p.card, &request, &[0; 32]).is_err());
+    let other = OwnerSign(random_array(&mut rng));
+    assert!(reveal_claim(&other, &keys, c, &p.card, &request, &n).is_err());
+    request.signature[0] ^= 1;
+    assert!(reveal_claim(&owner, &keys, c, &p.card, &request, &n).is_err());
+}
+
+#[test]
 fn claim_requires_signature_mac_commitment_and_matching_reveal() {
     let (mut rng, id, p, n) = fixture();
     let c = &p.context;
@@ -136,7 +205,7 @@ fn claim_requires_signature_mac_commitment_and_matching_reveal() {
     let original = claim(&p);
     verify_claim_signature(c, &original).unwrap();
     verify_claim(&k, c, &original).unwrap();
-    let reveal = reveal_claim(&owner, c, &original, &n).unwrap();
+    let reveal = reveal_claim(&owner, &k, c, &p.card, &original, &n).unwrap();
     let code =
         |card: &Card, claim: &Claim, r: &Reveal| verification_code(&p.secret, c, card, claim, r);
     let expected = code(&p.card, &original, &reveal).unwrap();
@@ -161,7 +230,7 @@ fn claim_requires_signature_mac_commitment_and_matching_reveal() {
     let other = MemberKeys::generate(&mut rng);
     let replacement = sign_claim(&k, c, &other, p.member_id, &p.member_name, &p.token).unwrap();
     assert!(code(&p.card, &replacement, &reveal).is_err());
-    let second = reveal_claim(&owner, c, &replacement, &n).unwrap();
+    let second = reveal_claim(&owner, &k, c, &p.card, &replacement, &n).unwrap();
     assert_ne!(expected, code(&p.card, &replacement, &second).unwrap());
     let wrong = derive_invite(&InviteSecret::generate(&mut rng), c.inv).unwrap();
     let valid_sig = sign_claim(&wrong, c, &p.keys, p.member_id, &p.member_name, &p.token).unwrap();
@@ -185,6 +254,34 @@ fn claim_requires_signature_mac_commitment_and_matching_reveal() {
 }
 
 #[test]
+fn valid_grant_must_match_the_pinned_recipient() {
+    let (mut rng, id, p, _) = fixture();
+    let owner = id.owner_sign.unwrap();
+    let g = grant(&p);
+    let gk = GroupKey::generate(&mut rng);
+    let data = seal_group_share(&owner, &g, &gk, &mut rng).unwrap();
+    let other = MemberKeys::generate(&mut rng).public();
+    for i in 0..4 {
+        let mut expected = g.recipient.clone();
+        match i {
+            0 => expected.member_name.push('甲'),
+            1 => expected.member_id = new_id(&mut rng),
+            2 => expected.member_enc = other.0,
+            _ => expected.member_sign = other.1,
+        }
+        assert!(open_group_share(
+            &owner.public(),
+            &p.keys,
+            &g.context,
+            &expected,
+            Some(Role::Read),
+            &data
+        )
+        .is_err());
+    }
+}
+
+#[test]
 fn grant_checks_every_field_and_recipient_before_opening() {
     let (mut rng, id, p, _) = fixture();
     let owner = id.owner_sign.unwrap();
@@ -193,13 +290,15 @@ fn grant_checks_every_field_and_recipient_before_opening() {
     let ctx = &g.context;
     let gk = GroupKey::generate(&mut rng);
     let data = seal_group_share(&owner, &g, &gk, &mut rng).unwrap();
-    let (verified, opened) = open_group_share(&pk, &p.keys, ctx, Some(Role::Read), &data).unwrap();
+    let expected = &g.recipient;
+    let (verified, opened) =
+        open_group_share(&pk, &p.keys, ctx, expected, Some(Role::Read), &data).unwrap();
     assert_eq!(verified, g);
     assert!(opened.as_bytes() == gk.as_bytes());
     let other = MemberKeys::generate(&mut rng);
-    assert!(open_group_share(&pk, &other, ctx, Some(Role::Read), &data).is_err());
-    assert!(open_group_share(&pk, &p.keys, ctx, Some(Role::Edit), &data).is_err());
-    assert!(open_group_share(&pk, &p.keys, ctx, None, &data).is_err());
+    assert!(open_group_share(&pk, &other, ctx, expected, Some(Role::Read), &data).is_err());
+    assert!(open_group_share(&pk, &p.keys, ctx, expected, Some(Role::Edit), &data).is_err());
+    assert!(open_group_share(&pk, &p.keys, ctx, expected, None, &data).is_err());
     assert!(verify_group_share(&other.public().1, ctx, &data).is_err());
     let mut moved = *ctx;
     moved.group_id = new_id(&mut rng);
@@ -268,7 +367,15 @@ fn grants_reject_rollback_skips_role_replay_and_resurrection() {
         verify_group_share(&owner.public(), &end.context, &data).unwrap(),
         end
     );
-    assert!(open_group_share(&owner.public(), &p.keys, &end.context, None, &data).is_err());
+    assert!(open_group_share(
+        &owner.public(),
+        &p.keys,
+        &end.context,
+        &end.recipient,
+        None,
+        &data
+    )
+    .is_err());
     assert!(seal_group_share(&owner, &end, &gk, &mut rng).is_err());
     let obj: Value = serde_json::from_slice(&data).unwrap();
     for field in ["ct", "enc"] {
@@ -313,10 +420,33 @@ fn grants_reject_rollback_skips_role_replay_and_resurrection() {
     both.gk_version += 1;
     assert!(list(&[first.clone(), both]).is_err());
     let new = GroupKey::generate(&mut rng);
-    check_group_key_change(&first, &gk, &edit, &gk).unwrap();
-    check_group_key_change(&down, &gk, &rotate, &new).unwrap();
-    assert!(check_group_key_change(&first, &gk, &edit, &new).is_err());
-    assert!(check_group_key_change(&down, &gk, &rotate, &gk).is_err());
+    let keys = std::slice::from_ref(&gk);
+    check_group_key_change(&first, keys, &edit, &gk).unwrap();
+    check_group_key_change(&down, keys, &rotate, &new).unwrap();
+    assert!(check_group_key_change(&first, keys, &edit, &new).is_err());
+    assert!(check_group_key_change(&down, keys, &rotate, &gk).is_err());
+}
+
+#[test]
+fn rotation_cannot_reuse_any_earlier_generation() {
+    let (mut rng, _, p, _) = fixture();
+    let mut previous = grant(&p);
+    previous.context.version = 3;
+    previous.gk_version = 8;
+    let mut next = previous.clone();
+    next.context.version += 1;
+    next.gk_version += 1;
+    let history: [GroupKey; 3] = std::array::from_fn(|_| GroupKey::generate(&mut rng));
+    let fresh = GroupKey::generate(&mut rng);
+    assert!(check_group_key_change(&previous, &[], &next, &fresh).is_err());
+    check_group_key_change(&previous, &history, &next, &fresh).unwrap();
+    for old in &history {
+        assert!(check_group_key_change(&previous, &history, &next, old).is_err());
+    }
+    next.gk_version = previous.gk_version;
+    next.role = GrantRole::Active(Role::Edit);
+    check_group_key_change(&previous, &history, &next, &history[2]).unwrap();
+    assert!(check_group_key_change(&previous, &history, &next, &history[0]).is_err());
 }
 
 #[test]
@@ -350,7 +480,8 @@ fn amk_records_bind_location_and_resume_exact_claim() {
     let restored = open_pending(amk, b, join, &data).unwrap();
     assert!(!restored.claimed && restored.reveal.is_none());
     assert_eq!(claim(&restored), before);
-    p.reveal = Some(reveal_claim(&owner, &p.context, &before, &n).unwrap());
+    let keys = derive_invite(&p.secret, inv).unwrap();
+    p.reveal = Some(reveal_claim(&owner, &keys, &p.context, &p.card, &before, &n).unwrap());
     assert!(seal_pending(amk, b, join, &p, &mut rng).is_err());
     p.claimed = true;
     let data = seal_pending(amk, b, join, &p, &mut rng).unwrap();
@@ -510,9 +641,10 @@ fn backup_checks_signed_grants_and_historical_key_pairs() {
 }
 
 #[test]
-fn card_reencrypted_with_original_mac_rejects_substitutions() {
+fn owner_mac_matches_python_and_rejects_reencrypted_substitutions() {
     use crate::crypto::{hkdf_sha256, open_raw, seal_with_nonce};
-    let (mut rng, _, p, _) = fixture();
+    let (_, p, _, expected) = known_answers();
+    let mut rng = DeterministicRng::from_seed_u64(7);
     let c = &p.context;
     let keys = derive_invite(&p.secret, c.inv).unwrap();
     let data = seal_card(&keys, c, &p.card, &mut rng).unwrap();
@@ -530,6 +662,8 @@ fn card_reencrypted_with_original_mac_rejects_substitutions() {
     .unwrap();
     let pt = open_raw(&name, aad.as_bytes(), &data).unwrap();
     let card: Value = serde_json::from_slice(&pt).unwrap();
+    let mac = decode_fixed::<32>(card["mac"].as_str().unwrap()).unwrap();
+    assert_eq!(hex::encode(mac), expected["owner_mac"]);
     for (field, value) in [
         ("owner_name", json!("他人")),
         ("group_name", json!("其他组")),
