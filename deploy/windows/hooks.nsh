@@ -17,6 +17,9 @@
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
+  ; Close the desktop app (or let the user cancel) before Prepare moves pw.exe aside,
+  ; so cancelling here never leaves the install without pw.exe. Tauri's own check after this finds nothing.
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   !insertmacro PwIntegration Prepare ""
 !macroend
 

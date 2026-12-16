@@ -23,7 +23,7 @@ function Start-PwAgent([string]$Executable) {
 }
 
 # Background processes the installer may stop: the agent and browser native hosts.
-# `pw mcp` and interactive commands are left running; Clear-PwBinaryLock moves the file aside instead.
+# `pw mcp` and interactive commands are left running on the moved-aside copy.
 function Test-PwBackgroundCommand([string]$CommandLine) {
     return $CommandLine -match '^(?:"[^"]+"|\S+)\s+(?:agent(?:\s|$)|native-host(?:\s|$)|chrome-extension://)'
 }
@@ -53,14 +53,27 @@ function Stop-PwBackground([string]$Executable, [int]$TimeoutSeconds = 10) {
     throw "Could not stop the running pw agent (PID $($alive -join ', ')). End it in Task Manager, then run the installer again."
 }
 
-# A running exe cannot be overwritten but can be renamed; the copy is deleted by a later install once free.
-function Clear-PwBinaryLock([string]$Executable) {
-    if (Test-PwFileFree $Executable) { return }
-    $aside = "$Executable.old-$(Get-Date -Format yyyyMMddHHmmssfff)"
+# Move pw.exe aside BEFORE stopping anything. `pw mcp`, native hosts and the CLI restart a missing agent
+# from pw.exe within a second, which would lock the file again before it is replaced. A running exe can be
+# renamed (it keeps reporting its original path), so once moved any restart fails until the new pw.exe is
+# written, and from then on it starts the new version. Leftover copies are deleted by a later run once free.
+function Invoke-PwPrepare([string]$Directory) {
+    $pw = Join-Path $Directory 'pw.exe'
+    Clear-PwOldBinaries $Directory
+    $aside = $null
+    if (Test-Path -LiteralPath $pw) {
+        $aside = "$pw.old-$(Get-Date -Format yyyyMMddHHmmssfff)"
+        try {
+            [System.IO.File]::Move($pw, $aside)
+        } catch {
+            throw "pw.exe cannot be replaced ($($_.Exception.Message)). Close programs using pw (AI tools with the pw MCP server, terminals running pw), then run the installer again."
+        }
+    }
     try {
-        [System.IO.File]::Move($Executable, $aside)
+        Stop-PwBackground $pw
     } catch {
-        throw "pw.exe is in use and cannot be replaced ($($_.Exception.Message)). Close programs using pw (AI tools with the pw MCP server, terminals running pw), then run the installer again."
+        if ($aside -and !(Test-Path -LiteralPath $pw)) { [System.IO.File]::Move($aside, $pw) }
+        throw
     }
 }
 
@@ -105,29 +118,36 @@ class Fake {
             throw 'Version check failed'
         }
 
-        # A running agent is stopped and waited for, so pw.exe can be replaced in place.
+        # Prepare moves pw.exe aside first, stops the agent and leaves other pw commands (like pw mcp) running.
         $agent = Start-Process -FilePath $fake -ArgumentList 'agent', 'hold' -WindowStyle Hidden -PassThru
-        $started += $agent
-        if (Test-PwFileFree $fake) { throw 'Running pw.exe should be locked' }
-        Stop-PwBackground $fake
-        if (!$agent.HasExited -and !$agent.WaitForExit(2000)) { throw 'Agent was not stopped' }
-        if (!(Test-PwFileFree $fake)) { throw 'pw.exe still locked after stopping the agent' }
-
-        # Another pw command (like pw mcp) keeps running; pw.exe is moved aside and later cleaned up.
         $other = Start-Process -FilePath $fake -ArgumentList 'mcp', 'hold' -WindowStyle Hidden -PassThru
-        $started += $other
-        Stop-PwBackground $fake
+        $started += $agent, $other
+        if (Test-PwFileFree $fake) { throw 'Running pw.exe should be locked' }
+        Invoke-PwPrepare $temp
+        if (!$agent.HasExited -and !$agent.WaitForExit(2000)) { throw 'Agent was not stopped' }
         if ($other.HasExited) { throw 'Non-agent pw process should keep running' }
-        Clear-PwBinaryLock $fake
         $aside = @(Get-ChildItem -LiteralPath $temp -Filter 'pw.exe.old-*')
-        if ((Test-Path -LiteralPath $fake) -or $aside.Count -ne 1) { throw 'Locked pw.exe was not moved aside' }
+        if ((Test-Path -LiteralPath $fake) -or $aside.Count -ne 1) { throw 'pw.exe was not moved aside' }
+        # The new pw.exe can be written even though an old copy is still running.
+        Copy-Item -LiteralPath $aside[0].FullName -Destination $fake
+        if (!(Test-PwFileFree $fake)) { throw 'New pw.exe should be writable' }
         Clear-PwOldBinaries $temp
         if (!(Test-Path -LiteralPath $aside[0].FullName)) { throw 'In-use old binary should be kept' }
         Stop-Process -Id $other.Id -Force
         $other.WaitForExit(5000) | Out-Null
         Clear-PwOldBinaries $temp
         if (@(Get-ChildItem -LiteralPath $temp -Filter 'pw.exe.old-*').Count) { throw 'Old binary was not cleaned up' }
-        Clear-PwBinaryLock $fake  # missing file is fine
+
+        # If pw.exe cannot be moved, Prepare fails before anything changes.
+        $handle = [System.IO.File]::Open($fake, 'Open', 'Read', 'None')
+        try {
+            $failed = $false
+            try { Invoke-PwPrepare $temp } catch { $failed = $true }
+            if (!$failed -or !(Test-Path -LiteralPath $fake)) { throw 'Prepare should fail and keep pw.exe' }
+        } finally {
+            $handle.Dispose()
+        }
+        Invoke-PwPrepare (Join-Path $temp 'missing')  # nothing installed yet is fine
     } finally {
         foreach ($p in $started) { if (!$p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; $p.WaitForExit(5000) | Out-Null } }
         Remove-Item -LiteralPath $temp -Recurse -Force
@@ -138,14 +158,14 @@ class Fake {
 if (!$Directory -or $Directory.Contains(';')) { throw 'Invalid PATH directory' }
 $pw = Join-Path $Directory 'pw.exe'
 if ($Mode -ne 'Install') {
-    # Release only background processes from this installation before replacing files.
-    Stop-PwBackground $pw
-    Clear-PwOldBinaries $Directory
     if ($Mode -eq 'Prepare') {
         # Fail before any file is written rather than leave a half-updated install.
-        Clear-PwBinaryLock $pw
+        Invoke-PwPrepare $Directory
         return
     }
+    # Release only background processes from this installation before removing files.
+    Stop-PwBackground $pw
+    Clear-PwOldBinaries $Directory
 }
 
 $removing = $Mode -eq 'Remove'
