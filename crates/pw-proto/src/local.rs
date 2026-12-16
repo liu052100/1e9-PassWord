@@ -194,6 +194,8 @@ pub enum Request {
     McpHttpConfig(McpHttpConfigRequest),
     /// 创建邀请。
     ShareInvite(ShareInviteRequest),
+    /// 撤回未领取的邀请。
+    ShareInviteCancel(ShareInviteCancelRequest),
     /// 查看主人管理的共享。
     ShareList,
     /// 批准申请。
@@ -210,6 +212,8 @@ pub enum Request {
     ShareJoin(ShareJoinRequest),
     /// 查看加入进度。
     ShareJoinStatus(ShareJoinStatusRequest),
+    /// 列出已接受且仍在进行中的申请。
+    ShareJoins,
     /// 退出共享。
     ShareLeave(ShareLeaveRequest),
 }
@@ -265,6 +269,7 @@ impl Request {
             Request::ChannelConfig(_) => "channel_config",
             Request::McpHttpConfig(_) => "mcp_http_config",
             Request::ShareInvite(_) => "share_invite",
+            Request::ShareInviteCancel(_) => "share_invite_cancel",
             Request::ShareList => "share_list",
             Request::ShareApprove(_) => "share_approve",
             Request::ShareReject(_) => "share_reject",
@@ -273,6 +278,7 @@ impl Request {
             Request::ShareRotation(_) => "share_rotation",
             Request::ShareJoin(_) => "share_join",
             Request::ShareJoinStatus(_) => "share_join_status",
+            Request::ShareJoins => "share_joins",
             Request::ShareLeave(_) => "share_leave",
         }
     }
@@ -798,6 +804,11 @@ pub enum Response {
     ShareList(ShareList),
     /// 加入共享进度。
     ShareJoinState(ShareJoinState),
+    /// 成员本机尚未完成的加入申请。
+    ShareJoins {
+        /// 从加密待办恢复的进度。
+        joins: Vec<ShareJoinState>,
+    },
     /// 同步完成
     Synced(SyncResult),
     /// 应急卡内容

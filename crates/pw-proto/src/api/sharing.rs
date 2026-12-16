@@ -6,30 +6,8 @@ use pw_core::model::SecretString;
 use pw_core::uuid::Uuid;
 use serde::{Deserialize, Serialize};
 
-/// 成员权限。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ShareRole {
-    /// 只读。
-    Read,
-    /// 可编辑条目。
-    Edit,
-}
-
-/// share-v1 线上记录种类。各路由只接受其中列明的子集。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ShareKind {
-    /// 给指定成员的签名信封。
-    GroupShare,
-    /// 主人保存的邀请。
-    ShareInvite,
-    /// 成员保存的连接。
-    ShareLink,
-    /// A 扩展 RecordKind 后，整个枚举换成 RecordKind 的重导出。
-    #[serde(untagged)]
-    Core(pw_core::record::RecordKind),
-}
+pub use pw_core::record::RecordKind as ShareKind;
+pub use pw_core::share::Role as ShareRole;
 
 /// 取邀请预览的响应。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,12 +73,37 @@ pub struct ClaimInviteRequest {
     pub auth: SecretString,
 }
 
+/// 主人公布承诺的随机数，用原申请签名定位完整申请。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevealClaimRequest {
+    /// 被固定的申请人。
+    pub member_id: Uuid,
+    /// 申请人原签名。
+    #[serde(with = "base64url_array")]
+    pub signature: [u8; 64],
+    /// 主人名片里承诺的随机数。
+    #[serde(with = "base64url_array")]
+    pub nonce: [u8; 32],
+    /// 主人对本次公布的签名。
+    #[serde(with = "base64url_array")]
+    pub owner_signature: [u8; 64],
+}
+
 /// 轮询结果。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClaimStatus {
-    /// 等待主人批准。
-    Pending,
+    /// 已领取，等待主人设备上线。
+    WaitingOwner,
+    /// 核验承诺和主人签名后才能显示核对码。
+    Pending {
+        /// 主人公布的随机数。
+        #[serde(with = "base64url_array")]
+        nonce: [u8; 32],
+        /// 绑定原申请的主人签名。
+        #[serde(with = "base64url_array")]
+        owner_signature: [u8; 64],
+    },
     /// 已拒绝。
     Rejected,
     /// 已取消。
@@ -156,6 +159,36 @@ pub struct PendingClaim {
     pub expires_at: DateTime<Utc>,
     /// 待核对的申请。
     pub claim: ShareClaim,
+    /// 供主人核对原邀请的加密名片。
+    pub owner_card: Base64Url,
+    /// 已公布的随机数和签名，其他主人设备须再次核对。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reveal: Option<RevealClaimRequest>,
+    /// 同一申请的累计错码次数，最多五次。
+    pub failed_attempts: u8,
+}
+
+/// 尚可撤回的邀请状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InviteState {
+    /// 首次换钥匙中。
+    Preparing,
+    /// 等待领取。
+    Open,
+}
+
+/// 未领取的邀请摘要，不带链接。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnclaimedInvite {
+    /// 邀请编号。
+    pub inv: Uuid,
+    /// 权限。
+    pub role: ShareRole,
+    /// 截止时间。
+    pub expires_at: DateTime<Utc>,
+    /// 当前状态。
+    pub state: InviteState,
 }
 
 /// 主人管理的分组。
@@ -169,6 +202,8 @@ pub struct OwnedShare {
     pub rotation_id: Option<Uuid>,
     /// 有尚未结束的邀请（含未申请的）。
     pub has_invite: bool,
+    /// 可撤回的邀请。
+    pub invites: Vec<UnclaimedInvite>,
     /// 成员，包括已退出和移除的。
     pub members: Vec<ShareMember>,
     /// 待批准申请。
@@ -215,10 +250,10 @@ pub struct SharedItemKey {
     pub ciphertext: Base64Url,
 }
 
-/// 共享分组写入，条目和配套钥匙在同一事务提交。
+/// share-v1 设备（含私人组）和成员写入，条目和配套钥匙在同一事务提交。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedWriteRequest {
-    /// 写入所用分组钥匙版本。
+    /// 写入所用分组钥匙版本。share_link 固定为 0。
     pub gk_version: u64,
     /// 条目修改时间，服务端检查时钟偏差，客户端解密后再校验。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -226,7 +261,7 @@ pub struct SharedWriteRequest {
     /// 普通记录字段。
     #[serde(flatten)]
     pub record: PutVersionRequest,
-    /// 新建或回收站状态变化时必填。
+    /// 新建、回收站状态变化及私人组间移动时必填。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_key: Option<SharedItemKey>,
 }
@@ -244,5 +279,5 @@ pub struct SharedChangesResponse {
     pub member_seqs: Vec<u64>,
     /// 过滤后的版本页。
     #[serde(flatten)]
-    pub page: ChangesResponse<ShareKind>,
+    pub page: ChangesResponse,
 }

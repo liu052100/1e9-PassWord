@@ -198,6 +198,7 @@ impl State {
 
     fn status(&self) -> StatusInfo {
         StatusInfo {
+            shared_groups: Vec::new(),
             agent_version: "0.0.0-fake".into(),
             initialized: self.initialized,
             locked: self.locked,
@@ -447,6 +448,7 @@ impl State {
                     .groups
                     .iter()
                     .map(|g| GroupSummary {
+                        shared_from: None,
                         id: g.0,
                         name: g.1.clone(),
                         icon: String::new(),
@@ -628,6 +630,21 @@ impl State {
                 pushed: 1,
                 at: t0(),
             }),
+            Request::ShareInvite(_)
+            | Request::ShareInviteCancel(_)
+            | Request::ShareList
+            | Request::ShareApprove(_)
+            | Request::ShareReject(_)
+            | Request::ShareSetRole(_)
+            | Request::ShareRemove(_)
+            | Request::ShareRotation(_)
+            | Request::ShareJoin(_)
+            | Request::ShareJoinStatus(_)
+            | Request::ShareJoins
+            | Request::ShareLeave(_) => Response::Error(LocalError::new(
+                LocalErrorCode::InvalidRequest,
+                "分组共享尚未实现",
+            )),
             Request::EmergencyKit => Response::EmergencyKit(EmergencyKitInfo {
                 account_id: Uuid::from_u128(9),
                 secret_key: SECRET_KEY.into(),

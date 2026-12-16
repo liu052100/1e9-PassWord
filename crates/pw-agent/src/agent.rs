@@ -604,6 +604,18 @@ impl Agent {
             Request::Join(r) => self.join(r).await.map(Response::JoinState),
             Request::JoinStatus => self.join_status().await.map(Response::JoinState),
             Request::Sync => self.sync_now().await.map(Response::Synced),
+            Request::ShareInvite(_)
+            | Request::ShareInviteCancel(_)
+            | Request::ShareList
+            | Request::ShareApprove(_)
+            | Request::ShareReject(_)
+            | Request::ShareSetRole(_)
+            | Request::ShareRemove(_)
+            | Request::ShareRotation(_)
+            | Request::ShareJoin(_)
+            | Request::ShareJoinStatus(_)
+            | Request::ShareJoins
+            | Request::ShareLeave(_) => Err(AgentError::invalid("分组共享尚未实现")),
             Request::EmergencyKit => self.emergency_kit(caller).await.map(Response::EmergencyKit),
             Request::AddAttachment(r) => self.add_attachment(caller, r).map(Response::ItemSaved),
             Request::SaveAttachment(r) => {
@@ -640,6 +652,7 @@ impl Agent {
         };
         let rt = lock(&self.runtime);
         Ok(StatusInfo {
+            shared_groups: Vec::new(),
             agent_version: crate::VERSION.into(),
             initialized,
             locked,
@@ -1743,6 +1756,7 @@ impl Agent {
                 .groups
                 .iter()
                 .map(|(id, g)| GroupSummary {
+                    shared_from: None,
                     id: *id,
                     name: g.group.name.clone(),
                     icon: g.group.icon.clone(),

@@ -86,6 +86,8 @@ pub mod limits {
     pub const SETUP_CODE_TTL_SECS: i64 = 15 * 60;
     /// 附件上传最大字节数：100 MB 明文 + 信封开销。
     pub const MAX_BLOB_UPLOAD: u64 = MAX_ATTACHMENT_SIZE + ENVELOPE_OVERHEAD as u64;
+    /// 未认证的共享申请正文上限（字节）。
+    pub const MAX_CLAIM_BODY: usize = 4096;
     /// 单个成员未引用的附件密文上限（512 MiB）。
     pub const MEMBER_STAGING_QUOTA: u64 = 512 * 1024 * 1024;
     /// `GET /v1/changes` 默认 `limit`。
@@ -218,6 +220,10 @@ pub enum ErrorCode {
     GroupRotating,
     /// 409 分组钥匙已换代
     GkStale,
+    /// 409 写入格式与分组当前状态不符
+    ShareStateChanged,
+    /// 403 已启用共享的账户要求配对设备声明 share-v1
+    ShareV1Required,
     /// 409 邀请或成员状态已变
     MemberState,
     /// 409 有活跃设备不支持共享
@@ -260,6 +266,8 @@ impl ErrorCode {
             ErrorCode::NotFound => "not_found",
             ErrorCode::GroupRotating => "group_rotating",
             ErrorCode::GkStale => "gk_stale",
+            ErrorCode::ShareStateChanged => "share_state_changed",
+            ErrorCode::ShareV1Required => "share_v1_required",
             ErrorCode::MemberState => "member_state",
             ErrorCode::DevicesOutdated => "devices_outdated",
             ErrorCode::RotationConflict => "rotation_conflict",
@@ -288,6 +296,8 @@ impl ErrorCode {
             "not_found" => ErrorCode::NotFound,
             "group_rotating" => ErrorCode::GroupRotating,
             "gk_stale" => ErrorCode::GkStale,
+            "share_state_changed" => ErrorCode::ShareStateChanged,
+            "share_v1_required" => ErrorCode::ShareV1Required,
             "member_state" => ErrorCode::MemberState,
             "devices_outdated" => ErrorCode::DevicesOutdated,
             "rotation_conflict" => ErrorCode::RotationConflict,
@@ -314,11 +324,12 @@ impl ErrorCode {
             | ErrorCode::InvalidSetupCode
             | ErrorCode::PairingCodeMismatch => 400,
             ErrorCode::Unauthorized => 401,
-            ErrorCode::Forbidden | ErrorCode::ShareReadOnly => 403,
+            ErrorCode::Forbidden | ErrorCode::ShareReadOnly | ErrorCode::ShareV1Required => 403,
             ErrorCode::NotFound => 404,
             ErrorCode::VersionConflict
             | ErrorCode::GroupRotating
             | ErrorCode::GkStale
+            | ErrorCode::ShareStateChanged
             | ErrorCode::MemberState
             | ErrorCode::DevicesOutdated
             | ErrorCode::RotationConflict
@@ -584,14 +595,14 @@ pub struct UpdateKeysetRequest {
 // 记录
 // ---------------------------------------------------------------------------
 
-/// `POST /v1/records/{record_id}/versions` 请求。
+/// 旧设备写入请求，也是 [`SharedWriteRequest`] 平铺的记录字段。
 ///
 /// `version` 必须等于当前最新 + 1（新记录 `base_version` = 0、`version` = 1），否则 409
 /// [`ErrorResponse::version_conflict`]。`group_id` 的取值见 `pw_core::record`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PutVersionRequest<K = RecordKind> {
+pub struct PutVersionRequest {
     /// 种类
-    pub kind: K,
+    pub kind: RecordKind,
     /// 所属分组
     pub group_id: Uuid,
     /// 客户端看到的最新版本
@@ -632,13 +643,13 @@ pub struct ChangesQuery {
 
 /// 一个变化（某条记录的一个新版本）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Change<K = RecordKind> {
+pub struct Change {
     /// 序号
     pub seq: u64,
     /// 记录编号
     pub record_id: Uuid,
     /// 种类
-    pub kind: K,
+    pub kind: RecordKind,
     /// 所属分组
     pub group_id: Uuid,
     /// 版本号
@@ -661,9 +672,9 @@ pub struct Change<K = RecordKind> {
 
 /// `GET /v1/changes` 响应。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangesResponse<K = RecordKind> {
+pub struct ChangesResponse {
     /// 新版本（含全部历史版本），按 `seq` 升序
-    pub changes: Vec<Change<K>>,
+    pub changes: Vec<Change>,
     /// 本页墓碑对应的记录编号，只作提示；客户端只凭 `changes` 里验证通过的墓碑删除本机数据
     #[serde(default)]
     pub purged: Vec<Uuid>,

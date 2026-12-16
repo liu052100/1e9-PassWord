@@ -585,6 +585,7 @@ mod tests {
                 &AgentMessage {
                     id: second.id,
                     response: Response::Status(StatusInfo {
+                        shared_groups: Vec::new(),
                         agent_version: "0.1.0-test".into(),
                         initialized: true,
                         locked: false,
@@ -670,6 +671,7 @@ mod tests {
                 &AgentMessage {
                     id: second.id,
                     response: Response::Status(StatusInfo {
+                        shared_groups: Vec::new(),
                         agent_version: "0.1.0-test".into(),
                         initialized: true,
                         locked: true,

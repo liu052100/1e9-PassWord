@@ -1,5 +1,5 @@
 //! 分组共享本机消息。只供解锁后的桌面和命令行使用。
-use crate::api::{ShareMember, ShareRole};
+use crate::api::{ShareMember, ShareRole, UnclaimedInvite};
 use pw_core::chrono::{DateTime, Utc};
 use pw_core::model::SecretString;
 use pw_core::uuid::Uuid;
@@ -17,6 +17,15 @@ pub struct ShareInviteRequest {
     /// 首次升级钥匙包时需要当前主密码。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_password: Option<SecretString>,
+}
+
+/// 撤回尚未领取的邀请。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareInviteCancelRequest {
+    /// 主人的分组。
+    pub group_id: Uuid,
+    /// 邀请编号。
+    pub inv: Uuid,
 }
 
 /// 只返回一次的邀请链接。
@@ -59,10 +68,24 @@ pub struct ShareSetRoleRequest {
     pub role: ShareRole,
 }
 
+/// 已验证申请的操作限制。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PendingStatus {
+    /// 尚未完成公布。
+    WaitingReveal,
+    /// 可以输入核对码。
+    Ready,
+    /// 连续错五次，只能拒绝。
+    RejectOnly,
+}
+
 /// 已经在 agent 验过的申请。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SharePending {
+    /// 可执行的操作。
+    pub status: PendingStatus,
     /// 申请人。
     pub member_id: Uuid,
     /// 昵称。
@@ -82,6 +105,14 @@ pub struct ShareGroup {
     pub rotation_id: Option<Uuid>,
     /// 本机解不开的条目。
     pub blocked_item_id: Option<Uuid>,
+    /// 尚未领取的邀请。
+    pub invites: Vec<UnclaimedInvite>,
+    /// 缺少本机邀请记录，等同步后再核验申请。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub awaiting_invites: Vec<Uuid>,
+    /// 无本机历史时待确认的收件人。空名单也需确认，字段缺省表示不用确认。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_recipients: Option<Vec<ShareMember>>,
     /// 已批准过的成员。
     pub members: Vec<ShareMember>,
     /// 待批准的申请。
@@ -139,12 +170,16 @@ pub enum ShareJoinRequest {
     },
 }
 
-/// 只有申请成功后才有核对码。
+/// 只有核对承诺和公布签名后才有核对码。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "status", rename_all = "snake_case")]
 pub enum ShareJoinStatus {
     /// 等用户接受。
     Preview {},
+    /// 待办已落盘，尚未确认服务器收下申请。
+    Submitting {},
+    /// 等主人上线公布随机数。
+    WaitingOwner {},
     /// 已占用邀请，等主人批准。
     Pending {
         /// 保留前导零。
@@ -195,6 +230,9 @@ pub struct ShareJoinState {
 pub struct ShareLeaveRequest {
     /// 连接编号。
     pub link_id: Uuid,
+    /// 本机确认后直接退出，不请求主人服务器。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force_local: bool,
 }
 
 /// 成员侧分组来源。

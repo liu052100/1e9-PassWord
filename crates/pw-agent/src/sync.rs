@@ -563,6 +563,9 @@ fn resolve_conflicts(
                 }
             }
             RecordKind::GroupKey | RecordKind::ItemKey => {}
+            RecordKind::GroupShare | RecordKind::ShareInvite | RecordKind::ShareLink => {
+                return Err(AgentError::invalid("分组共享尚未实现"));
+            }
         }
     }
     Ok(())

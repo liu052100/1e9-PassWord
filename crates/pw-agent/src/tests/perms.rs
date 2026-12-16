@@ -569,3 +569,21 @@ fn registrable_domain_respects_private_suffixes() {
     assert_eq!(registrable("login.example.com"), registrable("example.com"));
     assert_eq!(registrable("10.0.0.1").as_deref(), Some("10.0.0.1"));
 }
+
+#[tokio::test]
+async fn sharing_management_is_unavailable_and_channel_restricted() {
+    let d = Dev::new(85);
+    d.init_local().await;
+    for channel in [Channel::Cli, Channel::Desktop] {
+        expect_error(
+            d.call_as(channel, Request::ShareJoins).await,
+            LocalErrorCode::InvalidRequest,
+        );
+    }
+    for channel in [Channel::Browser, Channel::Mcp, Channel::Ssh] {
+        expect_denied(
+            d.call_as(channel, Request::ShareJoins).await,
+            DeniedReason::ChannelNotAllowed,
+        );
+    }
+}

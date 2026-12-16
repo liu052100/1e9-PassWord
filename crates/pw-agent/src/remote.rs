@@ -432,18 +432,12 @@ mod tests {
         assert!(!format!("{e:?} {e}").contains("fake-sensitive"));
     }
 
-    use pw_proto::api::{ErrorBody, ErrorResponse};
+    use pw_proto::api::ErrorResponse;
 
     fn api(status: u16, code: ErrorCode) -> RemoteError {
         RemoteError::from_response(
             status,
-            Some(ErrorResponse {
-                error: ErrorBody {
-                    code,
-                    message: "server said something".into(),
-                },
-                current_version: None,
-            }),
+            Some(ErrorResponse::new(code, "server said something")),
         )
     }
 

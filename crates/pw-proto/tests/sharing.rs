@@ -43,9 +43,23 @@ fn invitations_and_grants() {
     let decoded = wire::<ClaimInviteRequest>(request);
     assert!(!format!("{decoded:?}").contains("dummy-secret"));
     wire::<Ack>(json!({"ok":true}));
-    for status in ["pending", "rejected", "cancelled", "expired"] {
+    for status in ["waiting_owner", "rejected", "cancelled", "expired"] {
         wire::<ClaimStatus>(json!({"status":status}));
     }
+    let nonce = encode_b64(&[6; 32]);
+    wire::<RevealClaimRequest>(
+        json!({"member_id":ID,"signature":claim["signature"],"nonce":nonce,"owner_signature":encode_b64(&[7;64])}),
+    );
+    wire::<ClaimStatus>(
+        json!({"status":"pending","nonce":nonce,"owner_signature":encode_b64(&[7;64])}),
+    );
+    for bad in [
+        json!({"status":"pending"}),
+        json!({"status":"pending","nonce":"AQ","owner_signature":encode_b64(&[7;64])}),
+    ] {
+        assert!(serde_json::from_value::<ClaimStatus>(bad).is_err());
+    }
+    assert_eq!(limits::MAX_CLAIM_BODY, 4096);
     wire::<ClaimStatus>(json!({"status":"approved","member_id":ID}));
     assert!(serde_json::from_value::<ClaimStatus>(
         json!({"status":"approved","member_id":ID,"token":"dummy-secret"})
@@ -59,10 +73,16 @@ fn invitations_and_grants() {
     assert!(serde_json::from_value::<ShareRole>(json!("revoked")).is_err());
     wire::<ShareGrant>(json!({"role":"read","gk_version":2,"base_version":1,"ciphertext":"AQ"}));
     wire::<ListSharesResponse>(
-        json!({"groups":[{"group_id":ID,"gk_version":2,"rotation_id":ID,"has_invite":true,"members":[
+        json!({"groups":[{"group_id":ID,"gk_version":2,"rotation_id":ID,"has_invite":true,"invites":[{"inv":ID,"role":"edit","expires_at":TIME,"state":"preparing"}],"members":[
         {"member_id":ID,"member_name":"小王","role":"read","status":"active","joined_at":TIME,"last_sync_at":null,"share_version":1}
-    ],"pending":[{"inv":ID,"role":"edit","expires_at":TIME,"claim":claim}]}]}),
+    ],"pending":[{"inv":ID,"role":"edit","expires_at":TIME,"claim":claim,"owner_card":"AQ","failed_attempts":0}]}]}),
     );
+    let pending = wire::<PendingClaim>(json!({
+        "inv":ID,"role":"edit","expires_at":TIME,"claim":claim,"owner_card":"AQ","failed_attempts":5,
+        "reveal":{"member_id":ID,"signature":claim["signature"],"nonce":nonce,"owner_signature":encode_b64(&[7;64])}
+    }));
+    assert_eq!(pending.failed_attempts, 5);
+    assert_eq!(pending.reveal.unwrap().signature, pending.claim.signature);
     assert!(serde_json::from_str::<ShareRole>(r#""admin""#).is_err());
 }
 
@@ -77,17 +97,32 @@ fn records_and_snapshot() {
         "share_link",
         "share_invite",
     ] {
-        wire::<PutVersionRequest<ShareKind>>(
+        let record = wire::<PutVersionRequest>(
             json!({"kind":kind,"group_id":ID,"base_version":0,"version":1,
             "ciphertext":"AQ","trashed":false,"purged":false,"blob_ids":[]}),
         );
+        let share_kind: ShareKind = record.kind;
+        assert_eq!(share_kind.as_str(), kind);
     }
+    let _: pw_core::share::Role = ShareRole::Read;
+    assert_eq!(ShareKind::Item, pw_core::record::RecordKind::Item);
     assert!(serde_json::from_value::<ShareKind>(json!("other")).is_err());
     assert_eq!(limits::MEMBER_STAGING_QUOTA, 512 * 1024 * 1024);
     wire::<SharedWriteRequest>(
         json!({"gk_version":2,"updated_at":TIME,"kind":"item","group_id":ID,"base_version":0,"version":1,
             "ciphertext":"AQ","trashed":false,"purged":false,"blob_ids":[],"item_key":{"base_version":0,"ciphertext":"Ag"}}),
     );
+    let paired = wire::<SharedWriteRequest>(
+        json!({"gk_version":1,"updated_at":TIME,"kind":"item","group_id":ID,"base_version":4,"version":5,
+        "ciphertext":"AQ","trashed":true,"purged":false,"blob_ids":[],"item_key":{"base_version":1,"ciphertext":"Ag"}}),
+    );
+    assert_eq!(paired.item_key.unwrap().base_version, 1);
+    assert_eq!(paired.record.base_version, 4);
+    let mut link = json!({"gk_version":0,"kind":"share_link","group_id":ID,"base_version":0,
+        "version":1,"ciphertext":"AQ","trashed":false,"purged":false,"blob_ids":[]});
+    wire::<SharedWriteRequest>(link.clone());
+    link.as_object_mut().unwrap().remove("gk_version");
+    assert!(serde_json::from_value::<SharedWriteRequest>(link).is_err());
     wire::<SharedChangesResponse>(
         json!({"joined_seq":9,"member_seqs":[10],"gk_version":2,"rotating":false,"changes":[{
         "seq":10,"record_id":ID,"kind":"item","group_id":ID,"version":2,
@@ -107,6 +142,9 @@ fn local_management_is_locked_and_redacted() {
     for req in [
         json!({"type":"share_invite","group_id":ID,"role":"read","owner_name":"我","current_password":"dummy-secret"}),
         json!({"type":"share_list"}),
+        json!({"type":"share_invite_cancel","group_id":ID,"inv":ID}),
+        json!({"type":"share_joins"}),
+        json!({"type":"share_leave","link_id":ID,"force_local":true}),
         json!({"type":"share_approve","group_id":ID,"member_id":ID,"code":"000123"}),
         json!({"type":"share_reject","group_id":ID,"member_id":ID}),
         json!({"type":"share_set_role","group_id":ID,"member_id":ID,"role":"edit"}),
@@ -129,30 +167,43 @@ fn local_management_is_locked_and_redacted() {
         wire::<Response>(json!({"type":"share_invited","url":"dummy-secret","expires_at":TIME}));
     assert!(!format!("{link:?}").contains("dummy-secret"));
     wire::<Response>(
-        json!({"type":"share_list","groups":[{"group_id":ID,"rotation_id":ID,"blocked_item_id":ID,"members":[],"pending":[
-        {"member_id":ID,"member_name":"我","role":"read","expires_at":TIME}]}]}),
+        json!({"type":"share_list","groups":[{"group_id":ID,"rotation_id":ID,"blocked_item_id":ID,"awaiting_invites":[ID],"confirm_recipients":[],"invites":[{"inv":ID,"role":"read","expires_at":TIME,"state":"open"}],"members":[],"pending":[
+        {"member_id":ID,"member_name":"我","role":"read","expires_at":TIME,"status":"reject_only"}]}]}),
     );
     assert!(serde_json::from_value::<Request>(
         json!({"type":"share_approve","group_id":ID,"member_id":ID})
     )
     .is_err());
     assert!(serde_json::from_value::<SharePending>(json!({
-        "member_id":ID,"member_name":"我","role":"read","expires_at":TIME,"code":"000123"
+        "member_id":ID,"member_name":"我","role":"read","expires_at":TIME,"status":"reject_only","code":"000123"
     }))
     .is_err());
     let mut state = json!({"type":"share_join_state","status":"preview","join_id":ID,
         "owner_name":"我","group_name":"项目","role":"edit","expires_at":TIME});
-    for status in ["preview", "failed", "cancelled", "rejected", "expired"] {
+    for status in [
+        "preview",
+        "submitting",
+        "waiting_owner",
+        "failed",
+        "cancelled",
+        "rejected",
+        "expired",
+    ] {
         state["status"] = json!(status);
         wire::<Response>(state.clone());
-        let mut invalid = state.clone();
-        invalid["code"] = json!("000123");
-        assert!(serde_json::from_value::<Response>(invalid).is_err());
+        let mut future = state.clone();
+        future["future_field"] = json!(true);
+        future["code"] = json!("000123");
+        let decoded: Response = serde_json::from_value(future).unwrap();
+        assert!(serde_json::to_value(decoded).unwrap() == state);
     }
     state["status"] = json!("pending");
     assert!(serde_json::from_value::<Response>(state.clone()).is_err());
     state["code"] = json!("000123");
-    let pending = wire::<Response>(state);
+    let pending = wire::<Response>(state.clone());
+    state.as_object_mut().unwrap().remove("type");
+    let joins = wire::<Response>(json!({"type":"share_joins","joins":[state]}));
+    assert!(!format!("{joins:?}").contains("000123"));
     assert!(!format!("{pending:?}").contains("000123"));
     wire::<Response>(
         json!({"type":"share_join_state","status":"approved","join_id":ID,
@@ -183,6 +234,7 @@ fn sharing_errors_are_not_record_versions() {
     for code in [
         "group_rotating",
         "gk_stale",
+        "share_state_changed",
         "member_state",
         "devices_outdated",
         "rotation_conflict",
@@ -200,6 +252,7 @@ fn sharing_errors_are_not_record_versions() {
         assert_eq!(err.current_gk_version.is_some(), code == "gk_stale");
         assert_eq!(err.devices.is_empty(), code != "devices_outdated");
     }
+    assert_eq!(ErrorCode::parse("share_v1_required").http_status(), 403);
     assert_eq!(ErrorCode::parse("share_read_only").http_status(), 403);
     wire::<Response>(
         json!({"type":"error","code":"devices_outdated","devices":devices,"message":""}),

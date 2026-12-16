@@ -61,6 +61,8 @@ fn denied_msg(d: &Denied) -> String {
         ChannelNotAllowed => "这个渠道不允许这个操作",
         NotAiReadable => "条目没有打开“AI 可读”",
         ChannelDisabled => "这个入口已关闭",
+        ShareReadOnly => "共享分组只读",
+        OwnerRequired => "只有分组主人能执行此操作",
     };
     if d.message.is_empty() {
         reason.to_string()

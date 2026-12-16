@@ -453,6 +453,7 @@ impl MockAgentCore {
 
     fn status_response(&self) -> Response {
         Response::Status(pw_proto::local::StatusInfo {
+            shared_groups: Vec::new(),
             agent_version: "0.1.0-mock".into(),
             initialized: self.initialized,
             locked: self.locked,
@@ -1116,6 +1117,7 @@ impl MockAgentCore {
                             })
                             .count() as u32;
                         GroupSummary {
+                            shared_from: None,
                             id: g.id,
                             name: g.name.clone(),
                             icon: g.icon.clone(),
@@ -1467,6 +1469,21 @@ impl MockAgentCore {
                     blobs: 1,
                 })
             }
+            Request::ShareInvite(_)
+            | Request::ShareInviteCancel(_)
+            | Request::ShareList
+            | Request::ShareApprove(_)
+            | Request::ShareReject(_)
+            | Request::ShareSetRole(_)
+            | Request::ShareRemove(_)
+            | Request::ShareRotation(_)
+            | Request::ShareJoin(_)
+            | Request::ShareJoinStatus(_)
+            | Request::ShareJoins
+            | Request::ShareLeave(_) => Response::Error(LocalError::new(
+                LocalErrorCode::InvalidRequest,
+                "分组共享尚未实现",
+            )),
             Request::EmergencyKit => Response::EmergencyKit(EmergencyKitInfo {
                 account_id: self.account_id,
                 secret_key: self.secret_key_display.clone(),

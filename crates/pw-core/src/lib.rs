@@ -42,6 +42,7 @@ pub mod record;
 pub mod reference;
 pub mod rng;
 pub mod secret_key;
+pub mod share;
 pub mod template;
 pub mod totp;
 

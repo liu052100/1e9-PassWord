@@ -1,6 +1,6 @@
 //! 记录：服务端（或本地模式下的本机存储）里的一条带版本的密文。
 //!
-//! 记录种类有四种：`group`、`group_key`、`item`、`item_key`。
+//! 普通记录和分组共享记录共用下列编号约定。
 //!
 //! # 记录编号
 //!
@@ -10,6 +10,9 @@
 //! | `group_key` | [`key_record_id`]`(分组编号)` | 分组编号 |
 //! | `item` | 条目编号 | 所属分组编号 |
 //! | `item_key` | [`key_record_id`]`(条目编号)` | 所属分组编号 |
+//! | `group_share` | 成员编号 | 共享分组编号 |
+//! | `share_invite` | 邀请编号 | 共享分组编号 |
+//! | `share_link` | 连接编号 | 连接编号 |
 //!
 //! 钥匙记录的编号由主人的编号确定性地算出来，这样拿到条目编号就能找到它的钥匙记录。
 //!
@@ -41,6 +44,12 @@ pub enum RecordKind {
     Item,
     /// 条目钥匙（用 GK 包装）
     ItemKey,
+    /// 给成员的签名信封
+    GroupShare,
+    /// 主人的邀请
+    ShareInvite,
+    /// 成员的共享连接
+    ShareLink,
 }
 
 impl RecordKind {
@@ -51,6 +60,9 @@ impl RecordKind {
             RecordKind::GroupKey => "group_key",
             RecordKind::Item => "item",
             RecordKind::ItemKey => "item_key",
+            RecordKind::GroupShare => "group_share",
+            RecordKind::ShareInvite => "share_invite",
+            RecordKind::ShareLink => "share_link",
         }
     }
 }

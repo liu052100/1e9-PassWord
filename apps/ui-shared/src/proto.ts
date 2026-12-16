@@ -171,6 +171,15 @@ export interface StatusInfo {
   last_sync_at?: string | null;
   sync_error?: string | null;
   pending_changes?: number;
+  shared_groups?: {
+    group_id: string;
+    link_id: string;
+    role: "read" | "edit";
+    rotating: boolean;
+    local_only: boolean;
+    last_sync_at: string | null;
+    error: LocalErrorCode | null;
+  }[];
   last_backup_at?: string | null;
   backup_error?: string | null;
   ssh_agent?: SshAgentStatus | null;
@@ -281,6 +290,7 @@ export interface GroupSummary {
   icon: string;
   default_sensitivity: Sensitivity;
   item_count: number;
+  shared_from?: { link_id: string; owner_name: string; role: "read" | "edit"; rotating: boolean };
   version: number;
 }
 
