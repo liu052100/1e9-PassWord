@@ -360,6 +360,62 @@ describe("MockAgent 分组共享完整流程（12 个请求）", () => {
     expect(origAfter.type === "item" && origAfter.trashed && origAfter.group_id === personalId).toBe(true);
   });
 
+  it("移动未完成后：带修改的重试被拒、放弃保留两份、继续完成回收原件", async () => {
+    const make = () =>
+      createMockAgent({
+        initialized: true,
+        locked: false,
+        mode: "sync",
+        shareScenario: "move_incomplete",
+        clock: createManualClock("2026-12-15T10:00:00Z"),
+        rng: createDeterministicRng(405)
+      });
+    const personalId = "11111111-1111-4111-8111-000000000001";
+    const ghId = "22222222-2222-4222-8222-000000000002";
+
+    for (const choice of ["abandon", "finish"] as const) {
+      const agent = make();
+      const first = await agent.request({ type: "update_item", item_id: ghId, move_to_group: YCC_GROUP_ID, patch: {} });
+      expect(first.type === "error" && first.code === "move_incomplete").toBe(true);
+
+      // 带修改的重试不能把修改悄悄丢掉
+      const withPatch = await agent.request({
+        type: "update_item",
+        item_id: ghId,
+        move_to_group: YCC_GROUP_ID,
+        patch: { title: "改了标题" }
+      });
+      expect(withPatch.type === "error" && withPatch.code === "move_incomplete").toBe(true);
+
+      const orig = await agent.request({ type: "get_item", item_id: ghId });
+      if (orig.type !== "item") throw new Error("expected item");
+      expect(orig.title).not.toBe("改了标题");
+
+      const dest = choice === "abandon" ? personalId : YCC_GROUP_ID;
+      const res = await agent.request({
+        type: "update_item",
+        item_id: ghId,
+        base_version: orig.version,
+        move_to_group: dest,
+        patch: {}
+      });
+      if (res.type !== "item_saved") throw new Error("expected item_saved");
+      const after = await agent.request({ type: "get_item", item_id: ghId });
+      if (after.type !== "item") throw new Error("expected item");
+      if (choice === "abandon") {
+        expect(res.item_id).toBe(ghId);
+        expect(after.trashed).toBe(false);
+      } else {
+        expect(res.item_id).not.toBe(ghId);
+        expect(res.group_id).toBe(YCC_GROUP_ID);
+        expect(after.trashed).toBe(true);
+      }
+      // 处理完之后普通保存恢复正常
+      const again = await agent.request({ type: "update_item", item_id: res.item_id, patch: { title: "之后正常保存" } });
+      expect(again.type).toBe("item_saved");
+    }
+  });
+
   it("非桌面/命令行渠道调用共享请求一律拒绝 channel_not_allowed", async () => {
     const agent = createMockAgent({ initialized: true, locked: false, mode: "sync" });
     const mcpRes = await agent.request({ type: "share_list" }, "mcp");

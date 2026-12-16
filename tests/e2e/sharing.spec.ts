@@ -169,6 +169,30 @@ test.describe("分组共享桌面界面", () => {
     await expect(page.getByTestId("detail-title-heading")).toHaveText("GitHub 个人主账号");
   });
 
+  test("移动未完成时可在详情页「放弃移动，保留两份」或「继续完成移动」", async ({ page }) => {
+    for (const choice of ["abandon", "finish"] as const) {
+      await page.goto("/?mode=sync&share_scene=move_incomplete");
+      await page.locator('[data-item-title="GitHub 个人主账号"]').dblclick();
+      await page.getByTestId("enter-edit-btn").click();
+      await page.locator("#edit-group-sel").selectOption(YCC_ID);
+      await page.getByTestId("save-item-btn").click();
+
+      const banner = page.getByTestId("move-incomplete-banner");
+      await expect(banner).toBeVisible();
+      await expect(page.getByTestId("move-incomplete-finish-btn")).toBeVisible();
+
+      if (choice === "abandon") {
+        await page.getByTestId("move-incomplete-abandon-btn").click();
+        await expect(banner).toHaveCount(0);
+        await expect(page.getByText("已放弃移动，两份都保留")).toBeVisible();
+      } else {
+        await page.getByTestId("move-incomplete-finish-btn").click();
+        await expect(banner).toHaveCount(0);
+        await expect(page.getByText("已完成移动，原条目已移入回收站")).toBeVisible();
+      }
+    }
+  });
+
   test("特殊状态展示：换钥匙确认空收件人、blocked_item_id、devices_outdated 与 awaiting_invites", async ({ page }) => {
     // 1. confirm_recipients 空名单明确写「无人」
     await page.goto("/?mode=sync&share_scene=rotating_empty");

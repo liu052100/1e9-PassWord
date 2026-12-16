@@ -132,6 +132,9 @@
   let showAttachInput = $state(false);
   let manualAttachPath = $state("");
   let moveIncompleteNotice = $state<string | null>(null);
+  // 未完成移动的目标分组：用来「继续完成移动」；放弃移动则把目标设回原分组（agent 会保留两份并清标记）
+  let moveIncompleteTarget = $state<string | null>(null);
+  let resolvingMove = $state(false);
 
   const isNew = $derived(itemId === null);
 
@@ -197,6 +200,7 @@
     notesPlain = null;
     notesVisible = false;
     moveIncompleteNotice = null;
+    moveIncompleteTarget = null;
     try {
       const res = await bridge.request({ type: "get_item", item_id: id });
       if (res.type !== "item") {
@@ -708,6 +712,7 @@
       } else if (res.type === "error") {
         if (res.code === "move_incomplete") {
           moveIncompleteNotice = res.message;
+          moveIncompleteTarget = editGroupId !== detail.group_id ? editGroupId : null;
           onToast(res.message);
           onSaved(detail.id, origin);
         } else {
@@ -720,6 +725,48 @@
       onToast(e instanceof Error ? e.message : String(e));
     } finally {
       saving = false;
+    }
+  }
+
+  /**
+   * 处理未完成的跨组移动（agent 规则见接口说明 §8.3）：只发空补丁。
+   * dest = 原分组 → 放弃移动、保留两份；dest = 目标分组 → 继续完成（原件变过时 agent 会要本机确认）。
+   * 第一次移动时草稿的修改已写进新副本，所以处理完退出编辑、打开结果条目。
+   */
+  async function resolveIncompleteMove(dest: string) {
+    if (!detail || resolvingMove) return;
+    resolvingMove = true;
+    try {
+      const latest = await bridge.request({ type: "get_item", item_id: detail.id });
+      if (latest.type !== "item") {
+        onToast(latest.type === "error" ? latest.message : "读取原条目失败");
+        return;
+      }
+      const res = await bridge.request({
+        type: "update_item",
+        item_id: detail.id,
+        base_version: latest.version,
+        move_to_group: dest,
+        patch: {}
+      });
+      if (res.type === "item_saved") {
+        const keptBoth = dest === latest.group_id;
+        moveIncompleteNotice = null;
+        moveIncompleteTarget = null;
+        onToast(keptBoth ? "已放弃移动，两份都保留" : "已完成移动，原条目已移入回收站");
+        // 第一次移动时草稿里的修改已经写进了新副本，这里退出编辑、打开结果条目，不会丢修改
+        editing = false;
+        formBaseline = null;
+        dirty = false;
+        onSaved(res.item_id, origin);
+        await loadExistingItem(res.item_id);
+      } else if (res.type === "error" || res.type === "denied") {
+        onToast(res.message);
+      }
+    } catch (e: unknown) {
+      onToast(e instanceof Error ? e.message : String(e));
+    } finally {
+      resolvingMove = false;
     }
   }
 
@@ -1036,6 +1083,26 @@
     {#if moveIncompleteNotice}
       <div class="pw-banner pw-banner--amber" data-testid="move-incomplete-banner">
         <strong>跨组移动未完全完成：</strong>{moveIncompleteNotice}
+        {#if detail}
+          <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+            {#if moveIncompleteTarget}
+              <button
+                type="button"
+                class="pw-btn pw-btn--primary pw-btn--sm"
+                data-testid="move-incomplete-finish-btn"
+                disabled={resolvingMove}
+                onclick={() => moveIncompleteTarget && resolveIncompleteMove(moveIncompleteTarget)}
+              >继续完成移动</button>
+            {/if}
+            <button
+              type="button"
+              class="pw-btn pw-btn--glass pw-btn--sm"
+              data-testid="move-incomplete-abandon-btn"
+              disabled={resolvingMove}
+              onclick={() => detail && resolveIncompleteMove(detail.group_id)}
+            >放弃移动，保留两份</button>
+          </div>
+        {/if}
       </div>
     {/if}
 

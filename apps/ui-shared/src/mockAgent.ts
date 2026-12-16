@@ -313,6 +313,8 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
 
   const shareScenario: MockShareScenario = opts.shareScenario ?? "default";
   let ownerIdentityEnabled = shareScenario !== "first_share";
+  // 未完成的跨组移动：原条目编号 → 已建副本和目标分组
+  const pendingMoves = new Map<string, { copyId: string; dest: string }>();
   let reunlockPending = shareScenario === "reunlock_required";
 
   const groups: Array<{
@@ -1562,6 +1564,34 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
               message: `版本冲突：当前最新为 v${base.version}`
             };
           }
+          // 未完成的跨组移动（接口说明 §8.3）：只接受空补丁；目标=原组→放弃并保留两份，目标=原目标→完成
+          const pendingMove = pendingMoves.get(item.id);
+          if (pendingMove) {
+            const patchEmpty = Object.values(req.patch ?? {}).every((v) => v === undefined);
+            if (!patchEmpty) {
+              return { type: "error", code: "move_incomplete", message: "先完成移动再修改" };
+            }
+            if (req.move_to_group === base.group_id) {
+              pendingMoves.delete(item.id);
+              return { type: "item_saved", item_id: item.id, group_id: base.group_id, version: base.version };
+            }
+            if (req.move_to_group === pendingMove.dest) {
+              pendingMoves.delete(item.id);
+              const now = clock.iso();
+              item.versions.push({
+                ...base,
+                fields: cloneFields(base.fields),
+                attachments: base.attachments.map((a) => ({ ...a })),
+                version: base.version + 1,
+                trashed: true,
+                updated_at: now,
+                updated_by_device: deviceId,
+                device_name: deviceName
+              });
+              return { type: "item_saved", item_id: pendingMove.copyId, group_id: pendingMove.dest, version: 1 };
+            }
+            return { type: "error", code: "move_incomplete", message: "这个条目还有未完成的移动，请先完成或放弃" };
+          }
           const srcGroup = groups.find((g) => g.id === base.group_id);
           const dstGroup = req.move_to_group ? groups.find((g) => g.id === req.move_to_group) : srcGroup;
           if (srcGroup?.shared_from || dstGroup?.shared_from) {
@@ -1605,6 +1635,7 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
               versions: [copiedVer]
             });
             if (shareScenario === "move_incomplete") {
+              pendingMoves.set(item.id, { copyId: newItemId, dest: req.move_to_group! });
               return {
                 type: "error",
                 code: "move_incomplete",
