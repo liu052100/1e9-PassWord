@@ -70,7 +70,12 @@ async fn apply(owner: &Dev, member: &Dev, role: Role) -> (ShareMemberRequest, Uu
         code,
     )
 }
-async fn approve(owner: &Dev, member: &Dev, role: Role) -> (ShareMemberRequest, Uuid) {
+async fn approve(
+    srv: &TestServer,
+    owner: &Dev,
+    member: &Dev,
+    role: Role,
+) -> (ShareMemberRequest, Uuid) {
     let (m, join_id, code) = apply(owner, member, role).await;
     assert_eq!(
         owner
@@ -82,6 +87,7 @@ async fn approve(owner: &Dev, member: &Dev, role: Role) -> (ShareMemberRequest, 
             .await,
         Response::Ok
     );
+    srv.clock.advance(Delta::seconds(3));
     let ShareJoinStatus::Approved { link_id } = status(member, join_id).await else {
         panic!("未批准")
     };
@@ -100,7 +106,7 @@ async fn setup() -> (TestServer, Dev, Dev, Uuid) {
 #[tokio::test]
 async fn sharing_role_change_rotation_and_three_401() {
     let (_s, a, b, id) = setup().await;
-    let (m, _) = approve(&a, &b, Role::Read).await;
+    let (m, _) = approve(&_s, &a, &b, Role::Read).await;
     assert_eq!(b.item(id).await.summary.title, "原件");
     expect_denied(
         b.call(Request::TrashItem(ItemIdRequest { item_id: id }))
@@ -165,8 +171,11 @@ async fn sharing_fifth_wrong_code_is_terminal() {
 #[tokio::test]
 async fn sharing_move_rekeys_and_force_leave_is_local() {
     let (_s, a, b, id) = setup().await;
-    let (_, link_id) = approve(&a, &b, Role::Edit).await;
-    let dest = b.default_group().await;
+    let (_, link_id) = approve(&_s, &a, &b, Role::Edit).await;
+    let dest = b
+        .agent
+        .with_state(|u| Ok(u.default_group(None).unwrap()))
+        .unwrap();
     let r = b
         .call(Request::UpdateItem(UpdateItemRequest {
             item_id: id,
@@ -195,4 +204,152 @@ async fn sharing_move_rekeys_and_force_leave_is_local() {
         list(&a).await.members[0].status,
         pw_proto::api::MemberStatus::Active
     );
+}
+
+#[tokio::test]
+async fn sharing_future_write_rejected_and_other_group_survives() {
+    let (_s, a, _, id) = setup().await;
+    a.advance(Delta::seconds(301));
+    a.rename(id, "未来").await;
+    expect_error(a.sync().await, LocalErrorCode::InvalidRequest);
+    assert!(a.status().await.pending_changes > 0);
+}
+#[tokio::test]
+async fn sharing_emergency_revoke_resume_and_old_member_history() {
+    let (srv, a, b, id) = setup().await;
+    let (m, _) = approve(&srv, &a, &b, Role::Edit).await;
+    let c = Dev::new(403);
+    c.init_local().await;
+    let (_, link_id) = approve(&srv, &a, &c, Role::Read).await;
+    srv.server.share_revoke(m.member_id).await.unwrap();
+    let task = list(&a).await.rotation_id.unwrap();
+    let r = ShareRotationRequest {
+        group_id: m.group_id,
+        rotation_id: task,
+        action: RotationAction::Abort,
+    };
+    assert_eq!(a.call(Request::ShareRotation(r)).await, Response::Ok);
+    a.lock().await;
+    a.unlock().await;
+    a.sync_ok().await;
+    assert_eq!(list(&a).await.rotation_id, Some(task));
+    assert_eq!(
+        a.call(Request::ShareRotation(ShareRotationRequest {
+            action: RotationAction::Retry,
+            ..r
+        }))
+        .await,
+        Response::Ok
+    );
+    a.rename(id, "换代后").await;
+    a.sync_ok().await;
+    c.sync().await;
+    assert_eq!(c.item(id).await.summary.title, "换代后");
+    assert!(c.history_titles(id).await.contains(&"原件".into()));
+    assert_eq!(
+        c.call(Request::ShareLeave(ShareLeaveRequest {
+            link_id,
+            force_local: false
+        }))
+        .await,
+        Response::Ok
+    );
+    assert!(!c
+        .dir
+        .path()
+        .join(format!("home/shares/{link_id}.db"))
+        .exists());
+    a.sync_ok().await;
+    assert!(list(&a).await.rotation_id.is_none());
+}
+#[tokio::test]
+async fn sharing_legacy_device_blocks_invite() {
+    let srv = TestServer::start().await;
+    let a = Dev::new(410);
+    let sk = init_with_server(&a, &srv).await;
+    let old = Dev::new(411);
+    join(&old, &a, &srv, &sk).await;
+    let token = crate::agent::lock(&old.agent.store)
+        .meta_get(crate::agent::meta::TOKEN)
+        .unwrap()
+        .unwrap();
+    let token = crate::secret_store::unprotect_str(&token).unwrap();
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(format!("{}/v1/account", srv.url))
+        .bearer_auth(token.as_str())
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+    let e = expect_error(
+        invite(&a, a.default_group().await, Role::Read).await,
+        LocalErrorCode::DevicesOutdated,
+    );
+    assert_eq!(e.devices.len(), 1);
+    assert_eq!(Some(e.devices[0].id), old.status().await.device_id);
+}
+#[tokio::test]
+async fn sharing_offline_read_and_security_rules() {
+    let (srv, a, b, _) = setup().await;
+    let sensitive = a
+        .create("高敏感", "fake", Some(Sensitivity::High), false)
+        .await;
+    let (m, _) = approve(&srv, &a, &b, Role::Edit).await;
+    b.confirmer.set(FakeDecision::Reject);
+    expect_denied(
+        b.call(Request::Reveal(RevealRequest {
+            item_id: sensitive,
+            field_ids: vec![],
+            version: None,
+            purpose: RevealPurpose::Display,
+        }))
+        .await,
+        DeniedReason::UserRejected,
+    );
+    b.confirmer.set(FakeDecision::Approve);
+    expect_denied(
+        b.call(Request::UpdateItem(UpdateItemRequest {
+            item_id: sensitive,
+            base_version: None,
+            move_to_group: None,
+            patch: ItemPatch {
+                ai_readable: Some(true),
+                ..Default::default()
+            },
+        }))
+        .await,
+        DeniedReason::OwnerRequired,
+    );
+    expect_denied(
+        b.call(Request::CreateItem(CreateItemRequest {
+            group_id: m.group_id,
+            item: draft("越权", "fake", None, true),
+        }))
+        .await,
+        DeniedReason::OwnerRequired,
+    );
+    b.faults
+        .offline
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    b.sync().await;
+    assert_eq!(
+        b.status().await.shared_groups[0].error,
+        Some(LocalErrorCode::ServerUnreachable)
+    );
+    assert_eq!(b.item(sensitive).await.summary.title, "高敏感");
+    let personal = b
+        .agent
+        .with_state(|u| Ok(u.default_group(None).unwrap()))
+        .unwrap();
+    assert!(matches!(
+        b.call(Request::CreateItem(CreateItemRequest {
+            group_id: personal,
+            item: draft("本机", "fake", None, false)
+        }))
+        .await,
+        Response::ItemSaved(_)
+    ));
 }

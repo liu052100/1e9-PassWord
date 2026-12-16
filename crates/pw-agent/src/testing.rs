@@ -134,7 +134,10 @@ impl FaultyRemoteFactory {
 impl RemoteFactory for FaultyRemoteFactory {
     fn connect(&self, server_url: &str, token: Option<DeviceToken>) -> Arc<dyn Remote> {
         Arc::new(FaultyRemote {
-            inner: HttpRemoteFactory.connect(server_url, token),
+            inner: HttpRemoteFactory.connect(
+                &server_url.replacen("https://127.0.0.1:", "http://127.0.0.1:", 1),
+                token,
+            ),
             faults: self.faults.clone(),
         })
     }
@@ -157,9 +160,13 @@ impl FaultyRemote {
 
 #[async_trait]
 impl Remote for FaultyRemote {
-    async fn setup(&self, req: &SetupRequest) -> RemoteResult<TokenGrant> {
+    fn http(&self) -> RemoteResult<&crate::remote::HttpRemote> {
         self.check()?;
-        self.inner.setup(req).await
+        self.inner.http()
+    }
+    async fn setup(&self, req: &SetupRequest, owner: bool) -> RemoteResult<TokenGrant> {
+        self.check()?;
+        self.inner.setup(req, owner).await
     }
     async fn create_enrollment(&self, dev: &DeviceInfo) -> RemoteResult<CreateEnrollmentResponse> {
         self.check()?;
@@ -189,14 +196,14 @@ impl Remote for FaultyRemote {
         self.check()?;
         self.inner.account().await
     }
-    async fn update_keyset(&self, req: &UpdateKeysetRequest) -> RemoteResult<()> {
+    async fn update_keyset(&self, req: &UpdateKeysetRequest, owner: bool) -> RemoteResult<()> {
         self.check()?;
-        self.inner.update_keyset(req).await
+        self.inner.update_keyset(req, owner).await
     }
     async fn put_version(
         &self,
         id: Uuid,
-        req: &PutVersionRequest,
+        req: &SharedWriteRequest,
     ) -> RemoteResult<PutVersionResponse> {
         self.check()?;
         if let Some(v) = *self.faults.put_conflict.lock().unwrap() {

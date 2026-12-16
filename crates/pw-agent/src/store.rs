@@ -109,6 +109,9 @@ fn parse_kind(s: &str) -> rusqlite::Result<RecordKind> {
         "group_key" => RecordKind::GroupKey,
         "item" => RecordKind::Item,
         "item_key" => RecordKind::ItemKey,
+        "share_invite" => RecordKind::ShareInvite,
+        "share_link" => RecordKind::ShareLink,
+        "group_share" => RecordKind::GroupShare,
         _ => {
             return Err(rusqlite::Error::InvalidColumnType(
                 0,

@@ -1298,8 +1298,9 @@ async fn clock_skew_fails_safe_and_recovers_after_30_days() {
     a.sync_ok().await;
     b.sync_ok().await;
 
-    // A 的时钟比服务端和 B 快 2 天，此时把 auto_id 放进回收站（加密的 updated_at = T0 + 2d）
+    // 接收设备 B 比写入设备和服务端慢两天，避免触发 share-v1 的未来写入限制。
     a.advance(CDuration::days(2));
+    srv.clock.advance(CDuration::days(2));
     a.call(Request::TrashItem(ItemIdRequest { item_id: auto_id }))
         .await;
     a.sync_ok().await;
@@ -1322,6 +1323,7 @@ async fn clock_skew_fails_safe_and_recovers_after_30_days() {
 
     // 手动清空写的墓碑（purged=true + purged_at）：即使 B 的时钟比 A 慢 10 天也照常验证通过
     a.advance(CDuration::days(40));
+    srv.clock.advance(CDuration::days(9));
     a.call(Request::TrashItem(ItemIdRequest { item_id: manual_id }))
         .await;
     assert_eq!(

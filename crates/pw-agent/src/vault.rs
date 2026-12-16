@@ -99,7 +99,7 @@ pub(crate) struct ItemState {
 
 impl ItemState {
     // 附件钥匙在 Vec 的堆缓冲区里。缓存期间只整条替换，不原地扩容。
-    fn pin(self) -> Self {
+    pub(crate) fn pin(self) -> Self {
         for a in &self.item.attachments {
             let key = a.key.as_bytes();
             crate::memlock::lock_region(key.as_ptr() as usize, key.len());
@@ -124,6 +124,8 @@ impl Drop for ItemState {
 pub(crate) struct Unlocked {
     pub account: AccountInfo,
     pub amk: Locked<AccountMasterKey>,
+    pub owner: Option<pw_core::share::OwnerSign>,
+    pub shares: crate::sharing::Shares,
     pub secret_key: Arc<Locked<SecretKey>>,
     pub revision: Arc<()>,
     pub device_id: Uuid,
@@ -150,14 +152,16 @@ impl Unlocked {
     /// 从本地库解密出全部分组和条目的最新版本。解不开的记录跳过并记下。
     pub fn load(
         account: AccountInfo,
-        amk: AccountMasterKey,
+        identity: pw_core::share::Identity,
         secret_key: SecretKey,
         device_id: Uuid,
         store: &Store,
     ) -> AgentResult<Self> {
         let mut u = Unlocked {
             account,
-            amk: Locked::new(amk),
+            amk: Locked::new(identity.amk),
+            owner: identity.owner_sign,
+            shares: Default::default(),
             secret_key: Arc::new(Locked::new(secret_key)),
             revision: Arc::new(()),
             device_id,
@@ -165,6 +169,15 @@ impl Unlocked {
             items: HashMap::new(),
             broken: Vec::new(),
         };
+        if let Some(owner) = &u.owner {
+            let public = pw_core::encoding::encode_b64(&owner.public());
+            if store.meta_get("owner_pub")?.is_some_and(|p| p != public) {
+                return Err(crate::sharing::rollback());
+            }
+            store.meta_set("owner_pub", &public)?;
+        } else if store.meta_get("owner_pub")?.is_some() {
+            return Err(crate::sharing::rollback());
+        }
         u.reload(store)?;
         Ok(u)
     }
@@ -173,8 +186,9 @@ impl Unlocked {
     pub fn reload(&mut self, store: &Store) -> AgentResult<()> {
         let acct = self.account_id();
         self.revision = Arc::new(());
-        self.groups.clear();
-        self.items.clear();
+        self.groups.retain(|g, _| self.shares.links.contains_key(g));
+        self.items
+            .retain(|_, s| self.shares.links.contains_key(&s.group_id));
         self.broken.clear();
         // 分组钥匙
         let mut gks: HashMap<Uuid, GroupKey> = HashMap::new();
@@ -254,6 +268,7 @@ impl Unlocked {
                 &row.ciphertext,
             ) {
                 Ok(item) => {
+                    let item = restrict(store, &row, item)?;
                     self.items.insert(
                         rec.record_id,
                         ItemState {
@@ -356,6 +371,8 @@ impl Unlocked {
     ) -> AgentResult<u64> {
         let acct = self.account_id();
         let device = self.device_id;
+        self.require_owner(id)?;
+        self.check_write(id)?;
         let v = next_version(Self::latest_of(store, id)?)?;
         let gs = self
             .groups
@@ -390,7 +407,10 @@ impl Unlocked {
         now: DateTime<Utc>,
         rng: &mut AgentRng,
     ) -> AgentResult<ItemSaved> {
-        let acct = self.account_id();
+        self.check_item(group_id, None, &item)?;
+        let acct = self.account_for(group_id);
+        let pending = pending || self.shares.links.contains_key(&group_id);
+        let store = self.database(store, group_id);
         let id = new_id(rng);
         let ik = ItemKey::generate(rng);
         let gk = &self.group(group_id)?.gk;
@@ -447,8 +467,15 @@ impl Unlocked {
         now: DateTime<Utc>,
         rng: &mut AgentRng,
     ) -> AgentResult<ItemSaved> {
-        let acct = self.account_id();
+        let old = self.item(id)?;
+        if old.group_id != group_id && (self.shared(old.group_id) || self.shared(group_id)) {
+            return Err(AgentError::invalid("共享移动必须先复制再回收"));
+        }
+        self.check_item(group_id, Some(&old.item), &item)?;
+        let acct = self.account_for(group_id);
         let device = self.device_id;
+        let pending = pending || self.shares.links.contains_key(&group_id);
+        let store = self.database(store, group_id);
         let (cur_group, cur_trashed) = {
             let s = self.item(id)?;
             (s.group_id, s.item.trashed)
@@ -479,7 +506,7 @@ impl Unlocked {
             });
         }
         let v = next_version(Self::latest_of(store, id)?)?;
-        let st = self.items.get_mut(&id).expect("上面查过");
+        let st = self.item(id)?;
         rows.push(VersionRow {
             record_id: id,
             version: v,
@@ -492,8 +519,9 @@ impl Unlocked {
             blob_ids: item.blob_ids(),
         });
         store.add_rows(&rows, pending)?;
-        *st = ItemState {
-            ik: Locked::new(copy_ik(&st.ik)),
+        let ik = Locked::new(copy_ik(&st.ik));
+        *self.items.get_mut(&id).expect("上面查过") = ItemState {
+            ik,
             item,
             version: v,
             group_id,
@@ -508,64 +536,59 @@ impl Unlocked {
 
     /// 解密条目的某个历史版本。
     pub fn item_at(&self, store: &Store, id: Uuid, version: u64) -> AgentResult<Item> {
-        let st = self.item(id)?;
-        let row = store
+        let db = self.database(store, self.item(id)?.group_id);
+        let row = db
             .version(id, version)?
-            .ok_or_else(|| AgentError::not_found(format!("条目 {id} 没有第 {version} 版")))?;
-        Ok(open_item(
-            &st.ik,
-            self.account_id(),
-            row.group_id,
-            id,
-            version,
-            &row.ciphertext,
-        )?)
+            .ok_or_else(|| AgentError::not_found("找不到该版条目"))?;
+        self.open_item_row(db, &row)
     }
-
-    /// 解密条目的全部版本（旧的在前）。
     pub fn item_history(&self, store: &Store, id: Uuid) -> AgentResult<Vec<(u64, Item)>> {
-        let st = self.item(id)?;
-        let mut out = Vec::new();
-        for row in store.versions(id)? {
-            let item = open_item(
-                &st.ik,
-                self.account_id(),
-                row.group_id,
-                id,
-                row.version,
-                &row.ciphertext,
-            )?;
-            out.push((row.version, item));
+        let db = self.database(store, self.item(id)?.group_id);
+        db.versions(id)?
+            .iter()
+            .map(|r| Ok((r.version, self.open_item_row(db, r)?)))
+            .collect()
+    }
+    pub fn group_keys(&self, db: &Store, g: Uuid) -> AgentResult<Vec<GroupKey>> {
+        if let Some(l) = self.shares.links.get(&g) {
+            return Ok(l.keys.iter().map(copy_gk).collect());
         }
-        Ok(out)
+        db.versions(key_record_id(g))?
+            .into_iter()
+            .map(|v| {
+                Ok(unwrap_group_key(
+                    &self.amk,
+                    self.account_id(),
+                    g,
+                    &v.ciphertext,
+                )?)
+            })
+            .collect()
+    }
+    pub fn open_item_row(&self, db: &Store, r: &VersionRow) -> AgentResult<Item> {
+        let id = r.record_id;
+        let acct = self.account_for(r.group_id);
+        let item = if let Some(it) = self
+            .items
+            .get(&id)
+            .and_then(|s| open_item(&s.ik, acct, r.group_id, id, r.version, &r.ciphertext).ok())
+        {
+            it
+        } else {
+            let keys = self.group_keys(db, r.group_id)?;
+            open_with_history(db, acct, &keys, r)?
+        };
+        restrict(db, r, item)
+    }
+    pub fn open_group_row(&self, db: &Store, row: &VersionRow) -> AgentResult<Group> {
+        let acct = self.account_for(row.group_id);
+        self.group_keys(db, row.group_id)?
+            .iter()
+            .rev()
+            .find_map(|key| open_group(key, acct, row.record_id, row.version, &row.ciphertext).ok())
+            .ok_or_else(crate::sharing::rollback)
     }
 
-    /// 解密任意一个条目版本行（同步处理冲突用）。
-    pub fn open_item_row(&self, row: &VersionRow) -> AgentResult<Item> {
-        let st = self.item(row.record_id)?;
-        Ok(open_item(
-            &st.ik,
-            self.account_id(),
-            row.group_id,
-            row.record_id,
-            row.version,
-            &row.ciphertext,
-        )?)
-    }
-
-    /// 解密任意一个分组版本行。
-    pub fn open_group_row(&self, row: &VersionRow) -> AgentResult<Group> {
-        let gs = self.group(row.record_id)?;
-        Ok(open_group(
-            &gs.gk,
-            self.account_id(),
-            row.record_id,
-            row.version,
-            &row.ciphertext,
-        )?)
-    }
-
-    /// 彻底删除用的墓碑版本（条目钥匙加密 [`Item::tombstone`]，版本号 = 本地最新 + 1），只生成不写库。
     pub fn seal_tombstone(
         &self,
         store: &Store,
@@ -723,7 +746,7 @@ impl Unlocked {
     pub fn group_by_name(&self, name: &str) -> Option<Uuid> {
         self.groups
             .iter()
-            .find(|(_, g)| g.group.name == name)
+            .find(|(id, g)| !self.shares.links.contains_key(id) && g.group.name == name)
             .map(|(id, _)| *id)
     }
 
@@ -740,3 +763,46 @@ impl Unlocked {
 pub(crate) const DEFAULT_GROUP_NAME: &str = "个人";
 /// 默认高敏感的分组名（文档 §4.3）。
 pub(crate) const HIGH_GROUP_NAME: &str = "公司";
+
+pub(crate) fn restrict(db: &Store, r: &VersionRow, mut item: Item) -> AgentResult<Item> {
+    if let Some(writer) = r.device_id {
+        item.updated_by_device = writer;
+    }
+    if let Some((high, private)) =
+        db.meta_json::<(bool, bool)>(&format!("restrict:{}:{}", r.record_id, r.version))?
+    {
+        if high {
+            item.sensitivity = pw_core::model::Sensitivity::High;
+        }
+        if private {
+            item.ai_readable = false;
+        }
+    }
+    Ok(item)
+}
+pub(crate) fn open_with_history(
+    db: &Store,
+    account: Uuid,
+    keys: &[GroupKey],
+    r: &VersionRow,
+) -> AgentResult<Item> {
+    let wrappers = db.versions(key_record_id(r.record_id))?;
+    for wrap in wrappers.iter().rev().filter(|w| w.group_id == r.group_id) {
+        for key in keys.iter().rev() {
+            if let Ok(ik) = unwrap_item_key(key, account, r.group_id, r.record_id, &wrap.ciphertext)
+            {
+                if let Ok(item) = open_item(
+                    &ik,
+                    account,
+                    r.group_id,
+                    r.record_id,
+                    r.version,
+                    &r.ciphertext,
+                ) {
+                    return Ok(item);
+                }
+            }
+        }
+    }
+    Err(crate::sharing::rollback())
+}

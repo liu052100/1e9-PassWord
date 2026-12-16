@@ -28,6 +28,7 @@ pub mod paths;
 pub mod policy;
 pub mod remote;
 pub mod secret_store;
+mod sharing;
 pub mod ssh;
 pub mod store;
 mod sync;

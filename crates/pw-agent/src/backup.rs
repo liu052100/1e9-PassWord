@@ -448,8 +448,8 @@ impl Agent {
             .clone()
             .ok_or_else(|| AgentError::invalid("需要主密码"))?;
         // 先解锁、验 MAC，通过后才写库
-        let amk = Self::derive_amk(&file.account, &password, &sk).await?;
-        file.verify_mac(&amk)?;
+        let amk = Self::derive_identity(&file.account, &password, &sk).await?;
+        file.verify_restore(&amk)?;
         let device_id = lock(&self.store)
             .meta_get(meta::DEVICE_ID)?
             .and_then(|s| Uuid::parse_str(&s).ok())
@@ -513,29 +513,6 @@ impl Agent {
                 let u = Unlocked::load(file.account.clone(), amk, sk, device_id, &store)?;
                 if !u.broken.is_empty() {
                     return Err(AgentError::invalid("备份含有无法解密的记录"));
-                }
-                for row in &rows {
-                    if store.record(row.record_id)?.is_some_and(|r| r.purged) {
-                        // 墓碑：用条目钥匙解得开、确实是删除状态才算数（MAC 已保证是本账户写的）。
-                        if row.kind == pw_core::record::RecordKind::Item
-                            && !u.open_tombstone(&store, row).is_ok_and(|it| it.trashed)
-                        {
-                            return Err(AgentError::invalid("备份里的墓碑无法验证"));
-                        }
-                        continue;
-                    }
-                    match row.kind {
-                        pw_core::record::RecordKind::Item => {
-                            let it = u.open_item_row(row)?;
-                            if it.trashed != row.trashed || it.blob_ids() != row.blob_ids {
-                                return Err(AgentError::invalid("备份条目元数据不符"));
-                            }
-                        }
-                        pw_core::record::RecordKind::Group => {
-                            u.open_group_row(row)?;
-                        }
-                        _ => {}
-                    }
                 }
                 store.meta_set(RESTORE_PENDING, "1")?;
                 secret_store::save_secret_key(&pending, acct_id, &u.secret_key)?;

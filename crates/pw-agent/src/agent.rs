@@ -117,6 +117,8 @@ pub(crate) struct Runtime {
 
 /// 后台代理。
 pub struct Agent {
+    pub(crate) weak: std::sync::Weak<Self>,
+    pub(crate) cancel: tokio::sync::watch::Sender<()>,
     pub(crate) cfg: AgentConfig,
     pub(crate) http: crate::mcp_http::Service,
     pub(crate) store: Mutex<Store>,
@@ -125,6 +127,7 @@ pub struct Agent {
     pub(crate) rng: Arc<Mutex<AgentRng>>,
     pub(crate) confirm_gate: Arc<tokio::sync::Mutex<()>>,
     lock_epoch: AtomicU64,
+    pub(crate) share_gate: tokio::sync::Mutex<()>,
     pub(crate) sync_gate: tokio::sync::Mutex<()>,
     pub(crate) join: tokio::sync::Mutex<Option<JoinSession>>,
     pub(crate) notify: Notify,
@@ -272,8 +275,11 @@ impl Agent {
         let log = AccessLog::open(&cfg.paths.access_log_db())?;
         let rng = AgentRng::from_source(cfg.rng);
         let channels = load_channel_settings(&store)?;
-        Ok(Arc::new(Self {
-            http: crate::mcp_http::Service::load(&store)?,
+        let http = crate::mcp_http::Service::load(&store)?;
+        Ok(Arc::new_cyclic(|weak| Self {
+            weak: weak.clone(),
+            cancel: tokio::sync::watch::Sender::new(()),
+            http,
             cfg,
             store: Mutex::new(store),
             log: Mutex::new(log),
@@ -281,6 +287,7 @@ impl Agent {
             rng: Arc::new(Mutex::new(rng)),
             confirm_gate: Arc::default(),
             lock_epoch: AtomicU64::default(),
+            share_gate: Default::default(),
             sync_gate: tokio::sync::Mutex::new(()),
             join: tokio::sync::Mutex::new(None),
             notify: Notify::new(),
@@ -305,6 +312,7 @@ impl Agent {
     pub fn lock_now(&self) {
         let mut st = lock(&self.state);
         self.lock_epoch.fetch_add(1, Ordering::SeqCst);
+        self.cancel.send_replace(());
         *st = None;
         if let Ok(mut j) = self.join.try_lock() {
             *j = None;
@@ -528,7 +536,16 @@ impl Agent {
         };
         match req {
             Request::Hello(_) => Ok(Response::Hello(self.hello_reply())),
-            Request::Status => Ok(Response::Status(self.status()?)),
+            Request::Status => {
+                let mut s = self.status()?;
+                if caller.channel == Channel::Mcp
+                    || caller.channel == Channel::Cli
+                        && !gate.effective_settings(self.channel_state()).cli
+                {
+                    s.shared_groups.clear();
+                }
+                Ok(Response::Status(s))
+            }
             Request::OpenDesktop => {
                 crate::desktop::open(self.cfg.desktop_path.as_deref())?;
                 Ok(Response::Ok)
@@ -604,7 +621,7 @@ impl Agent {
             Request::Join(r) => self.join(r).await.map(Response::JoinState),
             Request::JoinStatus => self.join_status().await.map(Response::JoinState),
             Request::Sync => self.sync_now().await.map(Response::Synced),
-            Request::ShareInvite(_)
+            r @ (Request::ShareInvite(_)
             | Request::ShareInviteCancel(_)
             | Request::ShareList
             | Request::ShareApprove(_)
@@ -615,7 +632,7 @@ impl Agent {
             | Request::ShareJoin(_)
             | Request::ShareJoinStatus(_)
             | Request::ShareJoins
-            | Request::ShareLeave(_) => Err(AgentError::invalid("分组共享尚未实现")),
+            | Request::ShareLeave(_)) => self.sharing_request(caller, r).await,
             Request::EmergencyKit => self.emergency_kit(caller).await.map(Response::EmergencyKit),
             Request::AddAttachment(r) => self.add_attachment(caller, r).map(Response::ItemSaved),
             Request::SaveAttachment(r) => {
@@ -639,6 +656,10 @@ impl Agent {
 
     /// 状态。
     pub fn status(&self) -> AgentResult<StatusInfo> {
+        let shared_groups = lock(&self.state)
+            .as_ref()
+            .map(|u| u.shares.links.values().map(|l| l.status.clone()).collect())
+            .unwrap_or_default();
         let locked = !self.is_unlocked();
         // 先读开关再拿库锁：channel_config 是先拿开关写锁再拿库锁，顺序反过来会互相卡死
         let channels = self.channel_settings();
@@ -652,7 +673,7 @@ impl Agent {
         };
         let rt = lock(&self.runtime);
         Ok(StatusInfo {
-            shared_groups: Vec::new(),
+            shared_groups,
             agent_version: crate::VERSION.into(),
             initialized,
             locked,
@@ -784,13 +805,13 @@ impl Agent {
     }
 
     /// 用主密码算钥匙（Argon2，放到阻塞线程）。
-    pub(crate) async fn derive_amk(
+    pub(crate) async fn derive_identity(
         account: &AccountInfo,
         password: &SecretString,
         sk: &SecretKey,
-    ) -> AgentResult<pw_core::keys::AccountMasterKey> {
+    ) -> AgentResult<pw_core::share::Identity> {
         let (a, p, k) = (account.clone(), password.clone(), sk.clone());
-        tokio::task::spawn_blocking(move || a.unlock(p.expose(), &k))
+        tokio::task::spawn_blocking(move || pw_core::share::unlock_identity(&a, p.expose(), &k))
             .await
             .map_err(|_| AgentError::internal("解锁线程异常"))?
             .map_err(AgentError::from)
@@ -806,7 +827,7 @@ impl Agent {
         }
         let epoch = self.epoch();
         let (mut account, sk, device_id) = self.load_identity()?;
-        let mut res = Self::derive_amk(&account, &password, &sk).await;
+        let mut res = Self::derive_identity(&account, &password, &sk).await;
         if res.is_err() && self.mode() == Some(Mode::Sync) {
             // 可能别的设备改了主密码：从服务端取最新钥匙包再试一次
             if let Ok(remote) = self.remote() {
@@ -814,7 +835,7 @@ impl Agent {
                     if fresh.account_id == account.account_id
                         && fresh.keyset.version > account.keyset.version
                     {
-                        res = Self::derive_amk(&fresh, &password, &sk).await;
+                        res = Self::derive_identity(&fresh, &password, &sk).await;
                         if res.is_ok() {
                             self.accept_keyset(&fresh)?;
                             account = fresh;
@@ -860,6 +881,9 @@ impl Agent {
 
     /// 解锁后：距上次备份超过 24 小时就备份；叫醒同步。
     pub(crate) fn after_unlock(&self) {
+        if self.load_links().is_err() {
+            tracing::warn!("部分共享缓存不可用");
+        }
         if let Err(e) = self.maybe_backup(true) {
             tracing::warn!("自动备份失败：{e}");
         }
@@ -972,10 +996,12 @@ impl Agent {
     ) -> AgentResult<(u64, Uuid, Item)> {
         let s = u.item(id)?;
         if let Some(v) = version.filter(|v| *v != s.version) {
-            let row = lock(&self.store)
+            let db = lock(&self.store);
+            let db = u.database(&db, s.group_id);
+            let row = db
                 .version(id, v)?
                 .ok_or_else(|| AgentError::not_found("没有这个版本"))?;
-            return Ok((v, row.group_id, u.open_item_row(&row)?));
+            return Ok((v, row.group_id, u.open_item_row(db, &row)?));
         }
         Ok((s.version, s.group_id, s.item.clone()))
     }
@@ -1548,31 +1574,40 @@ impl Agent {
                 | pw_core::model::FieldChange::Remove { id } => id.clone(),
             })
             .collect();
-        let saved = self.write(|u, store, rng, now, pending| {
-            u.check_revision(&revision)?;
-            let s = u.item(r.item_id)?;
-            let group_id = match r.move_to_group {
-                Some(g) => {
-                    u.group(g)?;
-                    g
+        let copied = if let Some(dest) = r.move_to_group {
+            self.copy_move(caller, &r, dest, &revision).await?
+        } else {
+            None
+        };
+        let saved = if let Some(saved) = copied {
+            saved
+        } else {
+            self.write(|u, store, rng, now, pending| {
+                u.check_revision(&revision)?;
+                let s = u.item(r.item_id)?;
+                let group_id = match r.move_to_group {
+                    Some(g) => {
+                        u.group(g)?;
+                        g
+                    }
+                    None => s.group_id,
+                };
+                if r.patch.is_empty() && group_id == s.group_id {
+                    return Ok(ItemSaved {
+                        item_id: r.item_id,
+                        group_id,
+                        version: s.version,
+                    });
                 }
-                None => s.group_id,
-            };
-            if r.patch.is_empty() && group_id == s.group_id {
-                return Ok(ItemSaved {
-                    item_id: r.item_id,
-                    group_id,
-                    version: s.version,
-                });
-            }
-            let mut item = s.item.clone();
-            item.apply_patch(&r.patch, now, u.device_id, rng)?;
-            if r.patch.is_empty() {
-                item.touch(now, u.device_id);
-            }
-            crate::ssh::fill_ssh_public_fields(&mut item, rng);
-            u.write_item(store, pending, r.item_id, item, group_id, now, rng)
-        })?;
+                let mut item = s.item.clone();
+                item.apply_patch(&r.patch, now, u.device_id, rng)?;
+                if r.patch.is_empty() {
+                    item.touch(now, u.device_id);
+                }
+                crate::ssh::fill_ssh_public_fields(&mut item, rng);
+                u.write_item(store, pending, r.item_id, item, group_id, now, rng)
+            })?
+        };
         self.audit(
             caller,
             LogAction::Update,
@@ -1668,6 +1703,8 @@ impl Agent {
     async fn purge_item(&self, caller: &Caller, item_id: Uuid) -> AgentResult<()> {
         let title = self.with_state(|u| {
             let s = u.item(item_id)?;
+            u.require_owner(s.group_id)?;
+            u.check_write(s.group_id)?;
             if !s.item.trashed {
                 return Err(AgentError::invalid("只能彻底删除回收站里的条目"));
             }
@@ -1698,7 +1735,24 @@ impl Agent {
                 blob_ids: vec![],
                 purged: true,
             };
-            match self.remote()?.put_version(item_id, &req).await {
+            let remote = self.remote()?;
+            self.negotiate(remote.as_ref()).await?;
+            let k = lock(&self.store)
+                .record(pw_core::record::key_record_id(tomb.group_id))?
+                .ok_or_else(crate::sharing::rollback)?
+                .latest;
+            match remote
+                .put_version(
+                    item_id,
+                    &pw_proto::api::SharedWriteRequest {
+                        record: req,
+                        gk_version: k,
+                        item_key: None,
+                        updated_at: None,
+                    },
+                )
+                .await
+            {
                 Ok(_) => {}
                 Err(RemoteError::VersionConflict(cur)) => {
                     let seen = lock(&self.store).record(item_id)?.map_or(0, |r| r.seen_max);
@@ -1756,7 +1810,7 @@ impl Agent {
                 .groups
                 .iter()
                 .map(|(id, g)| GroupSummary {
-                    shared_from: None,
+                    shared_from: u.source(*id),
                     id: *id,
                     name: g.group.name.clone(),
                     icon: g.group.icon.clone(),
@@ -1896,46 +1950,11 @@ impl Agent {
             .meta_get(meta::DEFAULT_GROUP)?
             .and_then(|s| Uuid::parse_str(&s).ok());
         let mut title = String::new();
-        let mut outcome = LogOutcome::Allowed;
-        let revision = if let Some(id) = r.item_id {
-            let (rev, high, title) = self.with_state(|u| {
-                let s = u.item(id)?;
-                if s.item.trashed {
-                    return Err(AgentError::invalid("请先恢复条目"));
-                }
-                Ok((
-                    u.revision.clone(),
-                    s.item.sensitivity == Sensitivity::High,
-                    s.item.title.clone(),
-                ))
-            })?;
-            if high {
-                if let Err(e) = self.confirm(caller, format!("更新登录「{title}」")).await {
-                    self.audit(
-                        caller,
-                        LogAction::Update,
-                        Some((id, title)),
-                        vec![],
-                        LogOutcome::Denied,
-                        None,
-                    );
-                    return Err(e);
-                }
-                outcome = LogOutcome::Confirmed;
-            }
-            Some(rev)
-        } else {
-            None
-        };
-        let (saved, action) = self.write(|u, store, rng, now, pending| {
-            if let Some(rev) = &revision {
-                u.check_revision(rev)?;
-            }
-            if let Some(item_id) = r.item_id {
-                let s = u.item(item_id)?;
-                title = s.item.title.clone();
-                let group_id = s.group_id;
-                let mut it = s.item.clone();
+        let outcome = LogOutcome::Allowed;
+        if let Some(item_id) = r.item_id {
+            let (version, patch) = self.with_state(|u| {
+                let current = u.item(item_id)?;
+                let it = &current.item;
                 let mut patch = ItemPatch::default();
                 match it.password_field() {
                     Some(f) => patch.fields.push(pw_core::model::FieldChange::Set {
@@ -1966,12 +1985,21 @@ impl Agent {
                     urls.push(r.url.clone());
                     patch.urls = Some(urls);
                 }
-                it.apply_patch(&patch, now, u.device_id, rng)?;
-                return Ok((
-                    u.write_item(store, pending, item_id, it, group_id, now, rng)?,
-                    LogAction::Update,
-                ));
-            }
+                Ok((current.version, patch))
+            })?;
+            return self
+                .update_item(
+                    caller,
+                    UpdateItemRequest {
+                        item_id,
+                        base_version: Some(version),
+                        patch,
+                        move_to_group: r.group_id,
+                    },
+                )
+                .await;
+        }
+        let (saved, action) = self.write(|u, store, rng, now, pending| {
             let group_id = r
                 .group_id
                 .or_else(|| u.default_group(default_group))
@@ -2064,8 +2092,9 @@ impl Agent {
             let group_id = s.group_id;
             let blob_id = new_id(rng);
             let key = AttachmentKey::generate(rng);
-            let ct = seal_attachment(&key, u.account_id(), blob_id, &data, rng)?;
-            store.put_blob(blob_id, &ct, false)?;
+            u.check_write(group_id)?;
+            let ct = seal_attachment(&key, u.account_for(group_id), blob_id, &data, rng)?;
+            u.database(store, group_id).put_blob(blob_id, &ct, false)?;
             let mut it = s.item.clone();
             let patch = ItemPatch {
                 add_attachments: vec![Attachment {
@@ -2118,7 +2147,14 @@ impl Agent {
             }
             outcome = LogOutcome::Confirmed;
         }
-        let cached = lock(&self.store).blob(r.blob_id)?;
+        let (group, cached) = self.with_state(|u| {
+            let g = u.item(r.item_id)?.group_id;
+            let ct = u.database(&lock(&self.store), g).blob(r.blob_id)?;
+            if ct.is_none() && u.shares.links.contains_key(&g) {
+                return Err(AgentError::not_found("共享附件尚未同步"));
+            }
+            Ok((g, ct))
+        })?;
         let ct = match cached {
             Some(c) => c,
             None => self.remote()?.get_blob(r.blob_id).await?,
@@ -2132,8 +2168,9 @@ impl Agent {
                 .iter()
                 .find(|a| a.blob_id == r.blob_id)
                 .ok_or_else(|| AgentError::not_found("没有此附件"))?;
-            let plain = open_attachment(&a.key, u.account_id(), r.blob_id, &ct)?;
-            lock(&self.store).put_blob(r.blob_id, &ct, true)?;
+            let plain = open_attachment(&a.key, u.account_for(group), r.blob_id, &ct)?;
+            u.database(&lock(&self.store), group)
+                .put_blob(r.blob_id, &ct, true)?;
             crate::backup::write_new(std::path::Path::new(&r.path), &plain)
         })?;
         self.audit(caller, LogAction::Read, item_ref, vec![], outcome, detail);
@@ -2179,14 +2216,17 @@ impl Agent {
             Some(s) => {
                 let remote = self.cfg.remote.connect(&s.server_url, None);
                 let grant = remote
-                    .setup(&SetupRequest::new(
-                        s.setup_code.clone(),
-                        &acct.info,
-                        DeviceInfo {
-                            name: device_name.clone(),
-                            platform: Platform::current(),
-                        },
-                    ))
+                    .setup(
+                        &SetupRequest::new(
+                            s.setup_code.clone(),
+                            &acct.info,
+                            DeviceInfo {
+                                name: device_name.clone(),
+                                platform: Platform::current(),
+                            },
+                        ),
+                        false,
+                    )
                     .await?;
                 (
                     Mode::Sync,
@@ -2216,8 +2256,16 @@ impl Agent {
                     store.meta_set(meta::TOKEN, &secret_store::protect_str(token.expose())?)?;
                     store.meta_set(meta::CURSOR, "0")?;
                 }
-                let mut u =
-                    Unlocked::load(acct.info, acct.amk, acct.secret_key, device_id, &store)?;
+                let mut u = Unlocked::load(
+                    acct.info,
+                    pw_core::share::Identity {
+                        amk: acct.amk,
+                        owner_sign: None,
+                    },
+                    acct.secret_key,
+                    device_id,
+                    &store,
+                )?;
                 let (gid, _) = u.create_group(
                     &store,
                     mode == Mode::Sync,
@@ -2300,6 +2348,9 @@ impl Agent {
         if r.new_password.expose().trim().is_empty() {
             return Err(AgentError::invalid("新主密码不能为空"));
         }
+        if self.mode() == Some(Mode::Sync) {
+            self.refresh_keyset(self.remote()?.as_ref()).await?;
+        }
         let (account, sk) =
             self.with_state(|u| Ok((u.account.clone(), (**u.secret_key).clone())))?;
         let kdf = self.cfg.kdf;
@@ -2334,13 +2385,17 @@ impl Agent {
         })?;
         if self.mode() == Some(Mode::Sync) {
             self.remote()?
-                .update_keyset(&pw_proto::api::UpdateKeysetRequest {
-                    base_version: cur_ver,
-                    kdf: change.info.kdf,
-                    salt: change.info.salt,
-                    keyset: change.info.keyset.clone(),
-                })
-                .await?;
+                .update_keyset(
+                    &pw_proto::api::UpdateKeysetRequest {
+                        base_version: cur_ver,
+                        kdf: change.info.kdf,
+                        salt: change.info.salt,
+                        keyset: change.info.keyset.clone(),
+                    },
+                    self.with_state(|u| Ok(u.owner.is_some()))?,
+                )
+                .await
+                .map_err(crate::sharing::keyset_error)?;
         }
         self.accept_keyset(&change.info)?;
         self.notify.notify_one();
@@ -2402,6 +2457,17 @@ impl Agent {
             u.check_revision(&revision)?;
             let mut group_ids = Vec::with_capacity(bundle.groups.len());
             for g in bundle.groups {
+                if u.groups
+                    .values()
+                    .filter(|v| v.group.name == g.group.name)
+                    .count()
+                    > 1
+                {
+                    return Err(AgentError::new(
+                        LocalErrorCode::Ambiguous,
+                        "导入目标分组重名，请先改名",
+                    ));
+                }
                 let gid = match u.group_by_name(&g.group.name) {
                     Some(existing) => existing,
                     None => u.create_group(store, pending, g.group, now, rng)?.0,
@@ -2414,8 +2480,8 @@ impl Agent {
                     for a in it.attachments {
                         let blob_id = new_id(rng);
                         let key = AttachmentKey::generate(rng);
-                        let ct = seal_attachment(&key, u.account_id(), blob_id, &a.data, rng)?;
-                        store.put_blob(blob_id, &ct, false)?;
+                        let ct = seal_attachment(&key, u.account_for(gid), blob_id, &a.data, rng)?;
+                        u.database(store, gid).put_blob(blob_id, &ct, false)?;
                         item.attachments.push(Attachment {
                             blob_id,
                             name: a.name,
@@ -2544,14 +2610,17 @@ impl Agent {
             .unwrap_or_else(|| self.cfg.device_name.clone());
         let remote = self.cfg.remote.connect(&r.server_url, None);
         let grant = remote
-            .setup(&SetupRequest::new(
-                r.setup_code.clone(),
-                &account,
-                DeviceInfo {
-                    name: device_name.clone(),
-                    platform: Platform::current(),
-                },
-            ))
+            .setup(
+                &SetupRequest::new(
+                    r.setup_code.clone(),
+                    &account,
+                    DeviceInfo {
+                        name: device_name.clone(),
+                        platform: Platform::current(),
+                    },
+                ),
+                self.with_state(|u| Ok(u.owner.is_some()))?,
+            )
             .await?;
         {
             let mut st = lock(&self.state);
@@ -2764,7 +2833,7 @@ impl Agent {
         if !sess.secret_key.belongs_to(account.account_id) {
             return Err(AgentError::invalid("额外密钥和这个服务端上的账户不符"));
         }
-        let amk = Self::derive_amk(&account, &sess.password, &sess.secret_key).await?;
+        let amk = Self::derive_identity(&account, &sess.password, &sess.secret_key).await?;
         secret_store::save_secret_key(
             &self.cfg.paths.secret_key_file(),
             account.account_id,

@@ -12,8 +12,8 @@ use pw_core::uuid::Uuid;
 use pw_proto::api::{
     self, Ack, ApproveEnrollmentRequest, ChangesResponse, CreateEnrollmentResponse, DeviceInfo,
     DeviceSummary, DeviceToken, EnrollmentStatus, ErrorCode, ErrorResponse, ListDevicesResponse,
-    ListEnrollmentsResponse, PendingEnrollment, PutVersionRequest, PutVersionResponse,
-    SetupRequest, TokenGrant, UpdateKeysetRequest,
+    ListEnrollmentsResponse, PendingEnrollment, PutVersionResponse, SetupRequest,
+    SharedWriteRequest, TokenGrant, UpdateKeysetRequest,
 };
 use pw_proto::local::LocalErrorCode;
 
@@ -36,6 +36,10 @@ pub enum RemoteError {
         code: ErrorCode,
         /// 说明
         message: String,
+        /// 服务端报告的当前代次，不能代替已验信封。
+        current_gk_version: Option<u64>,
+        /// 需要升级的活跃设备。
+        devices: Vec<DeviceSummary>,
     },
 }
 
@@ -64,6 +68,8 @@ impl RemoteError {
                         code
                     },
                     message: format!("HTTP {status}"),
+                    current_gk_version: b.current_gk_version,
+                    devices: b.devices,
                 },
             },
             None if status == 401 => RemoteError::Unauthorized,
@@ -71,6 +77,8 @@ impl RemoteError {
                 status,
                 code: ErrorCode::Internal,
                 message: format!("服务端返回 HTTP {status}"),
+                current_gk_version: None,
+                devices: vec![],
             },
         }
     }
@@ -103,12 +111,43 @@ impl std::fmt::Display for RemoteError {
 
 impl From<RemoteError> for AgentError {
     fn from(e: RemoteError) -> Self {
+        use pw_proto::local::{DeniedReason, LocalError};
         let code = match &e {
             RemoteError::Unreachable(_) => LocalErrorCode::ServerUnreachable,
             RemoteError::Unauthorized => LocalErrorCode::TokenRevoked,
             RemoteError::VersionConflict(_) => LocalErrorCode::Conflict,
             RemoteError::Api { code, .. } => match code {
                 ErrorCode::NotFound => LocalErrorCode::NotFound,
+                ErrorCode::DevicesOutdated => {
+                    let mut error = LocalError::new(
+                        LocalErrorCode::DevicesOutdated,
+                        "请先升级并同步以下设备，或将其作废",
+                    );
+                    if let RemoteError::Api { devices, .. } = e {
+                        error.devices = devices;
+                    }
+                    return AgentError::Local(error);
+                }
+                ErrorCode::ShareV1Required => {
+                    return AgentError::new(
+                        LocalErrorCode::ServerError,
+                        "该账户已启用共享，请升级 pw 后重新配对",
+                    )
+                }
+                ErrorCode::GroupRotating => LocalErrorCode::GroupRotating,
+                ErrorCode::MemberState
+                | ErrorCode::RotationConflict
+                | ErrorCode::GkStale
+                | ErrorCode::ShareStateChanged => LocalErrorCode::Conflict,
+                ErrorCode::ShareReadOnly => {
+                    return AgentError::denied(DeniedReason::ShareReadOnly, "共享分组只读")
+                }
+                ErrorCode::Forbidden => {
+                    return AgentError::denied(
+                        DeniedReason::OwnerRequired,
+                        "没有权限，请刷新共享状态",
+                    )
+                }
                 ErrorCode::InvalidSetupCode
                 | ErrorCode::PairingCodeMismatch
                 | ErrorCode::BadRequest
@@ -126,8 +165,10 @@ pub type RemoteResult<T> = Result<T, RemoteError>;
 /// 服务端接口。
 #[async_trait]
 pub trait Remote: Send + Sync {
+    /// 扩展接口共用同一固定来源与认证信息。
+    fn http(&self) -> RemoteResult<&HttpRemote>;
     /// `POST /v1/setup`
-    async fn setup(&self, req: &SetupRequest) -> RemoteResult<TokenGrant>;
+    async fn setup(&self, req: &SetupRequest, owner: bool) -> RemoteResult<TokenGrant>;
     /// `POST /v1/enrollments`
     async fn create_enrollment(&self, dev: &DeviceInfo) -> RemoteResult<CreateEnrollmentResponse>;
     /// `GET /v1/enrollments/{id}`（`X-Poll-Secret` 请求头）
@@ -143,12 +184,12 @@ pub trait Remote: Send + Sync {
     /// `GET /v1/account`
     async fn account(&self) -> RemoteResult<AccountInfo>;
     /// `PUT /v1/account/keyset`
-    async fn update_keyset(&self, req: &UpdateKeysetRequest) -> RemoteResult<()>;
+    async fn update_keyset(&self, req: &UpdateKeysetRequest, owner: bool) -> RemoteResult<()>;
     /// `POST /v1/records/{id}/versions`
     async fn put_version(
         &self,
         record_id: Uuid,
-        req: &PutVersionRequest,
+        req: &SharedWriteRequest,
     ) -> RemoteResult<PutVersionResponse>;
     /// `GET /v1/changes?since=&limit=`
     async fn changes(&self, since: u64, limit: u32) -> RemoteResult<ChangesResponse>;
@@ -176,6 +217,7 @@ impl RemoteFactory for HttpRemoteFactory {
 
 /// HTTP 客户端。
 pub struct HttpRemote {
+    legacy: std::sync::atomic::AtomicBool,
     base: String,
     token: Option<DeviceToken>,
     client: Option<reqwest::Client>,
@@ -196,6 +238,7 @@ impl HttpRemote {
             .build()
             .ok();
         Self {
+            legacy: Default::default(),
             base: base.trim_end_matches('/').to_string(),
             token,
             client,
@@ -217,12 +260,87 @@ impl HttpRemote {
             .as_ref()
             .ok_or_else(|| RemoteError::Unreachable("无法创建 HTTP 客户端".into()))?
             .request(method, self.url(path));
+        let b = if self.legacy.load(std::sync::atomic::Ordering::Relaxed) {
+            b
+        } else {
+            b.header("X-PW-Features", "share-v1")
+        };
         Ok(match &self.token {
             Some(t) => b.bearer_auth(t.expose()),
             None => b,
         })
     }
 
+    pub(crate) async fn supports_sharing(&self) -> RemoteResult<bool> {
+        let r = self
+            .send(self.req(reqwest::Method::GET, "/v1/health")?)
+            .await?;
+        let ok = r
+            .headers()
+            .get("X-PW-Features")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s.split(',').any(|p| p.trim() == "share-v1"));
+        self.legacy.store(!ok, std::sync::atomic::Ordering::Relaxed);
+        Ok(ok)
+    }
+    pub(crate) async fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> RemoteResult<T> {
+        self.json(self.req(reqwest::Method::GET, path)?).await
+    }
+    pub(crate) async fn ack<T: serde::Serialize>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&T>,
+    ) -> RemoteResult<()> {
+        let b = self.req(method, path)?;
+        let _: Ack = self
+            .json(if let Some(v) = body { b.json(v) } else { b })
+            .await?;
+        Ok(())
+    }
+    pub(crate) async fn member_write(
+        &self,
+        id: Uuid,
+        req: &api::SharedWriteRequest,
+    ) -> RemoteResult<PutVersionResponse> {
+        self.json(
+            self.req(
+                reqwest::Method::POST,
+                &format!("/v1/shared/records/{id}/versions"),
+            )?
+            .json(req),
+        )
+        .await
+    }
+    pub(crate) async fn member_blob(&self, id: Uuid) -> RemoteResult<Vec<u8>> {
+        let r = self
+            .send(self.req(reqwest::Method::GET, &format!("/v1/shared/blobs/{id}"))?)
+            .await?;
+        bounded(r, api::limits::MAX_BLOB_UPLOAD).await
+    }
+    pub(crate) async fn upload_member_blob(&self, id: Uuid, data: Vec<u8>) -> RemoteResult<()> {
+        let _: Ack = self
+            .json(
+                self.req(reqwest::Method::PUT, &format!("/v1/shared/blobs/{id}"))?
+                    .header("content-type", "application/octet-stream")
+                    .body(data),
+            )
+            .await?;
+        Ok(())
+    }
+    fn signed(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        owner: bool,
+    ) -> RemoteResult<reqwest::RequestBuilder> {
+        let b = self.req(method, path)?;
+        Ok(if owner {
+            b.header("X-PW-Owner-Sign", "1")
+        } else {
+            b
+        })
+    }
     async fn send(&self, b: reqwest::RequestBuilder) -> RemoteResult<reqwest::Response> {
         let resp = b.send().await.map_err(|e| {
             // 只报类别，不带 URL 以外的内容
@@ -256,6 +374,8 @@ impl HttpRemote {
             status: 200,
             code: ErrorCode::Internal,
             message: "服务端响应格式不对".into(),
+            current_gk_version: None,
+            devices: vec![],
         })
     }
 }
@@ -297,9 +417,12 @@ fn is_loopback(base: &str) -> bool {
 
 #[async_trait]
 impl Remote for HttpRemote {
-    async fn setup(&self, req: &SetupRequest) -> RemoteResult<TokenGrant> {
+    fn http(&self) -> RemoteResult<&HttpRemote> {
+        Ok(self)
+    }
+    async fn setup(&self, req: &SetupRequest, owner: bool) -> RemoteResult<TokenGrant> {
         self.json(
-            self.req(reqwest::Method::POST, api::paths::SETUP)?
+            self.signed(reqwest::Method::POST, api::paths::SETUP, owner)?
                 .json(req),
         )
         .await
@@ -360,10 +483,10 @@ impl Remote for HttpRemote {
             .await
     }
 
-    async fn update_keyset(&self, req: &UpdateKeysetRequest) -> RemoteResult<()> {
+    async fn update_keyset(&self, req: &UpdateKeysetRequest, owner: bool) -> RemoteResult<()> {
         let _: Ack = self
             .json(
-                self.req(reqwest::Method::PUT, api::paths::ACCOUNT_KEYSET)?
+                self.signed(reqwest::Method::PUT, api::paths::ACCOUNT_KEYSET, owner)?
                     .json(req),
             )
             .await?;
@@ -373,18 +496,19 @@ impl Remote for HttpRemote {
     async fn put_version(
         &self,
         record_id: Uuid,
-        req: &PutVersionRequest,
+        req: &SharedWriteRequest,
     ) -> RemoteResult<PutVersionResponse> {
-        self.json(
-            self.req(
-                reqwest::Method::POST,
-                &api::paths::record_versions(record_id),
-            )?
-            .json(req),
-        )
+        let b = self.req(
+            reqwest::Method::POST,
+            &api::paths::record_versions(record_id),
+        )?;
+        self.json(if self.legacy.load(std::sync::atomic::Ordering::Relaxed) {
+            b.json(&req.record)
+        } else {
+            b.json(req)
+        })
         .await
     }
-
     async fn changes(&self, since: u64, limit: u32) -> RemoteResult<ChangesResponse> {
         self.json(
             self.req(reqwest::Method::GET, api::paths::CHANGES)?

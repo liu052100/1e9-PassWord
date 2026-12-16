@@ -46,6 +46,14 @@ impl Agent {
         if let Err(e) = self.maybe_backup(false) {
             tracing::warn!("自动备份失败：{e}");
         }
+        if self.is_unlocked() {
+            if let Ok(_guard) = self.share_gate.try_lock() {
+                let _ = self.joins().await;
+            }
+            if self.mode() != Some(Mode::Sync) || !self.sync_due() {
+                self.sync_members().await;
+            }
+        }
         if self.mode() == Some(Mode::Sync) && self.is_unlocked() && self.sync_due() {
             let _ = self.sync_now().await;
         }
