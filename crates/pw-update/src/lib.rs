@@ -28,8 +28,8 @@ macro_rules! repo {
 /// 项目的 GitHub 仓库地址（关于页展示，更新地址也都在它下面）。
 pub const REPO_URL: &str = repo!();
 
-// 发版前由维护者填入（tauri signer generate 的 .pub 全文）。
-const UPDATE_PUBKEY: &str = "";
+// tauri signer generate 生成的 .pub 全文（minisign 钥匙编号 C9CC7B6902F73047）。私钥备份在 pw，换钥匙要同时改这里。
+const UPDATE_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM5Q0M3QjY5MDJGNzMwNDcKUldSSE1QY0NhWHZNeVY5VnRtNFd3R0hlY3Uva3A3d0ExMklkMjZOd0VQeDdxWTM1eE9jQU9WVU0K";
 const MANIFEST: &str = concat!(repo!(), "/releases/latest/download/latest.json");
 const PREFIX: &str = concat!(repo!(), "/releases/download/");
 const MANIFEST_LIMIT: u64 = 64 * 1024;

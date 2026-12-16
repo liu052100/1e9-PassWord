@@ -18,6 +18,12 @@ fn repo_url_is_fixed_and_update_addresses_live_under_it() {
 }
 
 #[test]
+fn built_in_public_key_is_valid_and_not_the_test_key() {
+    assert!(require_public_key().is_ok());
+    assert_ne!(UPDATE_PUBKEY.trim(), KEY.trim());
+}
+
+#[test]
 fn progress_thresholds() {
     assert!(!report_due(256 * 1024 - 1, Duration::from_millis(99)));
     assert!(report_due(256 * 1024, Duration::ZERO));
