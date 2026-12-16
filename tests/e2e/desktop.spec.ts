@@ -1605,11 +1605,12 @@ test.describe("自动更新界面与关于与更新页", () => {
     await expect(page.getByTestId("update-last-checked")).toContainText("尚未检查");
     await expect(page.getByLabel("自动检查更新开关")).toBeChecked();
     await expect(
-      page.getByText(/只连 GitHub 查版本，不上传任何密码库数据；GitHub 会看到本机 IP 和当前版本号/)
+      page.getByText(/同步模式还会查询同步服务器。不会上传密码库数据/)
     ).toBeVisible();
 
     await page.getByTestId("update-check-btn").click();
     await expect(page.getByTestId("update-status-badge")).toHaveText("已是最新");
+    expect((await requests(page, "update_check"))[0]!.req).toEqual({ mirror: null });
     await expect(page.getByTestId("update-up-to-date")).toContainText("当前已是最新版本");
     await expect(page.getByTestId("update-last-checked")).not.toContainText("尚未检查");
     await expect(page.getByTestId("statusbar-update-btn")).toHaveCount(0);
@@ -1628,7 +1629,7 @@ test.describe("自动更新界面与关于与更新页", () => {
       void d.accept();
     });
 
-    await page.goto("/?update=available&update_delay=40&update_step_ms=100");
+    await page.goto("/?mode=sync&update=available&update_delay=250&update_step_ms=100");
     const statusBtn = page.getByTestId("statusbar-update-btn");
     await expect(statusBtn).toBeVisible();
     await expect(statusBtn).toContainText("有新版本 0.2.0");
@@ -1667,7 +1668,9 @@ test.describe("自动更新界面与关于与更新页", () => {
     await expect(page.getByTestId("update-install-btn")).toBeDisabled();
     const installReqs = await requests(page, "update_install");
     expect(installReqs).toHaveLength(1);
-    expect(installReqs[0]!.req).toEqual({ expectedVersion: "0.2.0" });
+    const mirror = "https://vault.demo.example";
+    expect((await requests(page, "update_check"))[0]!.req).toEqual({ mirror });
+    expect(installReqs[0]!.req).toEqual({ expectedVersion: "0.2.0", mirror });
     expect(nativeDialogs).toEqual([]);
   });
 
@@ -1832,8 +1835,8 @@ test.describe("自动更新界面与关于与更新页", () => {
 
     const installReqs = await requests(page, "update_install");
     expect(installReqs.map((r) => r.req)).toEqual([
-      { expectedVersion: "0.2.0" },
-      { expectedVersion: "0.2.1" }
+      { expectedVersion: "0.2.0", mirror: null },
+      { expectedVersion: "0.2.1", mirror: null }
     ]);
   });
 

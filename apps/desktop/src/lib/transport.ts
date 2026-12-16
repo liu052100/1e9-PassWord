@@ -105,9 +105,10 @@ export interface DesktopBridge {
   appVersion(): Promise<string | null>;
   /** 用系统浏览器打开项目 GitHub 仓库（地址固定，见 update.ts 的 REPO_URL） */
   openRepo(): Promise<void>;
-  updateCheck(): Promise<UpdateInfo>;
+  updateCheck(mirror: string | null): Promise<UpdateInfo>;
   updateInstall(
     expectedVersion: string,
+    mirror: string | null,
     onProgress?: (progress: UpdateProgress) => void,
     onWarning?: (message: string) => void
   ): Promise<void>;
@@ -163,9 +164,10 @@ export function createDesktopBridge(
       mcpClientInstall: (id) => invokeTauri<McpClientInstallResult>("mcp_client_install", { id }),
       appVersion: () => getAppVersion().catch(() => null),
       openRepo: () => invokeTauri<void>("open_repo"),
-      updateCheck: () => invokeTauri<UpdateInfo>("update_check"),
+      updateCheck: (mirror) => invokeTauri<UpdateInfo>("update_check", { mirror }),
       async updateInstall(
         expectedVersion: string,
+        mirror: string | null,
         onProgress?: (progress: UpdateProgress) => void,
         onWarning?: (message: string) => void
       ): Promise<void> {
@@ -183,7 +185,7 @@ export function createDesktopBridge(
               if (msg) onWarning(msg);
             });
           }
-          await invokeTauri<void>("update_install", { expectedVersion });
+          await invokeTauri<void>("update_install", { expectedVersion, mirror });
         } catch (err: unknown) {
           throw err instanceof Error ? err : new Error(String(err));
         } finally {
@@ -512,8 +514,8 @@ function createMockBridge(
       // 测试里只记录调用，不真的打开网页
       requestLog.push({ key: "open_repo", req: {} });
     },
-    async updateCheck(): Promise<UpdateInfo> {
-      requestLog.push({ key: "update_check", req: {} });
+    async updateCheck(mirror: string | null): Promise<UpdateInfo> {
+      requestLog.push({ key: "update_check", req: { mirror } });
       const hold = holds.find((h) => h.key === "update_check" && !h.arrived);
       if (hold?.phase === "before") {
         await new Promise<void>((resolve, reject) => {
@@ -521,14 +523,15 @@ function createMockBridge(
           hold.release = (fail) => (fail ? reject(lostReply()) : resolve());
         });
       }
-      return updateDriver.updateCheck();
+      return updateDriver.updateCheck(mirror);
     },
     async updateInstall(
       expectedVersion: string,
+      mirror: string | null,
       onProgress?: (progress: UpdateProgress) => void,
       onWarning?: (message: string) => void
     ): Promise<void> {
-      requestLog.push({ key: "update_install", req: { expectedVersion } });
+      requestLog.push({ key: "update_install", req: { expectedVersion, mirror } });
       const hold = holds.find((h) => h.key === "update_install" && !h.arrived);
       if (hold?.phase === "before") {
         await new Promise<void>((resolve, reject) => {
@@ -536,7 +539,7 @@ function createMockBridge(
           hold.release = (fail) => (fail ? reject(lostReply()) : resolve());
         });
       }
-      await updateDriver.updateInstall(expectedVersion, onProgress, onWarning);
+      await updateDriver.updateInstall(expectedVersion, mirror, onProgress, onWarning);
       if (hold?.phase === "after") {
         await new Promise<void>((resolve, reject) => {
           hold.arrived = true;

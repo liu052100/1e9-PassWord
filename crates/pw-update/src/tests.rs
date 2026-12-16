@@ -69,18 +69,11 @@ fn response(body: impl Into<reqwest::Body>) -> reqwest::Response {
 }
 
 async fn check_json(value: serde_json::Value, os: &str, arch: &str) -> UpdateInfo {
-    check_with(
-        "1.2.3",
-        os,
-        arch,
-        NOW,
-        "https://example.invalid/latest",
-        async |url, timeout| {
-            assert_eq!(url, "https://example.invalid/latest");
-            assert_eq!(timeout, Duration::from_secs(15));
-            Ok(response(value.to_string()))
-        },
-    )
+    check_with("1.2.3", os, arch, NOW, None, async |url, timeout| {
+        assert_eq!(url, MANIFEST);
+        assert_eq!(timeout, Duration::from_secs(15));
+        Ok(response(value.to_string()))
+    })
     .await
 }
 
@@ -145,12 +138,191 @@ async fn reject_bad_manifest() {
         let info = check_json(bad, "windows", "x86_64").await;
         assert!(!info.available && info.error.is_some());
     }
-    let info = check_with("1.0.0", "linux", "x86_64", NOW, MANIFEST, async |_, _| {
+    let info = check_with("1.0.0", "linux", "x86_64", NOW, None, async |_, _| {
         Err("无法连接".into())
     })
     .await;
     assert!(!info.available);
     assert_eq!(info.error.as_deref(), Some("无法连接"));
+}
+
+const MIRROR: &str = "https://vault.example.com/base///";
+const MIRROR_MANIFEST: &str = "https://vault.example.com/base/updates/latest.json";
+const MIRROR_PACKAGE: &str = "https://vault.example.com/base/updates/download/v1/test.deb";
+
+#[tokio::test]
+async fn compare_valid_manifests_concurrently_and_keep_github_on_ties() {
+    for (github, mirror, expected, source) in [
+        ("1.9.0", "1.10.0", "1.10.0", MIRROR_MANIFEST),
+        ("1.10.0", "1.9.0", "1.10.0", MANIFEST),
+        ("1.3.0", "1.3.0+build", "1.3.0", MANIFEST),
+        ("1.3.0", "offline", "1.3.0", MANIFEST),
+        ("offline", "1.3.0", "1.3.0", MIRROR_MANIFEST),
+        ("1.3.0", "2.0.0-rc.1", "1.3.0", MANIFEST),
+        ("1.3.0", "bad-url", "1.3.0", MANIFEST),
+    ] {
+        let started = std::cell::Cell::new(0);
+        let info = check_with(
+            "1.0.0",
+            "linux",
+            "x86_64",
+            NOW,
+            Some(MIRROR),
+            async |url, _| {
+                started.set(started.get() + 1);
+                tokio::task::yield_now().await;
+                assert_eq!(started.get(), 2);
+                let version = match url {
+                    MANIFEST => github,
+                    MIRROR_MANIFEST => mirror,
+                    _ => panic!("意外的清单地址"),
+                };
+                if version == "offline" {
+                    return Err("连接失败".into());
+                }
+                let mut value = manifest(version);
+                value["notes"] = json!(url);
+                if version == "bad-url" {
+                    value["version"] = json!("9.0.0");
+                    value["platforms"]["linux-x86_64-deb"]["url"] = json!(MIRROR_PACKAGE);
+                }
+                value["platforms"]["linux-x86_64-deb"]["mirror_url"] =
+                    json!("https://example.invalid");
+                Ok(response(value.to_string()))
+            },
+        )
+        .await;
+        assert_eq!(info.latest.as_deref(), Some(expected));
+        assert_eq!(info.notes.as_deref(), Some(source));
+        let asset = info.asset().unwrap();
+        assert_eq!(asset.url, format!("{PREFIX}v1/test.deb"));
+        assert_eq!(asset.mirror_url.as_deref(), Some(MIRROR_PACKAGE));
+    }
+    for mirror in [Err("镜像离线"), Ok("2.0.0-rc.1")] {
+        let info = check_with(
+            "1.0.0",
+            "linux",
+            "x86_64",
+            NOW,
+            Some(MIRROR),
+            async |url, _| {
+                if url == MANIFEST {
+                    return Err("GitHub 离线".into());
+                }
+                Ok(response(manifest(mirror?).to_string()))
+            },
+        )
+        .await;
+        assert_eq!(info.error.as_deref(), Some("GitHub 离线"));
+    }
+}
+
+#[tokio::test]
+async fn ignore_invalid_mirror_roots() {
+    for root in [
+        "http://vault.example.com",
+        "https://",
+        "invalid",
+        "https://vault.example.com/?a",
+        "https://vault.example.com/#x",
+    ] {
+        let info = check_with(
+            "1.0.0",
+            "linux",
+            "x86_64",
+            NOW,
+            Some(root),
+            async |url, _| {
+                assert_eq!(url, MANIFEST);
+                Ok(response(manifest("1.3.0").to_string()))
+            },
+        )
+        .await;
+        assert!(info.asset().unwrap().mirror_url.is_none());
+    }
+}
+
+#[tokio::test]
+async fn try_mirror_first_and_restart_after_any_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let info = check_with(
+        "1.0.0",
+        "linux",
+        "x86_64",
+        NOW,
+        Some(MIRROR),
+        async |_, _| Ok(response(manifest("1.3.0").to_string())),
+    )
+    .await;
+    for case in [
+        "ok",
+        "offline",
+        "404",
+        "short",
+        "tampered",
+        "both-fail",
+        "version",
+    ] {
+        let mut asset = info.asset().unwrap().clone();
+        if case == "version" {
+            asset.version = "1.4.0".into();
+        }
+        let calls = std::cell::RefCell::new(Vec::new());
+        let mut events = Vec::new();
+        let result = download_with(
+            &asset,
+            KEY,
+            tmp.path(),
+            |p| events.push(p),
+            async |url, _| {
+                calls.borrow_mut().push(url.to_owned());
+                if url == asset.url {
+                    if case == "both-fail" {
+                        return Err("GitHub 不可用".into());
+                    }
+                    return Ok(response(BODY));
+                }
+                assert_eq!(url, MIRROR_PACKAGE);
+                match case {
+                    "ok" | "version" => Ok(response(BODY)),
+                    "offline" => Err("无法连接更新服务器".into()),
+                    "404" => Ok(http::Response::builder()
+                        .status(404)
+                        .body(reqwest::Body::from(BODY))
+                        .unwrap()
+                        .into()),
+                    "short" => Ok(http::Response::builder()
+                        .header("content-length", 15)
+                        .body(reqwest::Body::from(BODY))
+                        .unwrap()
+                        .into()),
+                    _ => Ok(response("fake installeR")),
+                }
+            },
+        )
+        .await;
+        if case == "ok" {
+            assert_eq!(calls.into_inner(), [MIRROR_PACKAGE]);
+        } else {
+            assert_eq!(calls.into_inner(), [MIRROR_PACKAGE, &asset.url]);
+        }
+        if case == "both-fail" {
+            assert_eq!(result.err().as_deref(), Some("GitHub 不可用"));
+            let reset = events.last().unwrap();
+            assert_eq!((reset.stage, reset.downloaded), ("download", 0));
+        } else if case == "version" {
+            assert!(result.err().unwrap().contains("版本号"));
+            assert_eq!(events.iter().filter(|p| p.stage == "verify").count(), 2);
+        } else {
+            assert_eq!(std::fs::read(result.unwrap().path()).unwrap(), BODY);
+        }
+        if case == "tampered" {
+            assert!(events.windows(2).any(|pair| pair[0].stage == "verify"
+                && pair[1].stage == "download"
+                && pair[1].downloaded == 0));
+        }
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
 }
 
 #[tokio::test]

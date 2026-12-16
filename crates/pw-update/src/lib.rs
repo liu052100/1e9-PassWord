@@ -25,7 +25,7 @@ macro_rules! repo {
     };
 }
 
-/// 项目的 GitHub 仓库地址（关于页展示，更新地址也都在它下面）。
+/// 项目的 GitHub 仓库地址（关于页展示，清单中的安装包地址也在它下面）。
 pub const REPO_URL: &str = repo!();
 
 // tauri signer generate 生成的 .pub 全文（minisign 钥匙编号 C9CC7B6902F73047）。私钥备份在 pw，换钥匙要同时改这里。
@@ -49,6 +49,8 @@ struct Manifest {
 #[derive(Clone, Deserialize)]
 pub struct Asset {
     url: String,
+    #[serde(skip)]
+    mirror_url: Option<String>,
     signature: String,
     #[serde(skip)]
     version: String,
@@ -113,6 +115,14 @@ pub struct Progress {
     pub total: Option<u64>,
 }
 
+fn source(url: &str) -> &'static str {
+    if url == MANIFEST || url.starts_with(PREFIX) {
+        "GitHub"
+    } else {
+        "更新服务器"
+    }
+}
+
 async fn fetch(url: &str, timeout: Duration) -> Result<Response, String> {
     // 默认跟随 GitHub 的下载重定向，https_only 也约束每一次跳转。
     let client = reqwest::Client::builder()
@@ -122,16 +132,20 @@ async fn fetch(url: &str, timeout: Duration) -> Result<Response, String> {
         .user_agent(concat!("1e9pw/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|_| "无法初始化更新连接")?;
-    let response = client.get(url).send().await.map_err(|e| {
+    client.get(url).send().await.map_err(|e| {
         if e.is_timeout() {
-            "连接更新服务超时"
+            format!("连接 {} 超时", source(url))
         } else {
-            "无法连接 GitHub，请检查网络"
+            format!("无法连接 {}，请检查网络", source(url))
         }
-    })?;
+    })
+}
+
+fn successful(response: Response, url: &str) -> Result<Response, String> {
     if !response.status().is_success() {
         return Err(format!(
-            "下载更新失败，GitHub 返回 HTTP {}",
+            "下载更新失败，{} 返回 HTTP {}",
+            source(url),
             response.status().as_u16()
         ));
     }
@@ -224,14 +238,14 @@ fn cleanup(tmp: &Path, now: SystemTime) {
     }
 }
 
-pub async fn check(current: &str) -> UpdateInfo {
+pub async fn check(current: &str, mirror: Option<&str>) -> UpdateInfo {
     let _ = tokio::task::spawn_blocking(|| cleanup(&std::env::temp_dir(), SystemTime::now())).await;
     check_with(
         current,
         std::env::consts::OS,
         std::env::consts::ARCH,
         &Utc::now().to_rfc3339(),
-        MANIFEST,
+        mirror,
         fetch,
     )
     .await
@@ -242,7 +256,7 @@ async fn check_with(
     os: &str,
     arch: &str,
     now: &str,
-    url: &str,
+    mirror: Option<&str>,
     get: impl AsyncFn(&str, Duration) -> Result<Response, String>,
 ) -> UpdateInfo {
     let mut info = UpdateInfo {
@@ -261,21 +275,49 @@ async fn check_with(
             ("linux", "x86_64") => "linux-x86_64-deb",
             _ => return Err("当前平台不支持自动更新".into()),
         };
-        let mut data = Vec::new();
-        let response = get(url, Duration::from_secs(15)).await?;
-        receive(response, MANIFEST_LIMIT, &mut data, |_| {}).await?;
-        let mut manifest: Manifest =
-            serde_json::from_slice(&data).map_err(|_| "更新清单格式错误或缺少签名")?;
-        let version = Version::parse(&manifest.version).map_err(|_| "更新清单版本号无效")?;
         let current = Version::parse(current).map_err(|_| "当前版本号无效")?;
-        if !version.pre.is_empty() {
+        let mirror = mirror
+            .and_then(|s| reqwest::Url::parse(s).ok())
+            .filter(|url| {
+                url.scheme() == "https" && url.query().is_none() && url.fragment().is_none()
+            });
+        let root = mirror
+            .as_ref()
+            .map(|url| url.as_str().trim_end_matches('/'));
+        let load = async |url: &str| -> Result<_, String> {
+            let mut data = Vec::new();
+            let response = successful(get(url, Duration::from_secs(15)).await?, url)?;
+            receive(response, MANIFEST_LIMIT, &mut data, |_| {}).await?;
+            let mut manifest: Manifest =
+                serde_json::from_slice(&data).map_err(|_| "更新清单格式错误或缺少签名")?;
+            let version = Version::parse(&manifest.version).map_err(|_| "更新清单版本号无效")?;
+            if !version.pre.is_empty() {
+                return Ok(None);
+            }
+            let asset = manifest
+                .platforms
+                .remove(platform)
+                .ok_or("更新清单缺少当前平台的安装包")?;
+            asset.validate()?;
+            Ok(Some((version, manifest, asset)))
+        };
+        let selected = if let Some(root) = root {
+            let url = format!("{root}/updates/latest.json");
+            let (github, mirrored) = tokio::join!(load(MANIFEST), load(&url));
+            match (github, mirrored) {
+                (Ok(Some(g)), Ok(Some(m))) if m.0.cmp_precedence(&g.0).is_gt() => Some(m),
+                (Ok(Some(g)), _) => Some(g),
+                (_, Ok(Some(m))) => Some(m),
+                (g, _) => g?,
+            }
+        } else {
+            load(MANIFEST).await?
+        };
+        let Some((version, manifest, mut asset)) = selected else {
             return Ok(());
-        }
-        let mut asset = manifest
-            .platforms
-            .remove(platform)
-            .ok_or("更新清单缺少当前平台的安装包")?;
-        asset.validate()?;
+        };
+        asset.mirror_url =
+            root.map(|base| format!("{base}/updates/download/{}", &asset.url[PREFIX.len()..]));
         asset.version = manifest.version.clone();
         info.latest = Some(manifest.version);
         info.notes = manifest.notes;
@@ -336,10 +378,32 @@ async fn download_with(
     mut progress: impl FnMut(Progress),
     get: impl AsyncFn(&str, Duration) -> Result<Response, String>,
 ) -> Result<Verified, String> {
+    if let Some(url) = &asset.mirror_url {
+        if let Ok(verified) = download_from(asset, url, key, tmp, &mut progress, &get).await {
+            return Ok(verified);
+        }
+        // 等待 GitHub 响应时也要清掉镜像的进度和验签状态。
+        progress(Progress {
+            stage: "download",
+            downloaded: 0,
+            total: None,
+        });
+    }
+    download_from(asset, &asset.url, key, tmp, progress, &get).await
+}
+
+async fn download_from(
+    asset: &Asset,
+    url: &str,
+    key: &str,
+    tmp: &Path,
+    mut progress: impl FnMut(Progress),
+    get: &impl AsyncFn(&str, Duration) -> Result<Response, String>,
+) -> Result<Verified, String> {
     let key = public_key(key)?;
     let sig = asset.validate()?;
     let version = asset.version.clone();
-    let response = get(&asset.url, Duration::from_secs(600)).await?;
+    let response = successful(get(url, Duration::from_secs(600)).await?, url)?;
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {

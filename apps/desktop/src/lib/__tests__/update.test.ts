@@ -61,6 +61,20 @@ describe("安装前重新检查版本", () => {
     state.destroy();
   });
 
+  it("检查和安装时分别读取当前同步地址，切换到本地后不再传镜像", async () => {
+    const driver = createMockUpdateDriver({ scene: "available", stepDelayMs: 0 });
+    const updateCheck = vi.fn(driver.updateCheck);
+    const updateInstall = vi.fn(driver.updateInstall);
+    let mirror: string | null = "https://vault.example.com";
+    const state = new UpdateState({ appVersion: async () => "0.1.1", updateCheck, updateInstall }, null, () => mirror);
+    await state.check();
+    expect(updateCheck).toHaveBeenCalledWith(mirror);
+    mirror = null;
+    expect((await state.install("0.2.0")).ok).toBe(true);
+    expect(updateInstall).toHaveBeenCalledWith("0.2.0", null, expect.any(Function), expect.any(Function));
+    state.destroy();
+  });
+
   it("正在检查时不能安装上一次查到的版本", async () => {
     const driver = createMockUpdateDriver({ scene: "available" });
     const updateInstall = vi.fn(async () => {});
@@ -344,7 +358,7 @@ describe("假数据更新驱动 (createMockUpdateDriver)", () => {
     await expect(driver.updateInstall("0.1.9")).rejects.toThrow(/^发现的新版本已变化/);
 
     const events: UpdateProgress[] = [];
-    await driver.updateInstall("0.2.0", (p) => events.push({ ...p }));
+    await driver.updateInstall("0.2.0", null, (p) => events.push({ ...p }));
     expect(events.some((e) => e.stage === "download" && e.downloaded > 0)).toBe(true);
     expect(events.some((e) => e.stage === "verify")).toBe(true);
     expect(events.at(-1)?.stage).toBe("install");
@@ -366,7 +380,7 @@ describe("假数据更新驱动 (createMockUpdateDriver)", () => {
     expect(second.notes).toContain("0.2.1");
 
     const stages: string[] = [];
-    await driver.updateInstall("0.2.1", (p) => stages.push(p.stage));
+    await driver.updateInstall("0.2.1", null, (p) => stages.push(p.stage));
     expect(stages.at(-1)).toBe("install");
   });
 
@@ -393,7 +407,7 @@ describe("假数据更新驱动 (createMockUpdateDriver)", () => {
     expect(info.latest).toBe("0.2.0");
 
     const stages: string[] = [];
-    await expect(driver.updateInstall("0.2.0", (p) => stages.push(p.stage))).rejects.toThrow(
+    await expect(driver.updateInstall("0.2.0", null, (p) => stages.push(p.stage))).rejects.toThrow(
       "签名验证失败，已停止安装"
     );
     expect(stages).toContain("download");
@@ -415,6 +429,7 @@ describe("假数据更新驱动 (createMockUpdateDriver)", () => {
     const warnings: string[] = [];
     await driver.updateInstall(
       "0.2.0",
+      null,
       (p) => stages.push(p.stage),
       (w) => warnings.push(w)
     );

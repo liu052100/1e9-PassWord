@@ -60,7 +60,8 @@ export class UpdateState {
 
   constructor(
     private readonly bridge: Pick<DesktopBridge, "appVersion" | "updateCheck" | "updateInstall">,
-    storage: StorageLike | null = safeLocalStorage()
+    storage: StorageLike | null = safeLocalStorage(),
+    private readonly mirror: () => string | null = () => null
   ) {
     this.storage = storage;
     this.autoCheck = readAutoCheck(storage);
@@ -113,7 +114,7 @@ export class UpdateState {
     }
     if (!silent) this.checkError = null;
     try {
-      const res = await this.bridge.updateCheck();
+      const res = await this.bridge.updateCheck(this.mirror());
       if (mine !== this.checkSeq || this.installing) return this.info;
       this.info = res;
       if (res.current) this.currentVersion = res.current;
@@ -151,6 +152,7 @@ export class UpdateState {
     try {
       await this.bridge.updateInstall(
         expectedVersion,
+        this.mirror(),
         (p) => {
           this.progress = p;
           this.installStage = p.stage;

@@ -304,7 +304,7 @@ mod tauri_commands {
     #[tokio::test]
     async fn update_guard_excludes_checks_and_installs_and_allows_retry() {
         let guard = UpdateGuard::acquire().unwrap();
-        assert_eq!(update_check().await.err().as_deref(), Some("正在更新"));
+        assert_eq!(update_check(None).await.err().as_deref(), Some("正在更新"));
         assert_eq!(UpdateGuard::acquire().err().as_deref(), Some("正在更新"));
         drop(guard);
         assert!(UpdateGuard::acquire().is_ok());
@@ -317,19 +317,20 @@ mod tauri_commands {
     }
 
     #[tauri::command]
-    pub async fn update_check() -> Result<pw_update::UpdateInfo, String> {
+    pub async fn update_check(mirror: Option<String>) -> Result<pw_update::UpdateInfo, String> {
         let _guard = UpdateGuard::acquire()?;
-        Ok(pw_update::check(env!("CARGO_PKG_VERSION")).await)
+        Ok(pw_update::check(env!("CARGO_PKG_VERSION"), mirror.as_deref()).await)
     }
 
     #[tauri::command]
     pub async fn update_install(
         app: tauri::AppHandle,
         expected_version: String,
+        mirror: Option<String>,
     ) -> Result<(), String> {
         let _guard = UpdateGuard::acquire()?;
         pw_update::require_public_key()?;
-        let info = pw_update::check(env!("CARGO_PKG_VERSION")).await;
+        let info = pw_update::check(env!("CARGO_PKG_VERSION"), mirror.as_deref()).await;
         let asset = info.confirmed_asset(&expected_version)?;
         let notify = app.clone();
         let progress = move |event| {
