@@ -828,7 +828,7 @@ impl Agent {
         let epoch = self.epoch();
         let (mut account, sk, device_id) = self.load_identity()?;
         let mut res = Self::derive_identity(&account, &password, &sk).await;
-        if res.is_err() && self.mode() == Some(Mode::Sync) {
+        if self.mode() == Some(Mode::Sync) {
             // 可能别的设备改了主密码：从服务端取最新钥匙包再试一次
             if let Ok(remote) = self.remote() {
                 if let Ok(fresh) = remote.account().await {
@@ -1062,9 +1062,24 @@ impl Agent {
                 title: it.title.clone(),
                 updated_at: it.updated_at,
                 updated_by_device: it.updated_by_device,
-                device_name: (it.updated_by_device == u.device_id)
-                    .then(|| own_name.clone())
-                    .flatten(),
+                device_name: if it.updated_by_device == u.device_id {
+                    own_name.clone()
+                } else {
+                    u.shares
+                        .owned
+                        .iter()
+                        .flat_map(|g| &g.members)
+                        .find(|m| m.member_id == it.updated_by_device)
+                        .map(|m| m.member_name.clone())
+                        .or_else(|| {
+                            u.shares
+                                .links
+                                .values()
+                                .find(|c| c.link.member_id == it.updated_by_device)
+                                .map(|c| c.link.member_name.clone())
+                        })
+                        .or_else(|| Some(it.updated_by_device.to_string()))
+                },
                 trashed: it.trashed,
             })
             .collect();
@@ -2351,8 +2366,13 @@ impl Agent {
         if self.mode() == Some(Mode::Sync) {
             self.refresh_keyset(self.remote()?.as_ref()).await?;
         }
-        let (account, sk) =
-            self.with_state(|u| Ok((u.account.clone(), (**u.secret_key).clone())))?;
+        let (account, sk, signed) = self.with_state(|u| {
+            Ok((
+                u.account.clone(),
+                (**u.secret_key).clone(),
+                u.owner.is_some(),
+            ))
+        })?;
         let kdf = self.cfg.kdf;
         let mut rng = std::mem::replace(
             &mut *lock(&self.rng),
@@ -2368,6 +2388,16 @@ impl Agent {
                 kdf,
                 &mut rng,
             );
+            let res = res.map_err(AgentError::from).and_then(|change| {
+                if !signed
+                    && pw_core::share::unlock_identity(&change.info, r.new_password.expose(), &sk)?
+                        .owner_sign
+                        .is_some()
+                {
+                    return Err(crate::sharing::reunlock());
+                }
+                Ok(change)
+            });
             (res, rng)
         })
         .await
@@ -2468,7 +2498,11 @@ impl Agent {
                         "导入目标分组重名，请先改名",
                     ));
                 }
-                let gid = match u.group_by_name(&g.group.name) {
+                let gid = match u
+                    .groups
+                    .iter()
+                    .find_map(|(id, v)| (v.group.name == g.group.name).then_some(*id))
+                {
                     Some(existing) => existing,
                     None => u.create_group(store, pending, g.group, now, rng)?.0,
                 };
@@ -2678,6 +2712,7 @@ impl Agent {
                 store.meta_del(meta::TOKEN)?;
                 store.meta_del(meta::SERVER_URL)?;
                 store.meta_del(meta::CURSOR)?;
+                store.meta_del("share_v1")?;
                 store.meta_del(meta::LAST_SYNC)?;
                 store.clear_pending()?;
                 store.meta_set(meta::MODE, "local")

@@ -317,17 +317,31 @@ fn apply(
                     }
                 }
                 Kind::Item => {
-                    let it = open_with_history(db, acct, &keys, &r)?;
                     if c.purged {
-                        if !it.permits_purge(a.now()) {
-                            return Err(rollback());
-                        }
                         let key = key_record_id(c.record_id);
                         let pair = page
                             .changes
                             .iter()
                             .find(|p| p.purged && p.record_id == key && p.kind == Kind::ItemKey)
                             .ok_or_else(rollback)?;
+                        let tomb = keys
+                            .iter()
+                            .rev()
+                            .find_map(|gk| {
+                                let ik = unwrap_item_key(
+                                    gk,
+                                    acct,
+                                    g,
+                                    c.record_id,
+                                    pair.ciphertext.as_bytes(),
+                                )
+                                .ok()?;
+                                open_item(&ik, acct, g, c.record_id, r.version, &r.ciphertext).ok()
+                            })
+                            .ok_or_else(rollback)?;
+                        if !tomb.permits_purge(a.now()) || !pair.trashed || !c.trashed {
+                            return Err(rollback());
+                        }
                         db.drain_pending(c.record_id)?;
                         db.drain_pending(key)?;
                         db.purge_record(c.record_id, c.version)?;
@@ -335,6 +349,7 @@ fn apply(
                         stash.remove(&c.record_id);
                         continue;
                     }
+                    let it = open_with_history(db, acct, &keys, &r)?;
                     if it.trashed != r.trashed || it.blob_ids() != r.blob_ids || it.purged {
                         return Err(rollback());
                     }
@@ -510,7 +525,8 @@ impl Agent {
                 continue;
             };
             let g = l.group_id;
-            if u.shares.links.values().any(|c| c.status.link_id == id) {
+            if let Some(c) = u.shares.links.values_mut().find(|c| c.status.link_id == id) {
+                c.status.local_only = main.meta_get(&format!("local:{id}"))?.is_some();
                 continue;
             }
             if u.groups.contains_key(&g) || u.shares.links.contains_key(&g) {
@@ -608,6 +624,9 @@ impl Agent {
             gate: Default::default(),
         };
         let v = apply(self, u, &cache, &resp, files)?.ok_or_else(rollback)?;
+        cache
+            .db
+            .meta_set_time("invite_expires", p.context.expires_at)?;
         let db = lock(&self.store);
         db.atomic(|| {
             save_link(u, &db, id, &ShareLink::Active(link), self, false)?;

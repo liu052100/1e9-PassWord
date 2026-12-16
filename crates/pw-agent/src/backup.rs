@@ -495,6 +495,9 @@ impl Agent {
                 }
                 for key in [
                     meta::TOKEN,
+                    "owner_pub",
+                    "owned_shared",
+                    "share_v1",
                     meta::SERVER_URL,
                     meta::CURSOR,
                     meta::LAST_SYNC,

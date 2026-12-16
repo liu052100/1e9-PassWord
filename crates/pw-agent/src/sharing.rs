@@ -27,6 +27,7 @@ pub(crate) mod owner;
 #[derive(Default)]
 pub(crate) struct Shares {
     pub owned: Vec<OwnedShare>,
+    pub known: HashMap<Uuid, bool>,
     pub links: HashMap<Uuid, member::Cache>,
     previews: HashMap<Uuid, join::Preview>,
 }
@@ -87,8 +88,22 @@ fn shared(g: &OwnedShare) -> bool {
         || g.members.iter().any(|m| m.status == MemberStatus::Active)
 }
 impl Unlocked {
+    pub fn remember_shares(&mut self, db: &Store, groups: Vec<OwnedShare>) -> AgentResult<()> {
+        let known = groups
+            .iter()
+            .filter(|g| shared(g))
+            .map(|g| (g.group_id, g.rotation_id.is_some()))
+            .collect::<HashMap<_, _>>();
+        if known != self.shares.known {
+            db.meta_set_json("owned_shared", &known)?;
+            self.shares.known = known;
+        }
+        self.shares.owned = groups;
+        Ok(())
+    }
     pub fn shared(&self, g: Uuid) -> bool {
         self.shares.links.contains_key(&g)
+            || self.shares.known.contains_key(&g)
             || self
                 .shares
                 .owned
@@ -124,11 +139,12 @@ impl Unlocked {
                 return Err(conflict());
             }
         }
-        if self
-            .shares
-            .owned
-            .iter()
-            .any(|s| s.group_id == g && s.rotation_id.is_some())
+        if self.shares.known.get(&g) == Some(&true)
+            || self
+                .shares
+                .owned
+                .iter()
+                .any(|s| s.group_id == g && s.rotation_id.is_some())
         {
             return Err(rotating());
         }
@@ -224,6 +240,11 @@ pub(crate) fn validate_record(
         Kind::ShareLink => {
             if c.group_id != c.record_id {
                 return Err(rollback());
+            }
+            if c.version == 2 && db.meta_get(&format!("forced:{}", c.record_id))?.is_some() {
+                let local = latest(db, c.record_id)?;
+                open_link(&u.amk, u.account_id(), c.record_id, 2, &local.ciphertext)
+                    .map_err(|_| rollback())?;
             }
             open_link(
                 &u.amk,

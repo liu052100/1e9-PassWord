@@ -74,17 +74,7 @@ impl Agent {
                 }
                 it.ai_readable &= s.item.ai_readable;
                 u.check_item(dest, None, &it)?;
-                for a in &mut it.attachments {
-                    let data = u
-                        .database(main, src)
-                        .blob(a.blob_id)?
-                        .ok_or_else(|| AgentError::not_found("原附件尚未同步"))?;
-                    let plain = open_attachment(&a.key, u.account_for(src), a.blob_id, &data)?;
-                    a.key = AttachmentKey::generate(rng);
-                    a.blob_id = new_id(rng);
-                    let ct = seal_attachment(&a.key, u.account_for(dest), a.blob_id, &plain, rng)?;
-                    u.database(main, dest).put_blob(a.blob_id, &ct, false)?;
-                }
+                reencrypt(u, main, rng, src, dest, &mut it)?;
                 crate::ssh::fill_ssh_public_fields(&mut it, rng);
                 let saved = u.create_item(main, pending, dest, it, now, rng)?;
                 main.meta_set_json(&marker, &(version, &saved))?;
@@ -135,5 +125,158 @@ impl Agent {
         }
         lock(&self.store).meta_del(&marker)?;
         Ok(Some(saved))
+    }
+}
+
+fn reencrypt(
+    u: &Unlocked,
+    main: &Store,
+    rng: &mut crate::vault::AgentRng,
+    src: Uuid,
+    dest: Uuid,
+    it: &mut Item,
+) -> AgentResult<()> {
+    for a in &mut it.attachments {
+        let data = u
+            .database(main, src)
+            .blob(a.blob_id)?
+            .ok_or_else(|| AgentError::not_found("原附件尚未同步"))?;
+        let plain = open_attachment(&a.key, u.account_for(src), a.blob_id, &data)?;
+        a.key = AttachmentKey::generate(rng);
+        a.blob_id = new_id(rng);
+        let ct = seal_attachment(&a.key, u.account_for(dest), a.blob_id, &plain, rng)?;
+        u.database(main, dest).put_blob(a.blob_id, &ct, false)?;
+    }
+
+    Ok(())
+}
+
+impl Agent {
+    // 原地移动尚未发出时，两端可能已经由其他设备开启共享。
+    pub(crate) fn convert_moves(&self) -> AgentResult<()> {
+        let mut st = lock(&self.state);
+        let u = st.as_mut().ok_or_else(AgentError::locked)?;
+        if !u.shares.owned.iter().any(shared) {
+            return Ok(());
+        }
+        let db = lock(&self.store);
+        let mut rng = lock(&self.rng);
+        let now = self.now();
+        let result = db.atomic(|| {
+            let mut moves = db
+                .meta_json::<BTreeMap<Uuid, (u64, Uuid)>>("converted")?
+                .unwrap_or_default();
+            for r in db
+                .pending()?
+                .into_iter()
+                .filter(|r| r.kind == Kind::Item && r.version > 1)
+            {
+                let id = r.record_id;
+                let Some(prev) = db.version(id, r.version - 1)? else {
+                    continue;
+                };
+                let src = prev.group_id;
+                let dest = r.group_id;
+                if src == dest || !u.shared(src) && !u.shared(dest) {
+                    continue;
+                }
+                if u.check_write(src).is_err() || u.check_write(dest).is_err() {
+                    continue;
+                }
+                let mut item = u.open_item_row(&db, &r)?;
+                let tail = db.drain_pending(id)?;
+                let split = tail
+                    .iter()
+                    .position(|v| v.version == r.version)
+                    .ok_or_else(conflict)?;
+                if tail[split..].iter().any(|v| v.group_id != dest) {
+                    return Err(conflict());
+                }
+                let wraps = db.drain_pending(key_record_id(id))?;
+                let moved = wraps
+                    .iter()
+                    .position(|w| w.group_id == dest)
+                    .ok_or_else(conflict)?;
+                db.add_rows(&wraps[..moved], true)?;
+                db.add_rows(&tail[..split], true)?;
+                u.reload(&db)?;
+                let before = u.item(id)?;
+                if before.item.sensitivity == Sensitivity::High {
+                    item.sensitivity = Sensitivity::High
+                }
+                item.ai_readable &= before.item.ai_readable;
+                reencrypt(u, &db, &mut rng, src, dest, &mut item)?;
+                let saved = u.create_item(&db, true, dest, item.clone(), now, &mut rng)?;
+                let mut blobs: HashMap<_, _> = u
+                    .open_item_row(&db, &r)?
+                    .attachments
+                    .into_iter()
+                    .map(|a| a.blob_id)
+                    .zip(item.attachments)
+                    .collect();
+                for later in &tail[split + 1..] {
+                    let mut next = u.open_item_row(&db, later)?;
+                    for a in &mut next.attachments {
+                        if let Some(copy) = blobs.get(&a.blob_id) {
+                            *a = copy.clone();
+                            continue;
+                        }
+                        let old = a.blob_id;
+                        let data = db.blob(old)?.ok_or_else(rollback)?;
+                        let plain = open_attachment(&a.key, u.account_id(), old, &data)?;
+                        a.key = AttachmentKey::generate(&mut *rng);
+                        a.blob_id = new_id(&mut *rng);
+                        db.put_blob(
+                            a.blob_id,
+                            &seal_attachment(&a.key, u.account_id(), a.blob_id, &plain, &mut *rng)?,
+                            false,
+                        )?;
+                        blobs.insert(old, a.clone());
+                    }
+                    u.write_item(&db, true, saved.item_id, next, dest, now, &mut rng)?;
+                }
+                moves.insert(id, (prev.version, saved.item_id));
+            }
+            if !moves.is_empty() {
+                db.meta_set_json("converted", &moves)?
+            }
+            Ok(())
+        });
+        if result.is_err() {
+            u.reload(&db)?
+        }
+        result
+    }
+    pub(crate) fn finish_converted(&self) -> AgentResult<bool> {
+        let Some(mut moves) =
+            lock(&self.store).meta_json::<BTreeMap<Uuid, (u64, Uuid)>>("converted")?
+        else {
+            return Ok(false);
+        };
+        self.write(|u, db, rng, now, _| {
+            let mut changed = false;
+            for (&id, &(version, target)) in &moves.clone() {
+                let target = latest(db, target)?;
+                if db.is_pending(target.record_id, target.version)? {
+                    continue;
+                }
+                let source = u.item(id)?;
+                if source.version != version || source.item.trashed {
+                    return Err(incomplete());
+                }
+                let mut item = source.item.clone();
+                item.trashed = true;
+                item.touch(now, u.device_id);
+                u.write_item(db, true, id, item, source.group_id, now, rng)?;
+                moves.remove(&id);
+                changed = true;
+            }
+            if moves.is_empty() {
+                db.meta_del("converted")?
+            } else {
+                db.meta_set_json("converted", &moves)?
+            }
+            Ok(changed)
+        })
     }
 }

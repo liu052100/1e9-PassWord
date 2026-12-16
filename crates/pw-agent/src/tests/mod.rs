@@ -330,6 +330,7 @@ pub(crate) fn expect_denied(r: Response, reason: DeniedReason) -> Denied {
 
 /// 一个真 pw-server（127.0.0.1 随机端口）。
 pub(crate) struct TestServer {
+    pub fault: Arc<ShareFault>,
     pub url: String,
     pub server: pw_server::Server,
     /// 服务端时钟（测回收站自动清理）
@@ -356,8 +357,13 @@ impl TestServer {
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
+        let fault = Arc::new(ShareFault::default());
+        let injected = fault.clone();
         let app = server
             .router()
+            .layer(axum::middleware::from_fn(move |r, n| {
+                share_failure(injected.clone(), r, n)
+            }))
             .into_make_service_with_connect_info::<SocketAddr>();
         let task = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
@@ -365,6 +371,7 @@ impl TestServer {
         Self {
             url,
             server,
+            fault,
             clock,
             task,
             _dir: dir,
@@ -435,4 +442,55 @@ pub(crate) async fn join(dev: &Dev, approver: &Dev, srv: &TestServer, secret_key
     let s = dev.status().await;
     assert_eq!(s.mode, Some(Mode::Sync));
     assert!(!s.locked);
+}
+
+#[derive(Default)]
+pub(crate) struct ShareFault {
+    pub legacy: std::sync::atomic::AtomicBool,
+    pub stage: std::sync::atomic::AtomicUsize,
+    pub staged: std::sync::Mutex<Vec<String>>,
+    pub deny: std::sync::atomic::AtomicBool,
+    pub tamper: std::sync::atomic::AtomicBool,
+    pub reject_write: std::sync::atomic::AtomicBool,
+}
+async fn share_failure(
+    f: Arc<ShareFault>,
+    r: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::{http::StatusCode, response::IntoResponse};
+    use std::sync::atomic::Ordering::SeqCst;
+    let path = r.uri().path();
+    if path == "/v1/health" && f.legacy.load(SeqCst) {
+        let mut res = next.run(r).await;
+        res.headers_mut().remove("X-PW-Features");
+        return res;
+    }
+    if path.contains("/batches/") && path.contains("/records/") {
+        f.staged.lock().unwrap().push(path.into());
+        if f.stage.try_update(SeqCst, SeqCst, |x| x.checked_sub(1)) == Ok(1) {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    }
+    if path.starts_with("/v1/shared/records/") && f.reject_write.load(SeqCst) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if path == "/v1/shared/changes" {
+        if f.deny.load(SeqCst) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        if f.tamper.load(SeqCst) {
+            let resp = next.run(r).await;
+            let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            let mut p: pw_proto::api::SharedChangesResponse =
+                serde_json::from_slice(&body).unwrap();
+            if let Some(c) = p.page.changes.last_mut() {
+                c.version += 1;
+            }
+            return axum::Json(p).into_response();
+        }
+    }
+    next.run(r).await
 }

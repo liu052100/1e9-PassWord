@@ -178,6 +178,7 @@ impl Unlocked {
         } else if store.meta_get("owner_pub")?.is_some() {
             return Err(crate::sharing::rollback());
         }
+        u.shares.known = store.meta_json("owned_shared")?.unwrap_or_default();
         u.reload(store)?;
         Ok(u)
     }
@@ -556,12 +557,8 @@ impl Unlocked {
         db.versions(key_record_id(g))?
             .into_iter()
             .map(|v| {
-                Ok(unwrap_group_key(
-                    &self.amk,
-                    self.account_id(),
-                    g,
-                    &v.ciphertext,
-                )?)
+                unwrap_group_key(&self.amk, self.account_id(), g, &v.ciphertext)
+                    .map_err(|_| crate::sharing::rollback())
             })
             .collect()
     }
@@ -700,13 +697,18 @@ impl Unlocked {
         }
         let st = self.item(id)?;
         let gk = &self.group(group_id)?.gk;
-        let v = next_version(latest.map(|r| r.version).unwrap_or(0))?;
+        let v = next_version(latest.as_ref().map(|r| r.version).unwrap_or(0))?;
+        let ciphertext = if let Some(row) = latest.filter(|r| r.group_id == group_id) {
+            row.ciphertext
+        } else {
+            wrap_item_key(gk, self.account_id(), group_id, id, &st.ik, rng)
+        };
         let row = VersionRow {
             record_id: key_rec,
             version: v,
             kind: RecordKind::ItemKey,
             group_id,
-            ciphertext: wrap_item_key(gk, self.account_id(), group_id, id, &st.ik, rng),
+            ciphertext,
             trashed,
             device_id: Some(self.device_id),
             created_at: now,

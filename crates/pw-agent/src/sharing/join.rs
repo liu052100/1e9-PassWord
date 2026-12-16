@@ -245,6 +245,25 @@ impl Agent {
         initial: bool,
     ) -> AgentResult<ShareJoinState> {
         let epoch = self.epoch();
+        // 后台轮询可能先完成批准，窗口仍会用原申请编号查询。
+        if let Some(approved) = self.with_state(|u| {
+            let Some(c) = u.shares.links.values().find(|c| c.status.link_id == id) else {
+                return Ok(None);
+            };
+            let Some(expires_at) = c.db.meta_time("invite_expires")? else {
+                return Ok(None);
+            };
+            Ok(Some(ShareJoinState {
+                join_id: id,
+                status: Status::Approved { link_id: id },
+                owner_name: c.link.owner_name.clone(),
+                group_name: u.group(c.link.group_id)?.group.name.clone(),
+                role: c.link.initial_role,
+                expires_at,
+            }))
+        })? {
+            return Ok(approved);
+        }
         let mut p = self.with_state(|u| {
             let db = lock(&self.store);
             let data = db

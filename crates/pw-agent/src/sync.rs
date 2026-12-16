@@ -59,24 +59,26 @@ fn tamper(id: Uuid, why: &str) -> AgentError {
 impl Agent {
     /// 立即同步一轮。
     pub async fn sync_now(&self) -> AgentResult<SyncResult> {
-        if self.is_unlocked() {
-            self.sync_members().await;
-            if self.mode() == Some(Mode::Local) && self.has_links()? {
-                return Ok(SyncResult {
-                    pulled: 0,
-                    pushed: 0,
-                    at: self.now(),
-                });
-            }
-        }
-        if self.mode() != Some(Mode::Sync) {
-            return Err(AgentError::wrong_mode("本地模式不需要同步"));
-        }
         if !self.is_unlocked() {
             return Err(AgentError::locked());
         }
-        let _g = self.sync_gate.lock().await;
-        self.sync_guarded().await
+        if self.mode() != Some(Mode::Sync) {
+            if !self.has_links()? {
+                return Err(AgentError::wrong_mode("本地模式不需要同步"));
+            }
+            self.sync_members().await;
+            return Ok(SyncResult {
+                pulled: 0,
+                pushed: 0,
+                at: self.now(),
+            });
+        }
+        let result = {
+            let _g = self.sync_gate.lock().await;
+            self.sync_guarded().await
+        };
+        self.sync_members().await;
+        result
     }
     pub(crate) async fn sync_guarded(&self) -> AgentResult<SyncResult> {
         let res = self.sync_inner().await;
@@ -104,12 +106,12 @@ impl Agent {
                 lock(&self.state)
                     .as_mut()
                     .ok_or_else(AgentError::locked)?
-                    .shares
-                    .owned = groups;
+                    .remember_shares(&lock(&self.store), groups)?;
+                self.convert_moves()?;
             }
             let (n, conflict) = self.push(remote.as_ref(), modern).await?;
             pushed += n;
-            if !conflict {
+            if !self.finish_converted()? && !conflict {
                 break;
             }
             if round == MAX_ROUNDS {
@@ -261,6 +263,42 @@ impl Agent {
                             crate::sharing::validate_record(u, &store, c, groups)?;
                         }
                     }
+                    if changed {
+                        for change in resp
+                            .changes
+                            .iter()
+                            .filter(|c| c.kind == RecordKind::GroupKey && c.version > 1)
+                        {
+                            let g = change.group_id;
+                            let keys = u.group_keys(&store, g)?;
+                            for row in store
+                                .pending()?
+                                .into_iter()
+                                .filter(|r| r.group_id == g && r.kind == RecordKind::Item)
+                            {
+                                let key = key_record_id(row.record_id);
+                                let mut wrappers = store.drain_pending(key)?;
+                                if wrappers.is_empty() {
+                                    continue;
+                                }
+                                let mut rng = lock(&self.rng);
+                                let data = pw_core::keys::wrap_item_key(
+                                    keys.last().ok_or_else(crate::sharing::rollback)?,
+                                    u.account_id(),
+                                    g,
+                                    row.record_id,
+                                    &u.item(row.record_id)?.ik,
+                                    &mut *rng,
+                                );
+                                for w in &mut wrappers {
+                                    if w.group_id == g {
+                                        w.ciphertext = data.clone();
+                                    }
+                                }
+                                store.add_rows(&wrappers, true)?;
+                            }
+                        }
+                    }
                     let now = self.now();
                     if resp.changes.iter().any(|c| c.purged) {
                         u.reload(&store)?;
@@ -381,6 +419,14 @@ impl Agent {
         let mut error = None;
         let mut retry = false;
         for row in rows {
+            if !modern && row.kind == RecordKind::ShareLink {
+                let db = lock(&self.store);
+                db.atomic(|| {
+                    db.meta_set(&format!("local:{}", row.record_id), "1")?;
+                    db.mark_pushed(row.record_id, row.version)
+                })?;
+                continue;
+            }
             if modern && row.kind == RecordKind::ItemKey || blocked.contains(&row.group_id) {
                 continue;
             }
@@ -393,6 +439,15 @@ impl Agent {
                 })?
             {
                 continue;
+            }
+            if modern && row.kind == RecordKind::Item && row.version > 1 {
+                let prev = lock(&self.store).version(row.record_id, row.version - 1)?;
+                if let Some(prev) = prev.filter(|p| p.group_id != row.group_id) {
+                    if self.with_state(|u| Ok(u.shared(prev.group_id) || u.shared(row.group_id)))? {
+                        blocked.insert(row.group_id);
+                        continue;
+                    }
+                }
             }
             for b in &row.blob_ids {
                 if uploaded.contains(b) || lock(&self.store).blob_uploaded(*b)? {
@@ -431,6 +486,9 @@ impl Agent {
             match remote.put_version(row.record_id, &req).await {
                 Ok(_) => {
                     acknowledge(&lock(&self.store), &row, &req)?;
+                    if row.kind == RecordKind::ShareLink {
+                        lock(&self.store).meta_del(&format!("local:{}", row.record_id))?;
+                    }
                     pushed += 1;
                 }
                 Err(RemoteError::VersionConflict(cur)) => {
@@ -573,6 +631,15 @@ pub(crate) fn check_page(
         match store.version(c.record_id, c.version)? {
             Some(local) => {
                 let pending = store.is_pending(c.record_id, c.version)?;
+                // 强退和其他设备正常退出各自随机封装，第二版必须都能解成 left。
+                if c.kind == RecordKind::ShareLink
+                    && c.version == 2
+                    && store
+                        .meta_get(&format!("forced:{}", c.record_id))?
+                        .is_some()
+                {
+                    continue;
+                }
                 if !pending && !same_content(&local, c) {
                     return Err(rollback(format!(
                         "服务端给的记录 {} 第 {} 版和本机已确认的内容不同：可能被调包或回滚",
@@ -614,15 +681,6 @@ fn resolve_conflicts(
 ) -> AgentResult<()> {
     let now = agent.now();
     let mut rng = lock(&agent.rng);
-    // 先补回离线换组的所有包装，之后再按最终胜者对齐钥匙。
-    for (id, rows) in &stash {
-        for row in rows.iter().filter(|r| r.kind == RecordKind::ItemKey) {
-            let mut row = row.clone();
-            row.version =
-                pw_core::record::next_version(store.latest(*id)?.map_or(0, |v| v.version))?;
-            store.add_rows(&[row], true)?;
-        }
-    }
     for (id, rows) in stash {
         let Some(last) = rows.last() else { continue };
         let Some(server) = store.latest(id)? else {
@@ -634,17 +692,37 @@ fn resolve_conflicts(
                     .open_item_row(store, &server)
                     .map_err(|_| rollback("服务端条目缺少钥匙或无法解密".into()))?;
                 let local = u.open_item_row(store, last)?;
+                store.drain_pending(key_record_id(id))?;
                 for row in &rows {
                     let item = u.open_item_row(store, row)?;
+                    u.reconcile_item_key(
+                        store,
+                        true,
+                        id,
+                        row.group_id,
+                        item.trashed,
+                        now,
+                        &mut rng,
+                    )?;
                     u.put_item_raw(store, true, id, &item, row.group_id, now, &mut rng)?;
                 }
-                let (group, trash) = if pick_item_winner(&local, &remote) == Side::Remote {
+                let mut order = remote.clone();
+                if order.updated_at > server.created_at + pw_core::chrono::Duration::minutes(5) {
+                    tracing::warn!("条目 {id} 修改时间异常，按服务端时间比较");
+                    order.updated_at = server.created_at;
+                }
+                if pick_item_winner(&local, &order) == Side::Remote {
+                    u.reconcile_item_key(
+                        store,
+                        true,
+                        id,
+                        server.group_id,
+                        remote.trashed,
+                        now,
+                        &mut rng,
+                    )?;
                     u.put_item_raw(store, true, id, &remote, server.group_id, now, &mut rng)?;
-                    (server.group_id, remote.trashed)
-                } else {
-                    (last.group_id, local.trashed)
-                };
-                u.reconcile_item_key(store, true, id, group, trash, now, &mut rng)?;
+                }
             }
             RecordKind::Group => {
                 let remote = u

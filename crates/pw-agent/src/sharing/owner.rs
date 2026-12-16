@@ -236,6 +236,7 @@ impl Agent {
         if enabled && db.meta_get("share_v1")?.is_none() {
             db.atomic(|| {
                 db.meta_set(meta::CURSOR, "0")?;
+                db.enqueue_local_links()?;
                 db.meta_set("share_v1", "1")
             })?;
         } else if !enabled && db.meta_get("share_v1")?.is_some() {
@@ -268,7 +269,7 @@ impl Agent {
         let u = st.as_mut().ok_or_else(AgentError::locked)?;
         let db = lock(&self.store);
         validate_owner(u, &db, &after)?;
-        u.shares.owned = after.clone();
+        u.remember_shares(&db, after.clone())?;
         for g in &after {
             if g.rotation_id.is_none() && g.members.iter().any(|m| m.status == MemberStatus::Active)
             {
@@ -623,9 +624,7 @@ impl Agent {
                 )
                 .await?;
             }
-            Request::ShareSetRole(ShareSetRoleRequest {
-                member_id, role: _, ..
-            })
+            Request::ShareSetRole(ShareSetRoleRequest { member_id, .. })
             | Request::ShareRemove(ShareMemberRequest { member_id, .. }) => {
                 let next = if let Request::ShareSetRole(s) = r {
                     Some(s.role)
@@ -724,6 +723,11 @@ fn clear_batch(db: &Store, id: Uuid) -> AgentResult<()> {
     }
     Ok(())
 }
+// 冻结点只包含已提交的版本。离线修改由拉取提交结果时的冲突处理重封。
+fn confirmed(db: &Store, id: Uuid) -> AgentResult<VersionRow> {
+    let v = db.record(id)?.ok_or_else(rollback)?.seen_max;
+    db.version(id, v)?.ok_or_else(rollback)
+}
 fn prepare(
     u: &Unlocked,
     db: &Store,
@@ -738,8 +742,8 @@ fn prepare(
         records: Vec::new(),
     };
     let mut add = |rid: Uuid, kind: Kind, data: Vec<u8>| -> AgentResult<()> {
-        let row = latest(db, rid)?;
-        if row.kind != kind || row.group_id != id || db.is_pending(rid, row.version)? {
+        let row = confirmed(db, rid)?;
+        if row.kind != kind || row.group_id != id {
             return Err(conflict());
         }
         batch.records.push((
@@ -777,7 +781,7 @@ fn prepare(
             add(mid, Kind::GroupShare, data)?;
         }
     }
-    let row = latest(db, id)?;
+    let row = confirmed(db, id)?;
     let plain = u.open_group_row(db, &row)?;
     let (gk, wrap, data) = rotate_group(&u.amk, account, id, row.version, &plain, rng)?;
     add(key_record_id(id), Kind::GroupKey, wrap)?;
@@ -793,10 +797,29 @@ fn prepare(
     add(id, Kind::Group, data)?;
     let mut items = db.records_of_kind(Kind::Item)?;
     items.sort_by_key(|r| r.record_id);
-    for rec in items.into_iter().filter(|r| r.group_id == id && !r.purged) {
+    for rec in items.into_iter().filter(|r| r.seen_max > 0 && !r.purged) {
         let rid = rec.record_id;
-        let row = latest(db, rid)?;
-        let item = match u.open_item_row(db, &row) {
+        let row = confirmed(db, rid)?;
+        if row.group_id != id {
+            continue;
+        }
+        let open = || -> AgentResult<Item> {
+            let wrap = confirmed(db, key_record_id(rid))?;
+            if wrap.group_id != id || wrap.trashed != row.trashed || wrap.kind != Kind::ItemKey {
+                return Err(rollback());
+            }
+            let ik = pw_core::keys::unwrap_item_key(
+                &u.group(id)?.gk,
+                account,
+                id,
+                rid,
+                &wrap.ciphertext,
+            )?;
+            let item =
+                pw_core::keys::open_item(&ik, account, id, rid, row.version, &row.ciphertext)?;
+            crate::vault::restrict(db, &row, item)
+        };
+        let item = match open() {
             Ok(item) if item.trashed == row.trashed && item.blob_ids() == row.blob_ids => item,
             _ => {
                 db.meta_set_json(&format!("blocked:{task}"), &rid)?;

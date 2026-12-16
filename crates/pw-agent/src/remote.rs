@@ -56,9 +56,11 @@ impl RemoteError {
 
     /// 由服务端的错误响应构造。
     pub fn from_response(status: u16, body: Option<ErrorResponse>) -> Self {
+        if status == 401 {
+            return RemoteError::Unauthorized;
+        }
         match body {
             Some(b) => match b.error.code {
-                ErrorCode::Unauthorized => RemoteError::Unauthorized,
                 ErrorCode::VersionConflict => RemoteError::VersionConflict(b.current_version),
                 code => RemoteError::Api {
                     status,
@@ -72,7 +74,6 @@ impl RemoteError {
                     devices: b.devices,
                 },
             },
-            None if status == 401 => RemoteError::Unauthorized,
             None => RemoteError::Api {
                 status,
                 code: ErrorCode::Internal,

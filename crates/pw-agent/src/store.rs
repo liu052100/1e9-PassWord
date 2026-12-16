@@ -514,12 +514,31 @@ impl Store {
         })
     }
 
+    pub(crate) fn enqueue_local_links(&self) -> AgentResult<()> {
+        for link in self.records_of_kind(RecordKind::ShareLink)? {
+            let id = link.record_id;
+            if link.latest == 1 && self.meta_get(&format!("local:{id}"))?.is_some() {
+                self.conn.execute(
+                    "UPDATE versions SET pending=1 WHERE record_id=?1 AND version=1",
+                    [id.to_string()],
+                )?;
+                self.conn.execute(
+                    "UPDATE records SET seen_max=0 WHERE record_id=?1",
+                    [id.to_string()],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// 全部版本标成“还没推上去”、附件标成“还没上传”（`server_connect` 用）。
     /// 墓碑不上传：新服务端从没有过这些条目，本机留着墓碑防它们被重新塞回来。
     pub fn mark_all_pending(&self) -> AgentResult<()> {
         self.conn.execute_batch(
             "UPDATE versions SET pending = 1
-               WHERE record_id NOT IN (SELECT record_id FROM records WHERE purged = 1);
+               WHERE record_id NOT IN (SELECT record_id FROM records WHERE purged = 1)
+               AND kind NOT IN ('group_share','share_invite')
+               AND NOT (kind='share_link' AND record_id IN (SELECT record_id FROM records WHERE latest=2));
              UPDATE records SET seen_max = 0 WHERE purged = 0;
              UPDATE blobs SET uploaded = 0;",
         )?;
