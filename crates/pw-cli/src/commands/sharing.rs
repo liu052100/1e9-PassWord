@@ -72,7 +72,7 @@ fn print_groups(l: &ShareList) {
             let status = match p.status {
                 PendingStatus::Ready => "待批准",
                 PendingStatus::WaitingReveal => "等待公布",
-                PendingStatus::RejectOnly => "错码已达五次，只能拒绝并重新邀请",
+                PendingStatus::RejectOnly => "申请校验失败或错码已达五次，只能拒绝并重新邀请",
             };
             println!(
                 "{status}  {}  {}  {}",
@@ -125,7 +125,7 @@ fn print_join(v: &ShareJoinState) {
         Rejected {} => println!("已拒绝"),
         Expired {} => println!("已过期"),
         Cancelled {} => println!("已取消"),
-        Failed {} => println!("请让主人拒绝待批准申请并重发邀请"),
+        Failed {} => println!("申请失败或无法核验，请重查状态或让主人拒绝后重新邀请"),
     }
 }
 async fn list(s: &Session) -> Result<ShareList> {

@@ -2495,22 +2495,7 @@ impl Agent {
             u.check_revision(&revision)?;
             let mut group_ids = Vec::with_capacity(bundle.groups.len());
             for g in bundle.groups {
-                if u.groups
-                    .values()
-                    .filter(|v| v.group.name == g.group.name)
-                    .count()
-                    > 1
-                {
-                    return Err(AgentError::new(
-                        LocalErrorCode::Ambiguous,
-                        "导入目标分组重名，请先改名",
-                    ));
-                }
-                let gid = match u
-                    .groups
-                    .iter()
-                    .find_map(|(id, v)| (v.group.name == g.group.name).then_some(*id))
-                {
+                let gid = match u.group_by_name(&g.group.name) {
                     Some(existing) => existing,
                     None => u.create_group(store, pending, g.group, now, rng)?.0,
                 };
@@ -2523,7 +2508,7 @@ impl Agent {
                         let blob_id = new_id(rng);
                         let key = AttachmentKey::generate(rng);
                         let ct = seal_attachment(&key, u.account_for(gid), blob_id, &a.data, rng)?;
-                        u.database(store, gid).put_blob(blob_id, &ct, false)?;
+                        store.put_blob(blob_id, &ct, false)?;
                         item.attachments.push(Attachment {
                             blob_id,
                             name: a.name,

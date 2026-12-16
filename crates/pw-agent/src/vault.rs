@@ -775,12 +775,18 @@ impl Unlocked {
             .map(|(id, _)| *id)
     }
 
-    /// 新条目默认放的分组：配置里的默认分组，否则名为“个人”的，否则第一个。
+    /// 默认只写自己的组，配置失效时优先“个人”，再取最小编号。
     pub fn default_group(&self, configured: Option<Uuid>) -> Option<Uuid> {
         configured
-            .filter(|id| self.groups.contains_key(id))
+            .filter(|id| self.groups.contains_key(id) && !self.shares.links.contains_key(id))
             .or_else(|| self.group_by_name(DEFAULT_GROUP_NAME))
-            .or_else(|| self.groups.keys().next().copied())
+            .or_else(|| {
+                self.groups
+                    .keys()
+                    .filter(|id| !self.shares.links.contains_key(id))
+                    .min()
+                    .copied()
+            })
     }
 }
 

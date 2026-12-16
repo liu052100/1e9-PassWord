@@ -784,8 +784,8 @@ impl Agent {
         self.check_epoch(epoch)?;
         let result = tokio::select! {
             _ = cancelled.changed() => return Err(AgentError::locked()),
-            r = tokio::time::timeout(std::time::Duration::from_secs(30), self.sync_cache(g, epoch)) =>
-                r.unwrap_or_else(|_| Err(AgentError::new(LocalErrorCode::ServerUnreachable, "共享同步超时")))
+            // HttpRemote 已逐请求限制超时，整轮可能有多页和多个附件。
+            r = self.sync_cache(g, epoch) => r,
         };
         if let Some(u) = lock(&self.state).as_mut() {
             if let Some(c) = u.shares.links.get_mut(&g) {

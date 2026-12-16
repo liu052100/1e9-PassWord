@@ -456,29 +456,49 @@ impl Agent {
                 }
             }
             for p in &g.pending {
-                let Some(v) =
-                    self.with_state(|u| verify_pending(u, &lock(&self.store), g.group_id, p))?
-                else {
-                    s.awaiting_invites.push(p.inv);
-                    continue;
+                let v = match self
+                    .with_state(|u| verify_pending(u, &lock(&self.store), g.group_id, p))
+                {
+                    Ok(Some(v)) => v,
+                    Ok(None) => {
+                        s.awaiting_invites.push(p.inv);
+                        continue;
+                    }
+                    Err(e) if e.code() == Some(&LocalErrorCode::RollbackDetected) => {
+                        tracing::warn!("申请 {} 校验失败，只允许拒绝", p.claim.member_id);
+                        s.pending.push(SharePending {
+                            member_id: p.claim.member_id,
+                            member_name: "申请校验失败".into(),
+                            role: p.role,
+                            expires_at: p.expires_at,
+                            status: PendingStatus::RejectOnly,
+                        });
+                        continue;
+                    }
+                    Err(e) => return Err(e),
                 };
                 let status = if v.failures >= 5 {
                     PendingStatus::RejectOnly
                 } else if p.reveal.is_some() {
                     PendingStatus::Ready
                 } else {
-                    match remote
-                        .http()?
-                        .ack(
-                            Method::PUT,
-                            &format!("{}/reveal", invite_path(p.inv)),
-                            Some(&v.request),
-                        )
-                        .await
-                    {
+                    let reveal = async {
+                        remote
+                            .http()?
+                            .ack(
+                                Method::PUT,
+                                &format!("{}/reveal", invite_path(p.inv)),
+                                Some(&v.request),
+                            )
+                            .await
+                    }
+                    .await;
+                    match reveal {
                         Ok(()) => PendingStatus::Ready,
-                        Err(RemoteError::Unreachable(_)) => PendingStatus::WaitingReveal,
-                        Err(e) => return Err(e.into()),
+                        Err(_) => {
+                            tracing::warn!("申请 {} 尚未公布，稍后重试", p.claim.member_id);
+                            PendingStatus::WaitingReveal
+                        }
                     }
                 };
                 s.pending.push(SharePending {
@@ -602,15 +622,15 @@ impl Agent {
         let id = g.group_id;
         match r {
             Request::ShareInviteCancel(r) => {
-                if !g.invites.iter().any(|i| i.inv == r.inv) {
+                let Some(invite) = g.invites.iter().find(|i| i.inv == r.inv) else {
                     return Err(AgentError::new(
                         LocalErrorCode::Conflict,
                         "邀请已领取或过期，请改为拒绝申请",
                     ));
-                }
+                };
                 http.ack::<()>(Method::DELETE, &invite_path(r.inv), None)
                     .await?;
-                if let Some(task) = g.rotation_id {
+                if let (InviteState::Preparing, Some(task)) = (invite.state, g.rotation_id) {
                     clear_batch(&lock(&self.store), task)?;
                 }
             }
@@ -942,8 +962,7 @@ impl Agent {
     }
     pub(crate) async fn service_owner(&self, remote: &dyn Remote) -> AgentResult<()> {
         let groups = self.frozen(remote).await?;
-        self.describe(remote, &groups).await?;
-        let mut error = None;
+        let mut error = self.describe(remote, &groups).await.err();
         for g in &groups {
             if let Some(id) = g.rotation_id {
                 {

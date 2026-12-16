@@ -224,11 +224,44 @@ impl Agent {
             }
         }
     }
+    fn read_pending(&self, id: Uuid) -> AgentResult<Pending> {
+        self.with_state(|u| {
+            let db = lock(&self.store);
+            let data = db
+                .meta_get(&pending_key(id))?
+                .ok_or_else(|| AgentError::not_found("找不到加入申请"))?;
+            Ok(open_pending(
+                &u.amk,
+                u.account_id(),
+                id,
+                &decode_b64(&data)?,
+            )?)
+        })
+    }
     pub(crate) async fn joins(&self) -> AgentResult<Vec<ShareJoinState>> {
         let list = ids(&lock(&self.store))?;
         let mut out = vec![];
         for id in list {
-            let v = self.poll_join(id, false, false).await?;
+            let v = match self.poll_join(id, false, false).await {
+                Ok(v) => v,
+                Err(e) if e.code() == Some(&LocalErrorCode::Locked) => return Err(e),
+                Err(_) => {
+                    tracing::warn!("加入申请 {id} 无法核验，已保留待办");
+                    let failed = match self.read_pending(id) {
+                        Ok(p) => state(id, &p.context, &p.card, Status::Failed {}),
+                        Err(_) => ShareJoinState {
+                            join_id: id,
+                            status: Status::Failed {},
+                            owner_name: String::new(),
+                            group_name: "无法读取申请".into(),
+                            role: Role::Read,
+                            expires_at: DateTime::UNIX_EPOCH,
+                        },
+                    };
+                    out.push(failed);
+                    continue;
+                }
+            };
             if matches!(
                 v.status,
                 Status::Submitting {} | Status::WaitingOwner {} | Status::Pending { .. }
@@ -264,18 +297,7 @@ impl Agent {
         })? {
             return Ok(approved);
         }
-        let mut p = self.with_state(|u| {
-            let db = lock(&self.store);
-            let data = db
-                .meta_get(&pending_key(id))?
-                .ok_or_else(|| AgentError::not_found("找不到加入申请"))?;
-            Ok(open_pending(
-                &u.amk,
-                u.account_id(),
-                id,
-                &decode_b64(&data)?,
-            )?)
-        })?;
+        let mut p = self.read_pending(id)?;
         let poll = format!("poll:{id}");
         let stop = format!("cancel:{id}");
         let path = format!("/v1/shares/claims/{}", p.context.inv);
