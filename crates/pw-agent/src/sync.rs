@@ -209,12 +209,16 @@ impl Agent {
             {
                 return Err(rollback("同步游标未前进".into()));
             }
+            check_page(&lock(&self.store), &resp.changes, &resp.purged, 0)?;
             let current = if modern {
                 self.owned(remote).await?
             } else {
                 vec![]
             };
             if !crate::sharing::owner::same_roster(&previous, &current) {
+                let store = lock(&self.store);
+                crate::sharing::owner::check_roster_floor(&store, &previous)?;
+                crate::sharing::owner::check_roster_floor(&store, &current)?;
                 previous = current;
                 continue;
             }
@@ -228,7 +232,6 @@ impl Agent {
             }
             let missing = {
                 let store = lock(&self.store);
-                check_page(&store, &resp.changes, &resp.purged, 0)?;
                 let mut missing = HashSet::new();
                 for b in resp.changes.iter().flat_map(|c| &c.blob_ids) {
                     if !store.has_blob(*b)? {

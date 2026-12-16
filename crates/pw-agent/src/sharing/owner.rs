@@ -19,6 +19,7 @@ fn origin(db: &Store) -> AgentResult<String> {
 
 fn grant_history(u: &Unlocked, db: &Store, g: &OwnedShare) -> AgentResult<Vec<Grant>> {
     let mut out = Vec::new();
+    let mut behind = false;
     let mut ids = HashSet::new();
     let pubkey = owner(u)?.public();
     for m in &g.members {
@@ -40,21 +41,39 @@ fn grant_history(u: &Unlocked, db: &Store, g: &OwnedShare) -> AgentResult<Vec<Gr
             check_grant_change(out[start..].last(), &v).map_err(|_| rollback())?;
             out.push(v);
         }
-        let last = out[start..].last().ok_or_else(conflict)?;
-        if last.context.version < m.share_version {
-            return Err(conflict());
-        }
-        if last.context.version != m.share_version || last.recipient.member_name != m.member_name {
+        let Some(last) = out[start..].last() else {
+            behind = true;
+            continue;
+        };
+        if last.context.version > m.share_version || last.recipient.member_name != m.member_name {
             return Err(rollback());
+        }
+        if last.context.version < m.share_version {
+            behind = true;
+            continue;
         }
         match last.role {
             GrantRole::Active(role)
                 if role == m.role
-                    && last.gk_version == g.gk_version
-                    && (m.status == MemberStatus::Active || g.rotation_id.is_some()) => {}
+                    && (m.status == MemberStatus::Active || g.rotation_id.is_some()) =>
+            {
+                if last.gk_version != g.gk_version {
+                    if last.gk_version > g.gk_version
+                        || db
+                            .record(key_record_id(g.group_id))?
+                            .is_some_and(|r| r.seen_max >= g.gk_version)
+                    {
+                        return Err(rollback());
+                    }
+                    behind = true;
+                }
+            }
             GrantRole::Revoked if m.status != MemberStatus::Active => {}
             _ => return Err(rollback()),
         }
+    }
+    if behind {
+        return Err(conflict());
     }
     Ok(out)
 }
@@ -86,28 +105,50 @@ pub(crate) fn same_roster(before: &[OwnedShare], after: &[OwnedShare]) -> bool {
             })
         })
 }
-pub(crate) fn validate_owner(u: &Unlocked, db: &Store, groups: &[OwnedShare]) -> AgentResult<()> {
+// 即使名单在变化，两份名单都不能低于拉取前已验证的版本。
+pub(crate) fn check_roster_floor(db: &Store, groups: &[OwnedShare]) -> AgentResult<()> {
     for row in db.records_of_kind(Kind::GroupShare)? {
         if !groups.iter().any(|g| {
-            g.group_id == row.group_id && g.members.iter().any(|m| m.member_id == row.record_id)
+            g.group_id == row.group_id
+                && g.members
+                    .iter()
+                    .any(|m| m.member_id == row.record_id && m.share_version >= row.seen_max)
         }) {
             return Err(rollback());
         }
     }
     for g in groups {
-        if shared(g) {
-            let version = latest(db, key_record_id(g.group_id))?.version;
-            if version != g.gk_version {
-                return Err(if version > g.gk_version {
-                    rollback()
-                } else {
-                    conflict()
-                });
-            }
+        if db
+            .record(key_record_id(g.group_id))?
+            .is_some_and(|r| r.seen_max > g.gk_version)
+        {
+            return Err(rollback());
+        }
+    }
+    Ok(())
+}
+pub(crate) fn validate_owner(u: &Unlocked, db: &Store, groups: &[OwnedShare]) -> AgentResult<()> {
+    check_roster_floor(db, groups)?;
+    let mut behind = false;
+    for g in groups {
+        if shared(g)
+            && db
+                .record(key_record_id(g.group_id))?
+                .is_none_or(|r| r.latest != g.gk_version)
+        {
+            behind = true;
         }
         if !g.members.is_empty() {
-            grant_history(u, db, g)?;
+            if let Err(e) = grant_history(u, db, g) {
+                if e.code() != Some(&LocalErrorCode::Conflict) {
+                    return Err(e);
+                }
+                behind = true;
+            }
         }
+    }
+    if behind {
+        return Err(conflict());
     }
     Ok(())
 }

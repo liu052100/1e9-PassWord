@@ -1729,9 +1729,14 @@ async fn review2_earlier_conflict_cannot_hide_later_rollback() {
     let mut list = roster(&a).await;
     let members = &mut list.groups[0].members;
     members[0].share_version += 1;
-    members[1].share_version -= 1;
-    s.fault.old_lists.lock().unwrap().extend(vec![list; 6]);
-    expect_error(a.sync().await, LocalErrorCode::RollbackDetected);
+    let mut changed = list.clone();
+    changed.groups[0].members[1].member_name.push('改');
+    list.groups[0].members[1].share_version -= 1;
+    for altered in [changed, list] {
+        s.fault.old_lists.lock().unwrap().extend(vec![altered; 6]);
+        expect_error(a.sync().await, LocalErrorCode::RollbackDetected);
+        s.fault.old_lists.lock().unwrap().clear();
+    }
 }
 
 #[tokio::test]
