@@ -13,6 +13,7 @@ mod local;
 mod mcp_http;
 mod perms;
 mod pipe;
+mod sharing;
 mod ssh;
 mod sync;
 

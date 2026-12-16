@@ -571,13 +571,13 @@ fn registrable_domain_respects_private_suffixes() {
 }
 
 #[tokio::test]
-async fn sharing_management_is_unavailable_and_channel_restricted() {
+async fn sharing_management_is_channel_restricted() {
     let d = Dev::new(85);
     d.init_local().await;
     for channel in [Channel::Cli, Channel::Desktop] {
-        expect_error(
+        assert_eq!(
             d.call_as(channel, Request::ShareJoins).await,
-            LocalErrorCode::InvalidRequest,
+            Response::ShareJoins { joins: vec![] }
         );
     }
     for channel in [Channel::Browser, Channel::Mcp, Channel::Ssh] {
