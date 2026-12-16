@@ -2537,11 +2537,14 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
             if (!req.owner_name.trim()) {
               return { type: "error", code: "invalid_request", message: "请填写显示给成员的主人名称" };
             }
+            if (ownedShares.get(grp.id)?.rotation_id) {
+              return { type: "error", code: "group_rotating", message: "该分组正在换钥匙，换钥匙完成后才能发起新邀请" };
+            }
             if (shareScenario === "outdated") {
               return {
                 type: "error",
                 code: "devices_outdated",
-                message: "有旧版主人设备尚未升级，请先升级并同步一次或作废后再发起邀请",
+                message: "部分主人设备版本过旧，请先升级并同步一次，或作废旧设备后再试",
                 devices: devices.filter((d) => !d.is_current).map((d) => ({ ...d }))
               };
             }
@@ -2619,6 +2622,9 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
           if (req.type === "share_approve") {
             const owned = ownedShares.get(req.group_id);
             if (!owned) return { type: "error", code: "not_found", message: "找不到该共享分组" };
+            if (owned.rotation_id) {
+              return { type: "error", code: "group_rotating", message: "换钥匙冻结中，换钥匙完成后才能批准" };
+            }
             const pIdx = owned.pending.findIndex((p) => p.member_id === req.member_id);
             if (pIdx < 0) return { type: "error", code: "not_found", message: "找不到该待批准申请" };
             const p = owned.pending[pIdx]!;

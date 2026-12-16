@@ -1502,11 +1502,20 @@
         <p style="margin:4px 0 0;font-size:var(--pw-text-sm);color:var(--pw-ink-2)">
           以下策略仅允许人工在桌面端或交互终端修改，MCP 渠道无权变更或删除条目。
         </p>
+        {#if !currentAccess.canEditItems && currentAccess.readOnlyReason}
+          <p data-testid="policy-readonly-hint" style="margin:6px 0 0;font-size:var(--pw-text-xs);color:var(--pw-amber-text)">
+            {currentAccess.readOnlyReason}
+          </p>
+        {/if}
       </div>
 
       <div>
-        <div style="font-size:var(--pw-text-sm);font-weight:600;color:var(--pw-ink-3);margin-bottom:6px">
-          敏感度级别（「公司」分组默认高敏感）
+        <div data-testid="sensitivity-group-default-label" style="font-size:var(--pw-text-sm);font-weight:600;color:var(--pw-ink-3);margin-bottom:6px">
+          {#if currentGroup}
+            敏感度级别（「{currentGroup.name}」分组默认{currentGroup.default_sensitivity === "high" ? "高敏感" : "普通"}）
+          {:else}
+            敏感度级别
+          {/if}
         </div>
         <div class="pw-segmented" style="width:100%" role="group" aria-label="敏感度级别">
           <button
@@ -1532,7 +1541,7 @@
             高敏感
           </button>
         </div>
-        {#if !normalSensDecision.allowed && normalSensDecision.reason}
+        {#if currentAccess.canEditItems && !normalSensDecision.allowed && normalSensDecision.reason}
           <p data-testid="sensitivity-member-hint" style="margin:5px 0 0;font-size:var(--pw-text-xs);color:var(--pw-amber-text)">
             {normalSensDecision.reason}
           </p>
@@ -1552,7 +1561,7 @@
               ? "已开启：允许 pw mcp 的 get / totp 工具读取明文（高敏感仍需人工确认）"
               : "已关闭：MCP 仅能检索标题、字段名与 pw:// 引用，拒绝返回任何明文值"}
           </span>
-          {#if !aiToggleDecision.allowed && aiToggleDecision.reason}
+          {#if currentAccess.canEditItems && !aiToggleDecision.allowed && aiToggleDecision.reason}
             <div data-testid="ai-member-hint" style="margin-top:4px;font-size:var(--pw-text-xs);color:var(--pw-amber-text)">
               {aiToggleDecision.reason}
             </div>

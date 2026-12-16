@@ -326,7 +326,7 @@ export function translateErrorMessage(code: string | undefined, message?: string
     if (!raw || raw === code || /^[a-z0-9_:\s.-]+$/i.test(raw)) {
       return ERROR_CODE_ZH[code]!;
     }
-    if (raw.includes(ERROR_CODE_ZH[code]!)) return raw;
+    if (/[\u4e00-\u9fff]/.test(raw)) return raw;
     return `${ERROR_CODE_ZH[code]}（${raw}）`;
   }
   for (const [k, zh] of Object.entries(ERROR_CODE_ZH)) {
@@ -343,7 +343,7 @@ export function translateDeniedMessage(reason: string | undefined, message?: str
     if (!raw || raw === reason || /^[a-z0-9_:\s.-]+$/i.test(raw)) {
       return DENIED_REASON_ZH[reason]!;
     }
-    if (raw.includes(DENIED_REASON_ZH[reason]!)) return raw;
+    if (/[\u4e00-\u9fff]/.test(raw)) return raw;
     return `${DENIED_REASON_ZH[reason]}（${raw}）`;
   }
   return raw || "操作被拒绝";

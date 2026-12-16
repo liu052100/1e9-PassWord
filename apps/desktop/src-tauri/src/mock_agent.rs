@@ -2047,6 +2047,16 @@ impl MockAgentCore {
                         "请填写显示给成员的主人名称",
                     ));
                 }
+                if self
+                    .owned_shares
+                    .iter()
+                    .any(|o| o.group_id == req.group_id && o.rotation_id.is_some())
+                {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::GroupRotating,
+                        "该分组正在换钥匙，换钥匙完成后才能发起新邀请",
+                    ));
+                }
                 let inv = pw_core::model::new_id(rng);
                 let expires_at = now + ChronoDuration::hours(24);
                 let invite = UnclaimedInvite {
@@ -2135,6 +2145,12 @@ impl MockAgentCore {
                         "找不到共享分组",
                     ));
                 };
+                if owned.rotation_id.is_some() {
+                    return Response::Error(LocalError::new(
+                        LocalErrorCode::GroupRotating,
+                        "换钥匙冻结中，换钥匙完成后才能批准",
+                    ));
+                }
                 let Some(pos) = owned
                     .pending
                     .iter()

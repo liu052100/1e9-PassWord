@@ -22,6 +22,13 @@ describe("分组共享错误码与图标映射", () => {
     expect(translateErrorMessage("rotation_blocked", "")).toContain("换钥匙");
     expect(translateErrorMessage("member_state", "")).toContain("刷新");
     expect(translateErrorMessage("share_state_changed", "")).toContain("刷新");
+    // 已有完整中文报错时不再用括号重复拼接另一句同义中文
+    const singleZh = translateErrorMessage(
+      "devices_outdated",
+      "部分主人设备版本过旧，请先升级并同步一次，或作废旧设备后再试"
+    );
+    expect(singleZh).toBe("部分主人设备版本过旧，请先升级并同步一次，或作废旧设备后再试");
+    expect(singleZh).not.toContain("（");
   });
 
   it("新增共享相关图标均可解析", () => {
@@ -196,13 +203,39 @@ describe("MockAgent 分组共享完整流程（12 个请求）", () => {
     const yccRot = listRot.groups.find((g) => g.group_id === YCC_GROUP_ID)!;
     expect(yccRot.rotation_id).toBeTruthy();
 
-    // 换钥匙冻结期间写入被拒 group_rotating
+    // 换钥匙冻结期间写入、批准和生成新邀请被拒 group_rotating，拒绝申请仍允许
     const blockedWrite = await agent.request({
       type: "create_item",
       group_id: YCC_GROUP_ID,
       item: { template: "login", title: "冻结写入测试" }
     });
     expect(blockedWrite.type === "error" && blockedWrite.code === "group_rotating").toBe(true);
+
+    const blockedInvite = await agent.request({
+      type: "share_invite",
+      group_id: YCC_GROUP_ID,
+      role: "read",
+      owner_name: "林周"
+    });
+    expect(blockedInvite.type === "error" && blockedInvite.code === "group_rotating").toBe(true);
+
+    const rotAgent = createMockAgent({ initialized: true, locked: false, mode: "sync", shareScenario: "blocked" });
+    const rotList = await rotAgent.request({ type: "share_list" });
+    if (rotList.type !== "share_list") throw new Error("expected share_list");
+    const rotPendingId = rotList.groups.find((g) => g.group_id === YCC_GROUP_ID)!.pending[0]!.member_id;
+    const blockedApprove = await rotAgent.request({
+      type: "share_approve",
+      group_id: YCC_GROUP_ID,
+      member_id: rotPendingId,
+      code: "048291"
+    });
+    expect(blockedApprove.type === "error" && blockedApprove.code === "group_rotating").toBe(true);
+    const allowedReject = await rotAgent.request({
+      type: "share_reject",
+      group_id: YCC_GROUP_ID,
+      member_id: rotPendingId
+    });
+    expect(allowedReject.type).toBe("ok");
 
     const retried = await agent.request({
       type: "share_rotation",

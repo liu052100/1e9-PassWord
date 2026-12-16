@@ -84,6 +84,7 @@
     if (!shareGroup?.blocked_item_id) return null;
     return groupItems.find((i) => i.id === shareGroup?.blocked_item_id)?.title ?? null;
   });
+  const isRotating = $derived(Boolean(shareGroup?.rotation_id));
 
   async function loadShareDetail() {
     if (!group || status?.mode !== "sync") {
@@ -148,7 +149,7 @@
   });
 
   async function handleCreateInvite() {
-    if (!group || busy) return;
+    if (!group || busy || isRotating) return;
     if (!ownerName.trim()) {
       onToast("请填写给成员看到的主人名称");
       return;
@@ -232,7 +233,7 @@
   }
 
   async function handleApprove(memberId: string, memberName: string) {
-    if (!group || busy) return;
+    if (!group || busy || isRotating) return;
     const code = sanitizeVerificationCode(codeInputs[memberId] ?? "");
     if (!isValidVerificationCode(code)) {
       approveErrors = { ...approveErrors, [memberId]: "请手动输入对方报来的 6 位数字核对码（保留前导 0）" };
@@ -254,8 +255,13 @@
         await onRefreshGlobal();
       } else if (res.type === "error") {
         if (res.code === "reunlock_required") needsReunlock = true;
-        approveErrors = { ...approveErrors, [memberId]: res.message };
         await loadShareDetail();
+        const latest = shareGroup?.pending.find((x) => x.member_id === memberId);
+        // 进入 reject_only 后卡片本身已给出说明，不再重复显示报错文字
+        approveErrors = {
+          ...approveErrors,
+          [memberId]: latest?.status === "reject_only" ? "" : res.message
+        };
       } else if (res.type === "denied") {
         onToast(res.message);
       }
@@ -612,8 +618,8 @@
                           maxlength="6"
                           class="pw-input pw-mono pw-tabular"
                           data-testid="share-approve-code-{p.member_id}"
-                          placeholder="手输 6 位核对码"
-                          disabled={busy}
+                          placeholder={isRotating ? "换钥匙冻结中" : "手输 6 位核对码"}
+                          disabled={busy || isRotating}
                           value={codeInputs[p.member_id] ?? ""}
                           oninput={(e) => {
                             const val = sanitizeVerificationCode((e.currentTarget as HTMLInputElement).value);
@@ -626,7 +632,8 @@
                         type="button"
                         class="pw-btn pw-btn--primary pw-btn--sm"
                         data-testid="share-approve-btn-{p.member_id}"
-                        disabled={busy}
+                        disabled={busy || isRotating}
+                        title={isRotating ? "换钥匙完成后才能批准" : undefined}
                         onclick={() => handleApprove(p.member_id, p.member_name)}
                       >
                         核对并批准
@@ -641,9 +648,15 @@
                         拒绝
                       </button>
                     </div>
-                    <div style="font-size:var(--pw-text-xs);color:var(--pw-ink-3)">
-                      请通过可信渠道向对方确认 6 位数字核对码并手动输入（保留前导 0，连续输错 5 次将只能拒绝）。
-                    </div>
+                    {#if isRotating}
+                      <div data-testid="share-approve-rotating-hint" style="font-size:var(--pw-text-xs);color:var(--pw-amber-text)">
+                        换钥匙完成后才能批准（冻结期间仍可拒绝该申请）。
+                      </div>
+                    {:else}
+                      <div style="font-size:var(--pw-text-xs);color:var(--pw-ink-3)">
+                        请通过可信渠道向对方确认 6 位数字核对码并手动输入（保留前导 0，连续输错 5 次将只能拒绝）。
+                      </div>
+                    {/if}
                   {:else if p.status === "waiting_reveal"}
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
                       <span style="font-size:var(--pw-text-sm);color:var(--pw-ink-2)">正在自动公布随机数并核验申请，请稍候刷新…</span>
@@ -673,7 +686,7 @@
                     </div>
                   {/if}
 
-                  {#if approveErrors[p.member_id]}
+                  {#if p.status !== "reject_only" && approveErrors[p.member_id]}
                     <div class="pw-error-msg" data-testid="share-approve-error">{approveErrors[p.member_id]}</div>
                   {/if}
                 </div>
@@ -751,7 +764,7 @@
                       id="share-owner-name"
                       type="text"
                       class="pw-input"
-                      disabled={busy}
+                      disabled={busy || isRotating}
                       bind:value={ownerName}
                       placeholder="例如：张三"
                     />
@@ -759,7 +772,7 @@
                 </div>
                 <div>
                   <label class="pw-label" for="share-invite-role">邀请权限</label>
-                  <select id="share-invite-role" class="pw-select" style="width:100%" disabled={busy} bind:value={inviteRole}>
+                  <select id="share-invite-role" class="pw-select" style="width:100%" disabled={busy || isRotating} bind:value={inviteRole}>
                     <option value="read">只读</option>
                     <option value="edit">可编辑</option>
                   </select>
@@ -775,7 +788,7 @@
                       type="password"
                       class="pw-input"
                       data-testid="share-initial-password-input"
-                      disabled={busy}
+                      disabled={busy || isRotating}
                       bind:value={initialPassword}
                       placeholder="输入当前主密码以升级账户签名钥匙包…"
                     />
@@ -784,14 +797,17 @@
               {/if}
 
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-                <span style="font-size:var(--pw-text-xs);color:var(--pw-ink-3)">
-                  一次性链接 24 小时有效，用过即作废；暗号仅在 # 片段中不发往服务器。
+                <span style="font-size:var(--pw-text-xs);color:{isRotating ? 'var(--pw-amber-text)' : 'var(--pw-ink-3)'}" data-testid="share-invite-hint">
+                  {isRotating
+                    ? "分组换钥匙冻结中，换钥匙完成后才能生成新邀请。"
+                    : "一次性链接 24 小时有效，用过即作废；暗号仅在 # 片段中不发往服务器。"}
                 </span>
                 <button
                   type="button"
                   class="pw-btn pw-btn--primary pw-btn--sm"
                   data-testid="share-create-invite-btn"
-                  disabled={busy}
+                  disabled={busy || isRotating}
+                  title={isRotating ? "换钥匙完成后才能生成新邀请" : undefined}
                   onclick={handleCreateInvite}
                 >
                   生成一次性邀请链接

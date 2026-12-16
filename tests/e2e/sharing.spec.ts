@@ -84,6 +84,8 @@ test.describe("分组共享桌面界面", () => {
     await expect(modal.getByTestId("share-reject-only-badge")).toBeVisible();
     await expect(modal.getByTestId(`share-approve-code-${PENDING_MEMBER_ID}`)).toHaveCount(0);
     await expect(modal.getByTestId(`share-approve-btn-${PENDING_MEMBER_ID}`)).toHaveCount(0);
+    // reject_only 卡片本身已说明原因，不再在下方重复显示报错文案
+    await expect(modal.getByTestId("share-approve-error")).toHaveCount(0);
 
     await modal.getByTestId(`share-reject-btn-${PENDING_MEMBER_ID}`).click();
     await expect(modal.getByTestId("share-pending-row")).toHaveCount(0);
@@ -134,6 +136,11 @@ test.describe("分组共享桌面界面", () => {
     await expect(page.getByTestId("enter-edit-btn")).toBeDisabled();
     await expect(page.getByTestId("trash-item-btn")).toBeDisabled();
     await expect(page.getByTestId("ai-readable-toggle")).toBeDisabled();
+    // 右侧按当前分组显示默认敏感度（非写死的「公司」），且只读提示合并为一处不重复
+    await expect(page.getByTestId("sensitivity-group-default-label")).toHaveText("敏感度级别（「团队运维」分组默认普通）");
+    await expect(page.getByTestId("policy-readonly-hint")).toContainText("只读共享分组");
+    await expect(page.getByTestId("sensitivity-member-hint")).toHaveCount(0);
+    await expect(page.getByTestId("ai-member-hint")).toHaveCount(0);
 
     // 返回列表并测试仅本机强制退出二次确认
     await page.getByTestId("detail-back-btn").click();
@@ -150,6 +157,7 @@ test.describe("分组共享桌面界面", () => {
   test("跨共享分组移动显示复制+回收站提示并跳转到新条目编号", async ({ page }) => {
     await page.goto("/?mode=sync");
     await page.locator('[data-item-title="GitHub 个人主账号"]').dblclick();
+    await expect(page.getByTestId("sensitivity-group-default-label")).toHaveText("敏感度级别（「个人」分组默认普通）");
     await page.getByTestId("enter-edit-btn").click();
 
     // 选目标分组「项目-ycc」（共享出去的分组）
@@ -168,19 +176,26 @@ test.describe("分组共享桌面界面", () => {
     await page.getByTestId("group-menu-share").click();
     await expect(page.getByTestId("share-confirm-recipients-empty")).toContainText("无人");
 
-    // 2. blocked_item_id 展示卡住条目与重试入口
+    // 2. blocked_item_id 展示卡住条目与重试入口，且冻结期间禁用批准与新邀请（保留拒绝可用）
     await page.goto("/?mode=sync&share_scene=blocked");
     await page.getByTestId(`sidebar-group-${YCC_ID}`).click({ button: "right" });
     await page.getByTestId("group-menu-share").click();
     await expect(page.getByTestId("share-blocked-item")).toContainText("22222222-2222-4222-8222-000000000004");
     await expect(page.getByTestId("share-rotation-retry-btn")).toBeVisible();
+    await expect(page.getByTestId(`share-approve-code-${PENDING_MEMBER_ID}`)).toBeDisabled();
+    await expect(page.getByTestId(`share-approve-btn-${PENDING_MEMBER_ID}`)).toBeDisabled();
+    await expect(page.getByTestId("share-approve-rotating-hint")).toContainText("换钥匙完成后才能批准");
+    await expect(page.getByTestId(`share-reject-btn-${PENDING_MEMBER_ID}`)).toBeEnabled();
+    await expect(page.getByTestId("share-create-invite-btn")).toBeDisabled();
+    await expect(page.getByTestId("share-invite-hint")).toContainText("换钥匙完成后才能生成新邀请");
 
-    // 3. devices_outdated 列出旧设备名单
+    // 3. devices_outdated 列出旧设备名单且顶部提示不重复拼接
     await page.goto("/?mode=sync&share_scene=outdated");
     await page.getByTestId(`sidebar-group-${YCC_ID}`).click({ button: "right" });
     await page.getByTestId("group-menu-share").click();
     await page.getByTestId("share-create-invite-btn").click();
     await expect(page.getByTestId("share-outdated-devices")).toContainText("1e9 笔记本");
+    await expect(page.getByTestId("share-error-banner")).not.toContainText("（");
 
     // 4. awaiting_invites 提示等待同步
     await page.goto("/?mode=sync&share_scene=awaiting");
