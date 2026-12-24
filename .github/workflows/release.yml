@@ -1,5 +1,5 @@
 # 打包 Windows 安装器和 Linux .deb。
-# - 推送 v* 标签（如 v0.1.7）：两边打包后发布到 GitHub Releases。
+# - 推送 v* 标签（如 v0.1.8）：两边打包后发布到 GitHub Releases。
 # - 在 Actions 页手动运行：只打包，安装包在本次运行的“Artifacts”里下载，不发布。
 name: release
 
