@@ -774,6 +774,12 @@ impl Agent {
             }
         }
         while jobs.join_next().await.is_some() {}
+        // 主库和各共享连接都同步过了，才看得出跨库移动的两头是否都已落定
+        if self.is_unlocked() {
+            if let Err(e) = self.settle_moves() {
+                tracing::warn!("核对未完成的移动失败：{e}");
+            }
+        }
     }
     pub(super) async fn sync_link(&self, g: Uuid) -> AgentResult<()> {
         let epoch = self.epoch();

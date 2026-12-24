@@ -48,6 +48,41 @@ impl Agent {
             main.meta_del(&marker)
         })
     }
+    /// 清掉其实已经做完的移动标记：副本已存到目标库，原条目的回收也已生效（例如用户自己把它放进了回收站）。
+    /// 这时没有要用户决定的事，而回收站里的条目在界面上也没有继续移动的入口。只删标记，不改任何条目。
+    pub(crate) fn settle_moves(&self) -> AgentResult<()> {
+        self.with_state(|u| {
+            let main = lock(&self.store);
+            let dbs: Vec<&Store> = std::iter::once(&*main)
+                .chain(u.shares.links.values().map(|c| &c.db))
+                .collect();
+            for db in &dbs {
+                for id in db.pending_move_ids()? {
+                    let marker = format!("move:{id}");
+                    let Some((_, copy)) = db.meta_json::<(u64, ItemSaved)>(&marker)? else {
+                        continue;
+                    };
+                    let target = u.database(&main, copy.group_id);
+                    if target.record(copy.item_id)?.is_none()
+                        || target.is_pending(copy.item_id, copy.version)?
+                    {
+                        continue;
+                    }
+                    let mut recycled = false;
+                    for source in &dbs {
+                        if let Some(r) = source.record(id)? {
+                            recycled = r.purged || r.trashed_at.is_some() && r.latest == r.seen_max;
+                            break;
+                        }
+                    }
+                    if recycled {
+                        db.meta_del(&marker)?;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
     pub(crate) async fn copy_move(
         &self,
         caller: &Caller,

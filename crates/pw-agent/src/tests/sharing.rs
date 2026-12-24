@@ -1598,6 +1598,87 @@ async fn review_move_abandon_keeps_both_items() {
     assert_eq!(b.titles().await.len(), 2);
 }
 
+async fn trash(d: &Dev, id: Uuid) {
+    let response = d
+        .call(Request::TrashItem(ItemIdRequest { item_id: id }))
+        .await;
+    assert!(matches!(response, Response::ItemSaved(_)), "{response:?}");
+}
+
+#[tokio::test]
+async fn move_marker_clears_after_source_is_trashed_by_hand() {
+    let (s, a, b, id) = setup().await;
+    let dest = b.default_group().await;
+    approve(&s, &a, &b, Role::Edit).await;
+    s.fault.reject_write.store(true, Ordering::SeqCst);
+    expect_error(
+        b.call(moving(id, dest)).await,
+        LocalErrorCode::MoveIncomplete,
+    );
+    s.fault.reject_write.store(false, Ordering::SeqCst);
+    let (_, copy) = b.agent.pending_move(id).unwrap().unwrap();
+    // 两份都在时不能自己收尾
+    b.sync_ok().await;
+    assert_move_warning(&b, id).await;
+
+    trash(&b, id).await;
+    b.sync_ok().await;
+    assert!(b.status().await.sync_error.is_none());
+    assert!(b.agent.pending_move(id).unwrap().is_none());
+    assert!(b.item(id).await.summary.trashed);
+    let kept = b.item(copy.item_id).await.summary;
+    assert!(!kept.trashed);
+    assert_eq!((kept.group_id, kept.version), (dest, copy.version));
+}
+
+#[tokio::test]
+async fn move_marker_stays_until_copy_is_stored() {
+    let (s, a, b, _) = setup().await;
+    let id = b.create_login("待复制", "fake").await;
+    let (m, _) = approve(&s, &a, &b, Role::Edit).await;
+    s.fault.reject_write.store(true, Ordering::SeqCst);
+    expect_error(
+        b.call(moving(id, m.group_id)).await,
+        LocalErrorCode::MoveIncomplete,
+    );
+    trash(&b, id).await;
+    b.sync().await;
+    assert_move_warning(&b, id).await;
+
+    s.fault.reject_write.store(false, Ordering::SeqCst);
+    b.sync_ok().await;
+    assert!(b.status().await.sync_error.is_none());
+    assert!(b.agent.pending_move(id).unwrap().is_none());
+    a.sync_ok().await;
+    assert_eq!(a.titles().await.len(), 2);
+}
+
+#[tokio::test]
+async fn move_marker_waits_for_source_trash_to_reach_server() {
+    let (_s, a, _, id) = setup().await;
+    let target = a.create_login("副本", "fake").await;
+    let other = new_group(&a, "另一个分组").await;
+    a.sync_ok().await;
+    converted(&a, id, target);
+    a.rename(id, "原件有变化").await;
+    invite(&a, other, Role::Read).await;
+    assert_move_warning(&a, id).await;
+
+    a.faults.offline.store(true, Ordering::SeqCst);
+    trash(&a, id).await;
+    expect_error(a.sync().await, LocalErrorCode::ServerUnreachable);
+    assert_move_warning(&a, id).await;
+
+    a.faults.offline.store(false, Ordering::SeqCst);
+    let purge = Request::PurgeItem(ItemIdRequest { item_id: id });
+    let response = a.call(purge).await;
+    assert!(!matches!(response, Response::Error(_)), "{response:?}");
+    a.sync_ok().await;
+    assert!(a.status().await.sync_error.is_none());
+    assert!(a.agent.pending_move(id).unwrap().is_none());
+    assert_eq!(a.titles().await, vec!["副本"]);
+}
+
 #[tokio::test]
 async fn review_move_lost_copy_ack_recovers_by_new_id() {
     let (s, a, b, _) = setup().await;
