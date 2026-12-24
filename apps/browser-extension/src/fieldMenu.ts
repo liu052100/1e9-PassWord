@@ -1,16 +1,15 @@
-// 输入框里的小图标和下面的账号列表（内容脚本部分）。
-// 列表内容在扩展自己的隔离页面 menu.html 里，这里只负责什么时候开、放在哪、什么时候收。
+// 输入框里的小图标和旁边的账号列表（内容脚本部分）。
+// 列表内容在扩展自己的隔离页面 menu.html 里，这里只负责什么时候开、什么时候收；放在哪由 menuPlacement 定。
 
 import { ICONS } from "@1e9pw/ui-shared/icons";
 import { getPalette, resolvePaletteTheme } from "@1e9pw/ui-shared/palette";
 import { classifyField, findMenuField, isVisible, type FieldPurpose } from "./formLogic";
+import { placeMenu } from "./menuPlacement";
 import { createIsolatedFrame, createOverlayHost, showOverlay, type IsolatedFrame, type Send } from "./overlay";
 
 export const FIELD_MENU_HOST_ID = "__1e9pw_field_menu_host__";
 
 const ICON_SIZE = 20;
-const GAP = 4;
-const EDGE = 8;
 /** 点击或按键之后这么久内的聚焦才算用户自己点进来的；网页用脚本 focus() 不弹 */
 const USER_FOCUS_MS = 1000;
 
@@ -131,18 +130,14 @@ export function createFieldMenu(send: Send) {
     iconEl.style.left = `${iconLeft(r, iconTop)}px`;
     iconEl.style.display = r.width < 90 ? "none" : "grid";
     if (!frame) return;
-    const width = Math.min(360, Math.max(260, r.width), innerWidth - EDGE * 2);
-    const below = innerHeight - r.bottom - GAP - EDGE;
-    const above = r.top - GAP - EDGE;
-    const under = below >= frameHeight || below >= above;
-    const height = Math.min(frameHeight, Math.max(0, under ? below : above));
+    const m = placeMenu(r, frameHeight, { width: innerWidth, height: innerHeight });
     Object.assign(frame.el.style, {
-      width: `${width}px`,
-      height: `${height}px`,
-      left: `${Math.max(EDGE, Math.min(r.left, innerWidth - EDGE - width))}px`,
-      top: `${under ? r.bottom + GAP : r.top - GAP - height}px`
+      width: `${m.width}px`,
+      height: `${m.height}px`,
+      left: `${m.left}px`,
+      top: `${m.top}px`
     });
-    frame.moved(height);
+    frame.moved(m.height);
   }
 
   function attach(el: HTMLInputElement, p: FieldPurpose) {

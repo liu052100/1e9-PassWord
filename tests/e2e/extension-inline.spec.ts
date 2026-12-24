@@ -120,22 +120,71 @@ test("列表变透明、被盖住时点了不算", async () => {
     await page.locator("#u").click();
     const menu = await menuFrame(page);
     await expect(menu.getByTestId("inline-menu-item").first()).toBeVisible();
-    const box = (await page.locator("#u").boundingBox())!;
     await page.waitForTimeout(600);
+    const row = (await menu.getByTestId("inline-menu-item").first().boundingBox())!;
     await page.evaluate(js);
     await page.waitForTimeout(300);
-    await page.mouse.click(box.x + 60, box.y + box.height + 30);
+    await page.mouse.click(row.x + 40, row.y + 20);
     await page.waitForTimeout(500);
     expect(await page.locator("#p").inputValue(), name).toBe("");
   }
   // 对照：没有遮挡时，同一个位置点得中
   await page.goto("https://github.com/login");
   await page.locator("#u").click();
-  await expect((await menuFrame(page)).getByTestId("inline-menu-item").first()).toBeVisible();
-  const box = (await page.locator("#u").boundingBox())!;
+  const first = (await menuFrame(page)).getByTestId("inline-menu-item").first();
+  await expect(first).toBeVisible();
   await page.waitForTimeout(600);
-  await page.mouse.click(box.x + 60, box.y + box.height + 30);
+  const row = (await first.boundingBox())!;
+  await page.mouse.click(row.x + 40, row.y + 20);
   await expect(page.locator("#p")).toHaveValue("Demo!Gh_7731*Crystal#FakePwd");
+});
+
+test("列表让开输入框下方，不和浏览器自带的密码提示叠在一起", async () => {
+  await serve(ctx.context, "https://github.com/**", `<div style="margin-top:300px">${LOGIN}</div>`);
+  const page = await ctx.context.newPage();
+  // 宽窗口放右侧，窄窗口放上方；都不碰输入框下面
+  for (const width of [1280, 420]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto("https://github.com/login");
+    await page.locator("#u").click();
+    const menu = await menuFrame(page);
+    await expect(menu.getByTestId("inline-menu-item")).toHaveCount(2);
+    const input = (await page.locator("#u").boundingBox())!;
+    const list = async () => (await menu.getByTestId("inline-menu").boundingBox())!;
+    await expect.poll(async () => (await list()).height).toBeGreaterThan(90);
+    const box = await list();
+    expect(box.y + box.height).toBeLessThanOrEqual(input.y + input.height + 1);
+    if (width === 1280) expect(box.x).toBeGreaterThan(input.x + input.width);
+    else expect(box.y + box.height).toBeLessThanOrEqual(input.y);
+    await pick(page, "inline-menu-item");
+    await expect(page.locator("#p")).toHaveValue("Demo!Gh_7731*Crystal#FakePwd");
+  }
+});
+
+test("保存提示和账号列表同时在页面上，两个都能点；浏览器自动填好后只点输入框不算登录", async () => {
+  await serve(ctx.context, "https://github.com/**", `<form id="f" method="post"><h2>Login</h2>
+    <input id="u" name="login" autocomplete="username" value="admin"><input id="p" name="password" type="password" value="Prefilled_1">
+    <button id="go">Sign in</button></form>`);
+  const page = await ctx.context.newPage();
+  const banner = page.getByTestId("pw-save-login-host");
+  await page.goto("https://github.com/login");
+  await page.locator("#u").click();
+  await menuFrame(page);
+  await page.goto("https://github.com/login?again");
+  await page.waitForTimeout(800);
+  await expect(banner).toHaveCount(0);
+
+  // 登录失败又回到登录页：提示还在，再点输入框弹出列表
+  await page.locator("#go").click();
+  const card = await saveFrame(page);
+  await page.locator("#u").click();
+  const menu = await menuFrame(page);
+  await expect(menu.getByTestId("inline-menu-item")).toHaveCount(2);
+  await page.waitForTimeout(1200);
+  await expect(card.getByText("被网页内容挡住了")).toHaveCount(0);
+  await expect(menu.getByText("被网页内容挡住了")).toHaveCount(0);
+  await clickInFrame(page, card.getByTestId("save-confirm"));
+  await expect(card.getByTestId("save-heading")).toHaveText("已保存");
 });
 
 test("窗口很矮、放不下整个列表时仍然能选", async () => {

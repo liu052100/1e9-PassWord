@@ -165,6 +165,13 @@ describe("抓取提交的登录", () => {
     expect(["a", "b", "c", "d", "e", "f"].map((id) => isSubmitControl(el(id)))).toEqual([true, true, false, false, false, true]);
     expect(isSubmitControl(document.querySelector("#a span")!)).toBe(true);
   });
+
+  it("点输入框和表单空白处不算提交，哪怕表单里的字很少", () => {
+    page(`<form id="f"><h2 id="h">登录</h2><div id="row"><input id="u" value="admin"><input id="p" type="password" value="x"></div>
+      <label id="l"><input id="c" type="checkbox">记住</label><button id="go">Sign in</button></form>`);
+    expect(["f", "row", "u", "p", "c", "l"].map((id) => isSubmitControl(el(id)))).toEqual(Array(6).fill(false));
+    expect(isSubmitControl(el("go"))).toBe(true);
+  });
 });
 
 describe("填验证码", () => {

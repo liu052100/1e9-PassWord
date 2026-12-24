@@ -486,6 +486,8 @@ export function isSubmitControl(target: Element): boolean {
   for (let i = 0; n && i < 4; i++, n = n.parentElement) {
     const type = (n.getAttribute("type") ?? "").toLowerCase();
     if ((n.tagName === "BUTTON" || n.tagName === "INPUT") && (type === "submit" || type === "image")) return true;
+    // 点的是输入框，或者已经找到装着输入框的那层了：那层的文字是整个表单的，不是按钮的
+    if (n.matches("input:not([type=button]), select, textarea") || n.querySelector("input:not([type=hidden]), select, textarea")) return false;
     const text = `${(n as HTMLInputElement).value ?? ""}${n.textContent ?? ""}${n.getAttribute("aria-label") ?? ""}`.replace(/\s+/g, "");
     if (text.length > 20) return false;
     if (NOT_SUBMIT_TEXT.test(text)) return false;

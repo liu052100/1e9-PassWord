@@ -23,7 +23,12 @@ export function createOverlayHost(id: string, position: Record<string, string>):
     "z-index": "2147483647",
     ...position
   });
-  return { host, shadow: host.attachShadow({ mode: "closed" }) };
+  const shadow = host.attachShadow({ mode: "closed" });
+  // 弹出层自带一块看不见的全屏背景，会让先弹出的那个浮层以为自己被网页挡住了
+  const style = document.createElement("style");
+  style.textContent = ":host::backdrop { display: none !important; }";
+  shadow.append(style);
+  return { host, shadow };
 }
 
 /** 放进页面，并升到最上层，不被网页的其他浮层盖住。 */
