@@ -108,6 +108,8 @@ export interface QuickWindow {
   ready(): Promise<void>;
   hide(): Promise<void>;
   focus(): Promise<void>;
+  /** 开始 / 结束等本机确认：等的时候不置顶，免得盖住系统的确认框 */
+  confirming(on: boolean): Promise<void>;
   /** 收起小窗、打开主窗口；带编号就跳到那个条目 */
   openMain(itemId?: string): Promise<void>;
   onOpen(cb: () => void): () => void;
@@ -226,6 +228,7 @@ export function createDesktopBridge(
         },
         hide: () => invokeTauri<void>("quick_hide"),
         focus: () => invokeTauri<void>("quick_focus"),
+        confirming: (on) => invokeTauri<void>("quick_confirming", { on }),
         openMain: (itemId) => invokeTauri<void>("quick_open_main", { itemId: itemId ?? null }),
         onOpen: (cb) => subscribe<null>("quick", "quick-open", cb, quickEvents),
         onClose: (cb) => subscribe<null>("quick", "quick-close", cb, quickEvents),
@@ -303,6 +306,7 @@ function createUnavailableBridge(): DesktopBridge {
       ready: async () => {},
       hide: async () => {},
       focus: async () => {},
+      confirming: async () => {},
       openMain: async () => {},
       onOpen: () => () => {},
       onClose: () => () => {},
@@ -636,6 +640,9 @@ function createMockBridge(
       },
       async focus() {
         requestLog.push({ key: "quick_focus", req: {} });
+      },
+      async confirming(on) {
+        requestLog.push({ key: "quick_confirming", req: { on } });
       },
       async openMain(itemId) {
         requestLog.push({ key: "quick_open_main", req: { itemId: itemId ?? null } });

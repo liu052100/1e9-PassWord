@@ -199,9 +199,11 @@
 
   async function copy(item: ItemSummary, label: string, source: SecretCopySource) {
     const mine = round;
-    busy = item.sensitivity === "high" ? "等待本机确认…" : "正在复制…";
+    const high = item.sensitivity === "high";
+    busy = high ? "等待本机确认…" : "正在复制…";
     error = "";
     try {
+      if (high) await bridge.quick.confirming(true);
       const secs = await bridge.copySecret(source);
       if (mine !== round) return;
       done = `已复制${label}，${secs} 秒后清空剪贴板`;
@@ -213,7 +215,10 @@
       void bridge.quick.focus();
       input?.focus();
     } finally {
-      if (mine === round) busy = "";
+      if (mine === round) {
+        busy = "";
+        if (high) void bridge.quick.confirming(false);
+      }
     }
   }
 

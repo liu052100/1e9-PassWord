@@ -39,11 +39,15 @@ test.describe("快速搜索小窗", () => {
     if (SHOT) await page.screenshot({ path: `${SHOT}/quick-dark.png` });
     await input.press("Enter");
     await expect(page.locator(".pw-hello-dialog")).toBeVisible();
+    // 等确认时让开，别盖住系统的确认框
+    const confirming = async () => (await ctl(page, "quick_confirming")).map((r) => r.req.on);
+    expect(await confirming()).toEqual([true]);
     await emit(page, "quick-blur");
     expect(await ctl(page, "quick_hide")).toHaveLength(0);
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("quick-status")).toHaveClass(/is-error/);
     expect(await ctl(page, "quick_focus")).toHaveLength(1);
+    expect(await confirming()).toEqual([true, false]);
     expect(await ctl(page, "quick_hide")).toHaveLength(0);
 
     await emit(page, "quick-blur");

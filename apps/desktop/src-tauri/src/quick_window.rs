@@ -242,6 +242,8 @@ fn present(app: &AppHandle, w: &WebviewWindow) {
         return;
     }
     place(w);
+    // 上一次等确认时可能取消过置顶
+    let _ = w.set_always_on_top(true);
     let _ = w.emit_to(QUICK, "quick-open", ());
     let _ = w.show();
     activate(app, w.clone());
@@ -492,6 +494,20 @@ pub async fn quick_focus(app: AppHandle) {
     if let Some(w) = app.get_webview_window(QUICK) {
         if w.is_visible().unwrap_or(false) {
             activate(&app, w);
+        }
+    }
+}
+
+/// 开始或结束等本机确认。小窗平时置顶，会盖住系统的确认框，等确认时让开。
+#[tauri::command]
+pub async fn quick_confirming(app: AppHandle, on: bool) {
+    if let Some(w) = app.get_webview_window(QUICK) {
+        let _ = w.set_always_on_top(!on);
+        #[cfg(windows)]
+        if on {
+            if let Ok(hwnd) = w.hwnd() {
+                pw_agent::confirm::focus_next_dialog(hwnd.0 as isize);
+            }
         }
     }
 }

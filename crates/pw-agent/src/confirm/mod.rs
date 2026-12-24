@@ -21,7 +21,7 @@ use pw_proto::local::Channel;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use self::windows::WindowsConfirmer;
+pub use self::windows::{focus_next_dialog, WindowsConfirmer};
 
 #[cfg(unix)]
 mod linux;

@@ -564,6 +564,7 @@ mod tauri_commands {
                 quick_window::quick_ready,
                 quick_window::quick_hide,
                 quick_window::quick_focus,
+                quick_window::quick_confirming,
                 quick_window::quick_open_main,
             ])
             .build(tauri::generate_context!())
