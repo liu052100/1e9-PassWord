@@ -18,6 +18,8 @@ const ENVIRONMENT: &str = "Environment";
 /// 记下安装程序往 PATH 里加过哪个目录，卸载时只删自己加的。
 const MARKER: &str = r"Software\1e9pw-installer";
 const OLD_PREFIX: &str = "pw.exe.old-";
+/// 桌面程序，和 pw.exe 装在同一个目录。
+const DESKTOP_EXE: &str = "1e9-password-desktop.exe";
 
 /// `pw installer finish --expect-version X`
 pub fn finish(expect_version: &str) -> Result<()> {
@@ -467,20 +469,27 @@ impl Registry {
         Ok(())
     }
 
-    /// 卸载时删掉开机自启，但只删指向本安装的那一项（开发版等登记的不动）。
+    /// 卸载时删掉后台程序和桌面程序的开机自启，但只删指向本安装的（开发版等登记的不动）。
     fn remove_autostart(&self, exe: &Path) -> Result<()> {
-        use pw_agent::autostart::{windows_run_command, AUTOSTART_NAME, WINDOWS_RUN_KEY};
+        use pw_agent::autostart::{
+            windows_desktop_command, windows_run_command, AUTOSTART_NAME, DESKTOP_AUTOSTART_NAME,
+            WINDOWS_RUN_KEY,
+        };
         let Ok(run) = self
             .hkcu
             .open_subkey_with_flags(self.key(WINDOWS_RUN_KEY), KEY_READ | KEY_WRITE)
         else {
             return Ok(());
         };
-        let current = run
-            .get_value::<String, _>(AUTOSTART_NAME)
-            .unwrap_or_default();
-        if same_text(&current, &windows_run_command(exe)) {
-            run.delete_value(AUTOSTART_NAME)?;
+        let desktop = exe.with_file_name(DESKTOP_EXE);
+        for (name, command) in [
+            (AUTOSTART_NAME, windows_run_command(exe)),
+            (DESKTOP_AUTOSTART_NAME, windows_desktop_command(&desktop)),
+        ] {
+            let current = run.get_value::<String, _>(name).unwrap_or_default();
+            if same_text(&current, &command) {
+                run.delete_value(name)?;
+            }
         }
         Ok(())
     }
@@ -832,7 +841,10 @@ mod tests {
 
     #[test]
     fn autostart_removed_only_when_it_points_here() {
-        use pw_agent::autostart::{windows_run_command, AUTOSTART_NAME, WINDOWS_RUN_KEY};
+        use pw_agent::autostart::{
+            windows_desktop_command, windows_run_command, AUTOSTART_NAME, DESKTOP_AUTOSTART_NAME,
+            WINDOWS_RUN_KEY,
+        };
         let t = TempRegistry::new();
         let reg = &t.0;
         let exe = Path::new(r"C:\Pw Test\pw.exe");
@@ -850,6 +862,14 @@ mod tests {
         assert!(run.get_value::<String, _>(AUTOSTART_NAME).is_err());
         // 没有登记时什么也不做
         reg.remove_autostart(exe).unwrap();
+        // 桌面程序的自启同样只删自己的
+        for (dir, kept) in [(r"D:\dev", true), (r"C:\Pw Test", false)] {
+            let command = windows_desktop_command(&Path::new(dir).join(DESKTOP_EXE));
+            run.set_value(DESKTOP_AUTOSTART_NAME, &command).unwrap();
+            reg.remove_autostart(exe).unwrap();
+            let left = run.get_value::<String, _>(DESKTOP_AUTOSTART_NAME).is_ok();
+            assert_eq!(left, kept, "{dir}");
+        }
     }
 
     #[test]

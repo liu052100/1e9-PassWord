@@ -16,6 +16,7 @@ pub mod access_log;
 pub mod agent;
 pub mod autostart;
 pub mod backup;
+mod checkup;
 pub mod clipboard;
 pub mod config;
 pub mod confirm;

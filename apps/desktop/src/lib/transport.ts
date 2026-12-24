@@ -87,6 +87,35 @@ export class AgentOfflineError extends Error {
   }
 }
 
+export interface QuickSearchState {
+  /** 开着时关闭主窗口后程序留在托盘 */
+  enabled: boolean;
+  shortcut: string;
+  /** 快捷键是否真的生效 */
+  active: boolean;
+  /** 没生效的原因（如被别的程序占用） */
+  error: string | null;
+  /** Wayland 会话：要用户在系统设置里绑定 `command` */
+  wayland: boolean;
+  command: string;
+  /** 登录系统后自动在后台启动 */
+  autostart: boolean;
+}
+
+/** 快速搜索小窗和桌面程序之间的消息 */
+export interface QuickWindow {
+  /** 页面能用了，可以显示 */
+  ready(): Promise<void>;
+  hide(): Promise<void>;
+  focus(): Promise<void>;
+  /** 收起小窗、打开主窗口；带编号就跳到那个条目 */
+  openMain(itemId?: string): Promise<void>;
+  onOpen(cb: () => void): () => void;
+  /** 小窗被快捷键、托盘或设置收起了 */
+  onClose(cb: () => void): () => void;
+  onBlur(cb: () => void): () => void;
+}
+
 export interface DesktopBridge {
   isTauri: boolean;
   getDesktopInfo(): Promise<DesktopInfo>;
@@ -103,6 +132,13 @@ export interface DesktopBridge {
   mcpClients(): Promise<McpClientInfo[]>;
   mcpClientInstall(id: McpClientId): Promise<McpClientInstallResult>;
   appVersion(): Promise<string | null>;
+  quickSearchState(): Promise<QuickSearchState>;
+  /** 快捷键注册不上时抛出原因，原来的设置不变 */
+  quickSearchSet(enabled: boolean, shortcut: string): Promise<QuickSearchState>;
+  autostartSet(on: boolean): Promise<QuickSearchState>;
+  /** 小窗里选了“打开条目”（主窗口用） */
+  onOpenItem(cb: (itemId: string) => void): () => void;
+  quick: QuickWindow;
   /** 用系统浏览器打开项目 GitHub 仓库（地址固定，见 update.ts 的 REPO_URL） */
   openRepo(): Promise<void>;
   updateCheck(mirror: string | null): Promise<UpdateInfo>;
@@ -118,10 +154,24 @@ export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+/** 订阅事件，返回取消函数；还没订阅成功就取消也不会漏掉。 */
+/** 只听发给 `label` 这个窗口的事件：不指定的话，别的窗口的事件（例如失焦）也会收到。 */
+function subscribe<T>(
+  label: "main" | "quick",
+  event: string,
+  cb: (payload: T) => void,
+  registering?: Promise<unknown>[]
+): () => void {
+  const pending = listen<T>(event, (e) => cb(e.payload), { target: { kind: "WebviewWindow", label } });
+  registering?.push(pending);
+  return () => void pending.then((stop) => stop());
+}
+
 export function createDesktopBridge(
   onConfirmHighSensitivity?: (info: HighSensitivityPromptInfo) => Promise<boolean>
 ): DesktopBridge {
   if (isTauriRuntime()) {
+    const quickEvents: Promise<unknown>[] = [];
     return {
       isTauri: true,
       getDesktopInfo: () => invokeTauri<DesktopInfo>("desktop_info"),
@@ -163,6 +213,24 @@ export function createDesktopBridge(
       mcpClients: () => invokeTauri<McpClientInfo[]>("mcp_clients"),
       mcpClientInstall: (id) => invokeTauri<McpClientInstallResult>("mcp_client_install", { id }),
       appVersion: () => getAppVersion().catch(() => null),
+      quickSearchState: () => invokeTauri<QuickSearchState>("quick_search_state"),
+      quickSearchSet: (enabled, shortcut) =>
+        invokeTauri<QuickSearchState>("quick_search_set", { enabled, shortcut }),
+      autostartSet: (on) => invokeTauri<QuickSearchState>("desktop_autostart_set", { on }),
+      onOpenItem: (cb) => subscribe<string>("main", "open-item", cb),
+      quick: {
+        async ready() {
+          // 登记事件也要走一趟后台；没登记完就显示，会漏掉第一次弹出的通知
+          await Promise.all(quickEvents);
+          await invokeTauri<void>("quick_ready");
+        },
+        hide: () => invokeTauri<void>("quick_hide"),
+        focus: () => invokeTauri<void>("quick_focus"),
+        openMain: (itemId) => invokeTauri<void>("quick_open_main", { itemId: itemId ?? null }),
+        onOpen: (cb) => subscribe<null>("quick", "quick-open", cb, quickEvents),
+        onClose: (cb) => subscribe<null>("quick", "quick-close", cb, quickEvents),
+        onBlur: (cb) => subscribe<null>("quick", "tauri://blur", cb, quickEvents)
+      },
       openRepo: () => invokeTauri<void>("open_repo"),
       updateCheck: (mirror) => invokeTauri<UpdateInfo>("update_check", { mirror }),
       async updateInstall(
@@ -227,6 +295,19 @@ function createUnavailableBridge(): DesktopBridge {
     mcpClients: fail,
     mcpClientInstall: fail,
     appVersion: async () => null,
+    quickSearchState: fail,
+    quickSearchSet: fail,
+    autostartSet: fail,
+    onOpenItem: () => () => {},
+    quick: {
+      ready: async () => {},
+      hide: async () => {},
+      focus: async () => {},
+      openMain: async () => {},
+      onOpen: () => () => {},
+      onClose: () => () => {},
+      onBlur: () => () => {}
+    },
     async openRepo(): Promise<void> {
       window.open(REPO_URL, "_blank", "noopener,noreferrer");
     },
@@ -260,6 +341,8 @@ function createMockBridge(
     locked: scene === "unlock" ? true : false,
     mode: urlMode,
     channel: "desktop",
+    // 不设时任意主密码都能解锁
+    masterPassword: params.get("master") ?? undefined,
     shareScenario: shareSceneParam ?? undefined,
     // 默认与桌面版本一致；agent_version=0.1.3 这类参数用来模拟更新没装完
     agentVersion: params.get("agent_version") ?? MOCK_APP_VERSION,
@@ -267,6 +350,24 @@ function createMockBridge(
   });
 
   let clearTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // 快速搜索：?quick=wayland 模拟 Wayland，?quick=busy 模拟默认快捷键被占；Ctrl+Alt+K 总是被占
+  const quickParam = params.get("quick");
+  const quickState: QuickSearchState = {
+    enabled: true,
+    shortcut: "Alt+Shift+P",
+    active: quickParam === null,
+    error: quickParam === "busy" ? "Alt+Shift+P 已被别的程序占用，请换一个快捷键" : null,
+    wayland: quickParam === "wayland",
+    command: '"/usr/bin/1e9-password-desktop" --quick',
+    autostart: false
+  };
+  const quickEvents = new EventTarget();
+  const onQuick = (name: string, cb: (detail: string) => void) => {
+    const listener = (e: Event) => cb((e as CustomEvent<string>).detail);
+    quickEvents.addEventListener(name, listener);
+    return () => quickEvents.removeEventListener(name, listener);
+  };
 
   const mockMcpClients: McpClientInfo[] = [
     {
@@ -354,6 +455,8 @@ function createMockBridge(
       JSON.parse(JSON.stringify(key ? requestLog.filter((r) => r.key === key) : requestLog)),
     /** 绕过界面直接问 agent（改假数据或核对 agent 状态用） */
     peek: async (req: Request) => mock.request(req, "desktop"),
+    /** 发桌面程序的事件：quick-open / quick-close / quick-blur（小窗）、open-item（主窗口） */
+    emit: (name: string, detail = "") => void quickEvents.dispatchEvent(new CustomEvent(name, { detail })),
     setUpdateScene: (next: string) => updateDriver.setScene(parseMockUpdateScene(next))
   };
   if (typeof window !== "undefined") {
@@ -428,7 +531,7 @@ function createMockBridge(
       } else {
         req = { type: "generate_password", ...(src.policy ?? {}) };
       }
-      const res = await mock.request(req, "desktop");
+      const res = await runWithControls(req);
       let value = "";
       if (res.type === "revealed") value = res.fields[0]?.value ?? "";
       else if (res.type === "totp") value = res.code;
@@ -509,6 +612,37 @@ function createMockBridge(
     },
     async appVersion(): Promise<string | null> {
       return MOCK_APP_VERSION;
+    },
+    async quickSearchState(): Promise<QuickSearchState> {
+      return { ...quickState };
+    },
+    async quickSearchSet(enabled: boolean, shortcut: string): Promise<QuickSearchState> {
+      requestLog.push({ key: "quick_search_set", req: { enabled, shortcut } });
+      if (shortcut === "Ctrl+Alt+K") throw new Error("Ctrl+Alt+K 已被别的程序占用，请换一个快捷键");
+      Object.assign(quickState, { enabled, shortcut, active: enabled, error: null });
+      return { ...quickState };
+    },
+    async autostartSet(on: boolean): Promise<QuickSearchState> {
+      quickState.autostart = on;
+      return { ...quickState };
+    },
+    onOpenItem: (cb) => onQuick("open-item", cb),
+    quick: {
+      async ready() {
+        quickEvents.dispatchEvent(new CustomEvent("quick-open"));
+      },
+      async hide() {
+        requestLog.push({ key: "quick_hide", req: {} });
+      },
+      async focus() {
+        requestLog.push({ key: "quick_focus", req: {} });
+      },
+      async openMain(itemId) {
+        requestLog.push({ key: "quick_open_main", req: { itemId: itemId ?? null } });
+      },
+      onOpen: (cb) => onQuick("quick-open", cb),
+      onClose: (cb) => onQuick("quick-close", cb),
+      onBlur: (cb) => onQuick("quick-blur", cb)
     },
     async openRepo(): Promise<void> {
       // 测试里只记录调用，不真的打开网页

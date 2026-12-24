@@ -28,6 +28,14 @@
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
+  "commands": {
+    "open-menu": {
+      "suggested_key": {
+        "default": "Alt+P"
+      },
+      "description": "打开登录框的账号列表"
+    }
+  },
   "background": {
     "service_worker": "background.js"
   },
@@ -42,6 +50,19 @@
       ],
       "run_at": "document_idle",
       "all_frames": false
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "menu.html",
+        "save.html"
+      ],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "use_dynamic_url": true
     }
   ]
 }

@@ -8,6 +8,7 @@
     "./tokens.css": "./src/tokens.css",
     "./layout.css": "./src/layout.css",
     "./palette": "./src/palette.ts",
+    "./icons": "./src/icons.ts",
     "./components/*": "./src/components/*"
   }
 }

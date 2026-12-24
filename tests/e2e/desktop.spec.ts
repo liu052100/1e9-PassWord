@@ -1170,6 +1170,10 @@ test.describe("设置页分类导航、AI 接入与命令行", () => {
     // 键盘方向键切换分类
     await appearanceNav.focus();
     await page.keyboard.press("ArrowDown");
+    await expect(page.getByTestId("settings-nav-quick")).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("quick-shortcut")).toBeVisible();
+
+    await page.keyboard.press("ArrowDown");
     await expect(page.getByTestId("settings-nav-ai")).toHaveAttribute("aria-selected", "true");
     await expect(page.getByLabel("MCP 开关")).toBeVisible();
 

@@ -598,7 +598,12 @@ impl Agent {
                 self.change_password(caller, r).await.map(|_| Response::Ok)
             }
             Request::FillCandidates(r) => self.fill_candidates(&r).map(Response::FillCandidates),
+            Request::CheckLogin(r) => self.check_login(&r).map(Response::LoginCheck),
             Request::SaveLogin(r) => self.save_login(caller, r).await.map(Response::ItemSaved),
+            Request::PasswordCheckup(r) => self
+                .password_checkup(caller, r)
+                .await
+                .map(Response::PasswordCheckup),
             Request::ServerConnect(r) => self.server_connect(caller, r).await.map(Response::Status),
             Request::ServerDisconnect => self.server_disconnect(caller).await.map(Response::Status),
             Request::BackupNow => self.backup_now(caller).map(Response::BackupDone),
@@ -1848,11 +1853,14 @@ impl Agent {
     // ------------------------------------------------------------------
 
     fn list_groups(&self) -> AgentResult<GroupList> {
+        let configured = self.configured_default_group()?;
         self.with_state(|u| {
+            let default = u.default_group(configured);
             let mut groups: Vec<GroupSummary> = u
                 .groups
                 .iter()
                 .map(|(id, g)| GroupSummary {
+                    is_default: default == Some(*id),
                     shared_from: u.source(*id),
                     id: *id,
                     name: g.group.name.clone(),
@@ -1944,30 +1952,16 @@ impl Agent {
     // ------------------------------------------------------------------
 
     fn fill_candidates(&self, r: &FillCandidatesRequest) -> AgentResult<FillCandidateList> {
-        let host = host_of(&r.url).ok_or_else(|| AgentError::invalid("网址格式不对"))?;
-        let domain = registrable(&host);
-        self.with_state(|u| {
+        let page = PageSite::parse(&r.url)?;
+        let mut candidates = self.with_state(|u| {
             let mut out: Vec<FillCandidate> = Vec::new();
             for (id, s) in &u.items {
                 if s.item.trashed {
                     continue;
                 }
-                let mut best: Option<UrlMatch> = None;
-                for url in s.item.all_urls() {
-                    let Some(h) = host_of(url) else { continue };
-                    let m = if h == host {
-                        Some(UrlMatch::ExactHost)
-                    } else if domain.is_some() && registrable(&h) == domain {
-                        Some(UrlMatch::RegistrableDomain)
-                    } else {
-                        None
-                    };
-                    best = match (best, m) {
-                        (Some(a), Some(b)) => Some(a.min(b)),
-                        (a, b) => a.or(b),
-                    };
-                }
-                let Some(match_kind) = best else { continue };
+                let Some(m) = page.best_match(&s.item) else {
+                    continue;
+                };
                 let uf = s.item.username_field();
                 out.push(FillCandidate {
                     item_id: *id,
@@ -1977,21 +1971,111 @@ impl Agent {
                     username_field_id: uf.map(|f| f.id.clone()),
                     password_field_id: s.item.password_field().map(|f| f.id.clone()),
                     totp_field_id: configured_totp(&s.item).map(|f| f.id.clone()),
-                    match_kind,
+                    match_kind: m.kind,
+                    same_port: m.same_port,
+                    site: m.site,
+                    http_ok: page.has_http_url(&s.item),
                     sensitivity: s.item.sensitivity,
                 });
             }
-            out.sort_by(|a, b| a.match_kind.cmp(&b.match_kind).then(a.title.cmp(&b.title)));
-            Ok(FillCandidateList { candidates: out })
+            Ok(out)
+        })?;
+        // 匹配程度相同时，最近用过的在前；日志读不出来就只按标题排
+        let ids: Vec<Uuid> = candidates.iter().map(|c| c.item_id).collect();
+        let used = lock(&self.log).last_used(&ids).unwrap_or_default();
+        candidates.sort_by(|a, b| {
+            a.match_kind
+                .cmp(&b.match_kind)
+                .then(b.same_port.cmp(&a.same_port))
+                .then(used.get(&b.item_id).cmp(&used.get(&a.item_id)))
+                .then(a.title.cmp(&b.title))
+        });
+        Ok(FillCandidateList { candidates })
+    }
+
+    /// 刚提交的登录是不是已经保存过。只返回结论；高敏感条目不比对密码，
+    /// 否则浏览器渠道可以绕过确认框一个个试密码。
+    fn check_login(&self, r: &CheckLoginRequest) -> AgentResult<LoginCheck> {
+        let page = PageSite::parse(&r.url)?;
+        let user = r.username.trim();
+        self.with_state(|u| {
+            let mut found: Vec<(SiteMatch, Uuid, &Item)> = u
+                .items
+                .iter()
+                .filter(|(_, s)| !s.item.trashed && s.item.password_field().is_some())
+                .filter_map(|(id, s)| page.best_match(&s.item).map(|m| (m, *id, &s.item)))
+                .collect();
+            found.sort_by(|a, b| a.0.rank().cmp(&b.0.rank()).then(a.1.cmp(&b.1)));
+            let hit = |status, (_, id, it): &(SiteMatch, Uuid, &Item)| LoginCheck {
+                status,
+                item_id: Some(*id),
+                title: Some(it.title.clone()),
+            };
+            let name_of = |it: &Item| {
+                it.username_field()
+                    .map(|f| f.value.expose().trim().to_lowercase())
+                    .unwrap_or_default()
+            };
+            let has_password = |it: &Item, p: &SecretString| {
+                it.sensitivity != Sensitivity::High
+                    && it.password_field().is_some_and(|f| f.value == *p)
+            };
+            let wanted = user.to_lowercase();
+            // 同一套账号密码存过（哪怕是同一注册域名下的别的主机）就不用再问
+            if let Some(x) = found.iter().find(|(_, _, it)| {
+                let name = name_of(it);
+                (wanted.is_empty() || name.is_empty() || name == wanted)
+                    && has_password(it, &r.password)
+            }) {
+                return Ok(hit(LoginCheckStatus::Same, x));
+            }
+            // 只有主机名和端口都相同才算“改了密码”，别的系统里的同名账号互不相干
+            let here: Vec<_> = found
+                .iter()
+                .filter(|(m, _, it)| m.same_port && (wanted.is_empty() || name_of(it) == wanted))
+                .collect();
+            let by_old: Vec<_> = r
+                .current_password
+                .iter()
+                .flat_map(|old| here.iter().filter(|(_, _, it)| has_password(it, old)))
+                .collect();
+            let picked = here.iter().find(|(_, id, _)| Some(*id) == r.item_id);
+            // 用户刚选过的优先，除非填的旧密码明确是另一个的；还分不清就不猜，免得改错条目
+            let trusted = picked.filter(|(_, _, it)| {
+                it.sensitivity == Sensitivity::High
+                    || r.current_password
+                        .as_ref()
+                        .is_none_or(|old| has_password(it, old))
+            });
+            let target = match (trusted, by_old.as_slice(), here.as_slice()) {
+                (Some(x), _, _) => Some(x),
+                (None, [one], _) => Some(*one),
+                (None, _, [only]) => Some(only),
+                (None, [], _) => picked,
+                _ => None,
+            };
+            Ok(match target {
+                Some(x) if x.2.sensitivity == Sensitivity::High => hit(LoginCheckStatus::Exists, x),
+                Some(x) => hit(LoginCheckStatus::Changed, x),
+                None => LoginCheck {
+                    status: LoginCheckStatus::New,
+                    item_id: None,
+                    title: None,
+                },
+            })
         })
+    }
+
+    fn configured_default_group(&self) -> AgentResult<Option<Uuid>> {
+        Ok(lock(&self.store)
+            .meta_get(meta::DEFAULT_GROUP)?
+            .and_then(|s| Uuid::parse_str(&s).ok()))
     }
 
     async fn save_login(&self, caller: &Caller, r: SaveLoginRequest) -> AgentResult<ItemSaved> {
         let host = host_of(&r.url).ok_or_else(|| AgentError::invalid("网址格式不对"))?;
         let templates = self.templates_list()?;
-        let default_group: Option<Uuid> = lock(&self.store)
-            .meta_get(meta::DEFAULT_GROUP)?
-            .and_then(|s| Uuid::parse_str(&s).ok());
+        let default_group = self.configured_default_group()?;
         let mut title = String::new();
         let outcome = LogOutcome::Allowed;
         if let Some(item_id) = r.item_id {
@@ -2023,7 +2107,11 @@ impl Agent {
                         });
                     }
                 }
-                if !it.all_urls().contains(&r.url.as_str()) {
+                // 同一主机同一端口的网址已经有了就不再加，免得每改一次密码多一条
+                let known = PageSite::parse(&r.url)?
+                    .best_match(it)
+                    .is_some_and(|m| m.same_port);
+                if !known {
                     let mut urls = it.urls.clone();
                     urls.push(r.url.clone());
                     patch.urls = Some(urls);
@@ -2929,14 +3017,103 @@ fn notes_field(item: &Item) -> RevealedField {
     }
 }
 
-/// 网址的主机名（小写）。没写协议时按 https 处理。
+/// 解析条目网址。没写协议时按 https 处理；`localhost:3000`、`git.example.com:8443`
+/// 会被当成“协议:路径”，冒号后面是数字的同样补上 https 再解析。
+fn parse_site(u: &str) -> Option<url::Url> {
+    let u = u.trim();
+    let bare = match url::Url::parse(u) {
+        Ok(p) if p.host_str().is_some() => return Some(p),
+        Ok(p) => p.path().starts_with(|c: char| c.is_ascii_digit()),
+        Err(_) => true,
+    };
+    bare.then(|| url::Url::parse(&format!("https://{u}")).ok())
+        .flatten()
+        .filter(|p| p.host_str().is_some())
+}
+
+fn site_host(u: &url::Url) -> Option<String> {
+    u.host_str().map(|h| h.trim_end_matches('.').to_lowercase())
+}
+
+/// 网址的主机名（小写）。
 pub(crate) fn host_of(u: &str) -> Option<String> {
-    let parsed = url::Url::parse(u)
-        .or_else(|_| url::Url::parse(&format!("https://{u}")))
-        .ok()?;
-    parsed
-        .host_str()
-        .map(|h| h.trim_end_matches('.').to_lowercase())
+    site_host(&parse_site(u)?)
+}
+
+/// 比较用的端口：默认端口（http 80、https 443、没写）都算同一个，其余按实际端口。
+fn site_port(u: &url::Url) -> Option<u16> {
+    u.port_or_known_default().filter(|p| *p != 80 && *p != 443)
+}
+
+/// 当前页面的主机、端口和注册域名。
+struct PageSite {
+    host: String,
+    port: Option<u16>,
+    domain: Option<String>,
+}
+
+/// 条目和页面的匹配结果。
+struct SiteMatch {
+    kind: UrlMatch,
+    same_port: bool,
+    site: String,
+}
+
+impl SiteMatch {
+    /// 越小越靠前。
+    fn rank(&self) -> (UrlMatch, bool) {
+        (self.kind, !self.same_port)
+    }
+}
+
+impl PageSite {
+    fn parse(url: &str) -> AgentResult<Self> {
+        let bad = || AgentError::invalid("网址格式不对");
+        let u = parse_site(url).ok_or_else(bad)?;
+        let host = site_host(&u).ok_or_else(bad)?;
+        Ok(Self {
+            domain: registrable(&host),
+            port: site_port(&u),
+            host,
+        })
+    }
+
+    /// 条目的所有网址里匹配得最好的一个。
+    fn best_match(&self, item: &Item) -> Option<SiteMatch> {
+        item.all_urls()
+            .into_iter()
+            .filter_map(|raw| {
+                let u = parse_site(raw)?;
+                let host = site_host(&u)?;
+                let kind = if host == self.host {
+                    UrlMatch::ExactHost
+                } else if self.domain.is_some() && registrable(&host) == self.domain {
+                    UrlMatch::RegistrableDomain
+                } else {
+                    return None;
+                };
+                let port = site_port(&u);
+                Some(SiteMatch {
+                    kind,
+                    same_port: kind == UrlMatch::ExactHost && port == self.port,
+                    site: match port {
+                        Some(p) => format!("{host}:{p}"),
+                        None => host,
+                    },
+                })
+            })
+            .min_by_key(SiteMatch::rank)
+    }
+
+    /// 条目里有没有明确写着 `http://` 的同主机网址。
+    fn has_http_url(&self, item: &Item) -> bool {
+        item.all_urls().into_iter().any(|raw| {
+            let raw = raw.trim();
+            raw.get(..7)
+                .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+                && host_of(raw).as_deref() == Some(self.host.as_str())
+        })
+    }
 }
 
 /// 注册域名（eTLD+1）；IP 地址和 localhost 返回自身。

@@ -6,6 +6,7 @@ import {
   type BackupInfo,
   type BackupSettings,
   type ChannelSettings,
+  type CheckupEntry,
   type Channel,
   type DeviceSummary,
   type FieldKind,
@@ -40,6 +41,8 @@ import {
   createSystemRng,
   extractHostname,
   matchUrlKind,
+  siteOf,
+  usernameField,
   type Clock,
   type Rng
 } from "./utils";
@@ -743,7 +746,7 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
             { id: "f_srvhost1", label: "主机", kind: "text", value: "192.168.50.21" },
             { id: "f_srvport1", label: "端口", kind: "text", value: "22" },
             { id: "f_srvuser1", label: "用户名", kind: "text", value: "ci-runner" },
-            { id: "f_srvpwd01", label: "密码", kind: "password", value: "Demo_MintRunner#8821_Fake" },
+            { id: "f_srvpwd01", label: "密码", kind: "password", value: "pg_DemoStaging_2026!FakeConn" },
             { id: "f_srvnote1", label: "备注", kind: "multiline", value: "内网构建节点" }
           ],
           notes: "内网测试机虚构凭据。",
@@ -771,7 +774,7 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
           urls: ["https://wiki.corp-demo.internal"],
           fields: [
             { id: "f_wikiuser", label: "用户名", kind: "text", value: "wiki_reader@corp-demo.internal" },
-            { id: "f_wikipwd1", label: "密码", kind: "password", value: "Demo_Wiki_2026!FakeOnly" },
+            { id: "f_wikipwd1", label: "密码", kind: "password", value: "wiki2024" },
             { id: "f_wikiurl1", label: "网址", kind: "url", value: "https://wiki.corp-demo.internal" },
             { id: "f_wikitotp", label: "一次性验证码", kind: "totp", value: "   " }
           ],
@@ -909,6 +912,9 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
       detail: "MCP 调用 get（条目已开启 AI 可读）"
     }
   ];
+
+  /** 条目上次被填充或复制的先后 */
+  const lastUsed = new Map<string, number>();
 
   function recordLog(
     channel: Channel,
@@ -1399,7 +1405,7 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
                   item_id: item.id,
                   item_title: ver.title,
                   field_ids: req.field_ids ?? [],
-                  detail: `用户拒绝本机确认（${req.purpose}）`
+                  detail: req.purpose
                 });
                 return {
                   type: "denied",
@@ -1411,6 +1417,7 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
             outcome = "confirmed";
           }
 
+          if (req.purpose === "fill" || req.purpose === "copy") lastUsed.set(item.id, lastUsed.size + 1);
           const wantIds = req.field_ids && req.field_ids.length > 0 ? new Set(req.field_ids) : null;
           const revealed = ver.fields
             .filter((f) => !wantIds || wantIds.has(f.id))
@@ -1434,7 +1441,7 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
             item_id: item.id,
             item_title: ver.title,
             field_ids: revealed.map((r) => r.field_id),
-            detail: `读取字段（用途：${req.purpose}）`
+            detail: req.purpose
           });
 
           return {
@@ -1818,6 +1825,7 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
             icon: g.icon,
             default_sensitivity: g.default_sensitivity,
             version: g.version,
+            is_default: g.id === groups[0]!.id,
             ...(g.shared_from ? { shared_from: { ...g.shared_from } } : {}),
             item_count: items.filter((it) => {
               const v = latestVersion(it);
@@ -2040,8 +2048,9 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
         }
 
         case "fill_candidates": {
-          const exact: FillCandidate[] = [];
-          const regDom: FillCandidate[] = [];
+          const found: FillCandidate[] = [];
+          const pageSite = siteOf(req.url);
+          const pageHost = extractHostname(req.url);
 
           for (const it of items) {
             const ver = latestVersion(it);
@@ -2050,25 +2059,14 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
               ...ver.urls,
               ...ver.fields.filter((f) => f.kind === "url" && f.value).map((f) => f.value)
             ];
-            let best: "exact_host" | "registrable_domain" | null = null;
-            for (const u of allUrls) {
-              const m = matchUrlKind(req.url, u);
-              if (m === "exact_host") {
-                best = "exact_host";
-                break;
-              }
-              if (m === "registrable_domain") {
-                best = "registrable_domain";
-              }
-            }
+            const best = allUrls
+              .map((u) => ({ kind: matchUrlKind(req.url, u), site: siteOf(u) ?? "" }))
+              .filter((m) => m.kind !== null)
+              .map((m) => ({ ...m, rank: m.kind === "exact_host" ? (m.site === pageSite ? 0 : 1) : 2 }))
+              .sort((a, b) => a.rank - b.rank)[0];
             if (!best) continue;
 
-            const userField =
-              ver.fields.find(
-                (f) =>
-                  (f.kind === "text" || f.kind === "email") &&
-                  ["用户名", "账号", "帐号", "username", "Username", "user", "login", "邮箱"].includes(f.label)
-              ) ?? ver.fields.find((f) => f.kind === "email");
+            const userField = usernameField(ver.fields);
             const pwdField = ver.fields.find((f) => f.kind === "password");
             const totpField = configuredTotp(ver.fields);
 
@@ -2080,16 +2078,128 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
               username_field_id: userField?.id ?? null,
               password_field_id: pwdField?.id ?? null,
               totp_field_id: totpField?.id ?? null,
-              match_kind: best,
+              match_kind: best.kind!,
+              same_port: best.rank === 0,
+              site: best.site,
+              http_ok: allUrls.some((u) => /^http:\/\//i.test(u) && extractHostname(u) === pageHost),
               sensitivity: ver.sensitivity
             };
-            if (best === "exact_host") exact.push(cand);
-            else regDom.push(cand);
+            found.push(cand);
           }
+          const rank = (c: FillCandidate) => (c.match_kind === "exact_host" ? (c.same_port ? 0 : 1) : 2);
+          found.sort(
+            (a, b) => rank(a) - rank(b) || (lastUsed.get(b.item_id) ?? 0) - (lastUsed.get(a.item_id) ?? 0)
+          );
 
           return {
             type: "fill_candidates",
-            candidates: [...exact, ...regDom]
+            candidates: found
+          };
+        }
+
+        case "check_login": {
+          const site = siteOf(req.url);
+          const rows = items
+            .map((it) => ({ id: it.id, ver: latestVersion(it) }))
+            .filter(({ ver }) => !ver.trashed && ver.urls.some((u) => matchUrlKind(req.url, u)))
+            .map(({ id, ver }) => ({
+              id,
+              title: ver.title,
+              high: ver.sensitivity === "high",
+              here: ver.urls.some((u) => siteOf(u) === site),
+              user: (ver.fields.find((f) => f.label === "用户名" || f.kind === "email")?.value ?? "")
+                .trim()
+                .toLowerCase(),
+              pass: ver.fields.find((f) => f.kind === "password")?.value
+            }))
+            .filter((r) => r.pass !== undefined);
+          const user = req.username.trim().toLowerCase();
+          const same = rows.find((r) => !r.high && (!user || !r.user || r.user === user) && r.pass === req.password);
+          if (same) return { type: "login_check", status: "same", item_id: same.id, title: same.title };
+          const here = rows.filter((r) => r.here && (!user || r.user === user));
+          const old = here.filter((r) => !r.high && r.pass === req.current_password);
+          const picked = here.find((r) => r.id === req.item_id);
+          const hit =
+            picked && (picked.high || !req.current_password || old.includes(picked))
+              ? picked
+              : old.length === 1
+                ? old[0]
+                : here.length === 1
+                  ? here[0]
+                  : old.length === 0
+                    ? picked
+                    : undefined;
+          if (!hit) return { type: "login_check", status: "new" };
+          return {
+            type: "login_check",
+            status: hit.high ? "exists" : "changed",
+            item_id: hit.id,
+            title: hit.title
+          };
+        }
+
+        case "password_checkup": {
+          if (channel !== "desktop") {
+            return { type: "denied", reason: "channel_not_allowed", message: "密码体检只能在桌面程序里用" };
+          }
+          const all = items.flatMap((it) => {
+            const ver = latestVersion(it);
+            if (ver.trashed) return [];
+            return ver.fields
+              .filter((f) => f.kind === "password" && f.value)
+              .map((f) => ({
+                value: f.value,
+                hints: [ver.title, usernameField(ver.fields)?.value ?? "", ...ver.urls]
+                  .flatMap((h) => h.toLowerCase().split(/[^\p{L}\p{N}]+/u))
+                  .filter((w) => w.length >= 4),
+                entry: {
+                  item_id: it.id,
+                  field_id: f.id,
+                  field_label: f.label,
+                  title: ver.title,
+                  template: ver.template,
+                  group_name: groupNameById(ver.group_id),
+                  username: usernameField(ver.fields)?.value || undefined,
+                  sensitivity: ver.sensitivity
+                }
+              }));
+          });
+          const high = new Set(all.filter((x) => x.entry.sensitivity === "high").map((x) => x.entry.item_id)).size;
+          let outcome: LogOutcome = "allowed";
+          if (req.include_high && high > 0 && opts.onConfirmHighSensitivity) {
+            const ok = await opts.onConfirmHighSensitivity({
+              actionLabel: `体检 ${high} 个高敏感条目的密码（只看强弱和重复，不显示密码）`,
+              itemId: "",
+              itemTitle: "",
+              channel
+            });
+            if (!ok) {
+              recordLog(channel, "read", "denied", { detail: "密码体检" });
+              return { type: "denied", reason: "user_rejected", message: "用户拒绝了这次读取" };
+            }
+            outcome = "confirmed";
+          }
+          const seen = all.filter((x) => req.include_high || x.entry.sensitivity !== "high");
+          // 假数据够用就行：真正的强弱判断在 agent 里
+          const weak = seen
+            .filter((x) => x.value.length < 12)
+            .map((x) => ({
+              ...x.entry,
+              very_weak: x.value.length < 8,
+              reason: x.hints.some((w) => x.value.toLowerCase().includes(w)) ? ("personal" as const) : ("simple" as const)
+            }));
+          const same = new Map<string, CheckupEntry[]>();
+          for (const x of seen) {
+            const list = same.get(x.value) ?? [];
+            if (!list.some((e) => e.item_id === x.entry.item_id)) same.set(x.value, [...list, x.entry]);
+          }
+          recordLog(channel, "read", outcome, { detail: "密码体检" });
+          return {
+            type: "password_checkup",
+            checked: seen.length,
+            high_skipped: req.include_high ? 0 : high,
+            weak,
+            reused: [...same.values()].filter((v) => v.length > 1).map((entries) => ({ entries }))
           };
         }
 
@@ -2110,7 +2220,7 @@ export function createMockAgent(opts: MockAgentOptions = {}): MockAgent {
               const nextVer: StoredVersion = {
                 ...base,
                 version: base.version + 1,
-                urls: base.urls.includes(req.url) ? [...base.urls] : [...base.urls, req.url],
+                urls: base.urls.some((u) => siteOf(u) === siteOf(req.url)) ? [...base.urls] : [...base.urls, req.url],
                 fields,
                 updated_at: now,
                 updated_by_device: deviceId,

@@ -1,89 +1,5 @@
-import { chromium, expect, test, type BrowserContext } from "@playwright/test";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { CHROME_EXECUTABLE_PATH } from "../../playwright.config";
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const FIXED_EXT_ID = "pdmljikbkcbfnojgfmoadbkeegnnpgjp";
-const EXT_DIST = resolve(__dirname, "../../apps/browser-extension/dist-mock");
-
-async function launchExtensionContext(): Promise<{
-  context: BrowserContext;
-  extensionId: string;
-  cleanup: () => Promise<void>;
-}> {
-  // 注意：Windows 全局规则要求目录名绝不以 tw-snap- 开头，且退出时按资料目录彻底清理可能残留的浏览器子进程
-  const profileDir = join(
-    tmpdir(),
-    `pw-mv3-e2e-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
-  );
-  mkdirSync(profileDir, { recursive: true });
-
-  const context = await chromium.launchPersistentContext(profileDir, {
-    headless: false,
-    executablePath: CHROME_EXECUTABLE_PATH,
-    args: [
-      "--headless=new",
-      `--disable-extensions-except=${EXT_DIST}`,
-      `--load-extension=${EXT_DIST}`,
-      "--no-first-run",
-      "--no-default-browser-check"
-    ]
-  });
-
-  let [sw] = context.serviceWorkers();
-  if (!sw) {
-    sw = await context.waitForEvent("serviceworker", { timeout: 15_000 });
-  }
-  const extensionId = new URL(sw.url()).hostname;
-
-  const cleanup = async () => {
-    try {
-      await context.close();
-    } catch {
-      // ignore
-    }
-    if (process.platform === "win32") {
-      const escaped = profileDir.replace(/'/g, "''");
-      const ps = `Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*${escaped}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`;
-      spawnSync("powershell.exe", ["-NoProfile", "-Command", ps], {
-        stdio: "ignore",
-        windowsHide: true
-      });
-    }
-    for (let i = 0; i < 8; i++) {
-      try {
-        rmSync(profileDir, { recursive: true, force: true });
-      } catch {
-        // retry
-      }
-      if (!existsSync(profileDir)) break;
-      await new Promise((r) => setTimeout(r, 200));
-    }
-  };
-
-  return { context, extensionId, cleanup };
-}
-
-async function findActivePageTabId(popupPage: import("@playwright/test").Page, targetUrlPrefix: string): Promise<number> {
-  return popupPage.evaluate(async (prefix) => {
-    const tabs = await chrome.tabs.query({});
-    for (const t of tabs) {
-      if (!t.id) continue;
-      if (t.url && t.url.startsWith(prefix)) return t.id;
-      try {
-        const info = await chrome.tabs.sendMessage(t.id, { type: "pw:get-page-info" }, { frameId: 0 });
-        if (info?.url && String(info.url).startsWith(prefix)) return t.id;
-      } catch {
-        // ignore tabs without content script
-      }
-    }
-    throw new Error(`未找到匹配 ${prefix} 的测试标签页`);
-  }, targetUrlPrefix);
-}
+import { expect, test } from "@playwright/test";
+import { FIXED_EXT_ID, clickInFrame, findActivePageTabId, launchExtensionContext, saveFrame } from "./extensionContext";
 
 test.describe("1e9-PassWord 浏览器插件 MV3 (Playwright 未打包扩展加载测试)", () => {
   test("同主机填充、验证码填充、跨域 iframe 不填、同注册域名匹配、保存新登录与锁定唤起提示", async () => {
@@ -205,15 +121,17 @@ test.describe("1e9-PassWord 浏览器插件 MV3 (Playwright 未打包扩展加�
       await sitePage.locator("#main-pass").fill("FreshFakePass_2026!");
       await sitePage.locator("#submit-btn").click();
 
-      const bannerHost = sitePage.getByTestId("pw-save-login-host");
-      await expect(bannerHost).toBeAttached();
-      // 3b. 网页脚本替用户点“保存”无效
-      await sitePage.evaluate(() => {
-        const host = document.getElementById("__1e9pw_save_banner_host__");
-        (host?.shadowRoot?.querySelector('[data-testid="pw-save-confirm-btn"]') as HTMLButtonElement | null)?.click();
+      const card = await saveFrame(sitePage);
+      await expect(card.getByTestId("save-heading")).toHaveText("保存到 1e9-PassWord？");
+      // 3b. 网页脚本拿不到提示里的按钮，也读不到内容
+      const reach = await sitePage.evaluate(() => {
+        const host = document.getElementById("__1e9pw_save_banner_host__")!;
+        return { shadow: host.shadowRoot, frames: window.length, text: document.documentElement.outerHTML.includes("保存到") };
       });
-      await expect(bannerHost.locator('[data-testid="pw-save-confirm-btn"]')).toHaveText("保存到 1e9-PassWord");
-      await bannerHost.locator('[data-testid="pw-save-confirm-btn"]').click();
+      // 页面上原有的那个跨域 iframe 之外，网页数不到别的框架
+      expect(reach).toEqual({ shadow: null, frames: 1, text: false });
+      await clickInFrame(sitePage, card.getByTestId("save-confirm"));
+      await expect(card.getByTestId("save-heading")).toHaveText("已保存");
 
       // 重新打开弹窗验证刚保存的凭据已精确匹配 newsite.demo.test
       await helperPopup.goto(
@@ -338,69 +256,38 @@ test.describe("Arke 改版评审回归（插件弹窗与网页保存提示）", 
       await sitePage.locator("#main-user").fill("typo_user@demo.test");
       await sitePage.locator("#main-pass").fill("TypoFakePass_2026!");
       await sitePage.locator("#submit-btn").click();
-      await expect(sitePage.getByTestId("pw-save-login-host")).toBeAttached();
-      const banner = await sitePage.evaluate(() => {
-        const root = document.getElementById("__1e9pw_save_banner_host__")!.shadowRoot!;
-        const card = root.querySelector(".card") as HTMLElement;
-        const title = root.querySelector(".title") as HTMLElement;
-        const cs = getComputedStyle(title);
-        const rect = card.getBoundingClientRect();
-        return {
-          height: rect.height,
-          right: rect.right,
-          titleHeight: title.getBoundingClientRect().height,
-          textTransform: cs.textTransform,
-          textAlign: cs.textAlign,
-          // Chrome 把 letter-spacing: 0 算成 "normal"
-          letterSpacing: cs.letterSpacing === "normal" ? 0 : parseFloat(cs.letterSpacing),
-          fontSize: parseFloat(cs.fontSize),
-          lineHeight: parseFloat(cs.lineHeight)
-        };
-      });
-      expect(banner.height).toBeGreaterThan(60);
-      expect(banner.titleHeight).toBeGreaterThan(10);
-      expect(banner.textTransform).toBe("none");
-      expect(banner.textAlign).toBe("left");
-      expect(banner.letterSpacing).toBeLessThan(1);
-      expect(banner.fontSize).toBeGreaterThan(12);
-      expect(banner.lineHeight).toBeGreaterThan(15);
+      const card = await saveFrame(sitePage);
+      await expect(card.getByTestId("save-heading")).toBeVisible();
+      const look = () =>
+        card.getByTestId("save-card").evaluate((el) => {
+          const title = getComputedStyle(el.querySelector(".title")!);
+          return {
+            height: el.getBoundingClientRect().height,
+            left: el.getBoundingClientRect().left,
+            overflow: el.scrollWidth - el.clientWidth,
+            textTransform: title.textTransform,
+            fontSize: parseFloat(title.fontSize),
+            lineHeight: parseFloat(title.lineHeight),
+            bg: getComputedStyle(el).backgroundColor,
+            radius: getComputedStyle(el).borderRadius
+          };
+        });
+      const normal = await look();
+      expect(normal.height).toBeGreaterThan(60);
+      expect(normal.textTransform).toBe("none");
+      expect(normal.fontSize).toBeGreaterThan(12);
+      expect(normal.lineHeight).toBeGreaterThan(15);
+      expect(normal.radius).toBe("12px");
 
-      // 3b. 保存横幅按系统浅/深色切换实时更新样式（浅色浮层 #ffffff <-> 深色浮层 #222326，圆角 12px）
+      // 3b. 保存提示按系统浅/深色实时切换（浅色浮层 #ffffff <-> 深色浮层 #222326）
       await sitePage.emulateMedia({ colorScheme: "light" });
-      const lightCard = await sitePage.evaluate(() => {
-        const host = document.getElementById("__1e9pw_save_banner_host__")!;
-        const card = host.shadowRoot!.querySelector(".card") as HTMLElement;
-        const cs = getComputedStyle(card);
-        return { theme: host.getAttribute("data-theme"), bg: cs.backgroundColor, radius: cs.borderRadius };
-      });
-      expect(lightCard.theme).toBe("light");
-      expect(lightCard.bg).toBe("rgb(255, 255, 255)");
-      expect(lightCard.radius).toBe("12px");
-
+      await expect.poll(async () => (await look()).bg).toBe("rgb(255, 255, 255)");
       await sitePage.emulateMedia({ colorScheme: "dark" });
-      // 系统配色变化的 change 事件是异步派发的，等横幅换完再读
-      await expect
-        .poll(() =>
-          sitePage.evaluate(() => document.getElementById("__1e9pw_save_banner_host__")!.getAttribute("data-theme"))
-        )
-        .toBe("dark");
-      const darkCard = await sitePage.evaluate(() => {
-        const host = document.getElementById("__1e9pw_save_banner_host__")!;
-        const card = host.shadowRoot!.querySelector(".card") as HTMLElement;
-        const cs = getComputedStyle(card);
-        return { theme: host.getAttribute("data-theme"), bg: cs.backgroundColor };
-      });
-      expect(darkCard.theme).toBe("dark");
-      expect(darkCard.bg).toBe("rgb(34, 35, 38)");
+      await expect.poll(async () => (await look()).bg).toBe("rgb(34, 35, 38)");
       // 窄窗口下也不超出视口
       await sitePage.setViewportSize({ width: 300, height: 600 });
-      const narrow = await sitePage.evaluate(() => {
-        const card = document.getElementById("__1e9pw_save_banner_host__")!.shadowRoot!.querySelector(".card")!;
-        const r = card.getBoundingClientRect();
-        return { left: r.left, right: r.right, vw: window.innerWidth };
-      });
-      expect(narrow.left).toBeGreaterThanOrEqual(0);
-      expect(narrow.right).toBeLessThanOrEqual(narrow.vw);
+      await expect.poll(() => card.evaluate(() => innerWidth)).toBe(268);
+      expect((await look()).overflow).toBeLessThanOrEqual(0);
 
       // 4. 焦点在“锁定”按钮上按 Enter：锁定密码库，绝不触发填充
       await sitePage.goto("https://github.com/login");

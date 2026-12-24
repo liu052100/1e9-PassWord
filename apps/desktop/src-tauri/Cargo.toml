@@ -21,7 +21,7 @@ path = "src/main.rs"
 default = ["tauri-app"]
 custom-protocol = ["tauri/custom-protocol"]
 # 完整 Tauri 2 图形窗口（Linux 交叉检查无 GTK sysroot 时可 --no-default-features 检查全部跨平台通道与业务逻辑）
-tauri-app = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-plugin-single-instance", "dep:window-vibrancy", "dep:gtk", "dep:gdkx11"]
+tauri-app = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-global-shortcut", "dep:window-vibrancy", "dep:gtk", "dep:gdkx11"]
 # 开发与界面测试用内置假 agent（基于 pw-core / pw-proto 真实类型与假数据，不读任何真实密钥）
 mock-agent = []
 
@@ -43,9 +43,10 @@ thiserror.workspace = true
 toml_edit = "0.25"
 zeroize.workspace = true
 arboard = "3.4"
-tauri = { version = "2", features = [], optional = true }
+tauri = { version = "2", features = ["tray-icon"], optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
 tauri-plugin-single-instance = { version = "2", optional = true }
+tauri-plugin-global-shortcut = { version = "2", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 window-vibrancy = { version = "0.8", optional = true }

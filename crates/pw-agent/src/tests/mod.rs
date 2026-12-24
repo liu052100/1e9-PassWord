@@ -2,12 +2,15 @@
 //!
 //! - `local`：本地模式（无服务端）增改、历史、回收站清理，本地 ↔ 同步切换
 //! - `sync`：真 pw-server（127.0.0.1 随机端口）+ 两台设备：并发修改、离线、作废令牌、防回滚
+//! - `checkup`：密码体检（弱密码、重复密码、高敏感条目不确认不查）
 //! - `perms`：权限（普通不弹、高敏感每次弹、MCP 限制、超时）
 //! - `backup`：自动备份时机、保留份数、恢复后数据一致
 //! - `pipe`：真管道 / socket 端到端
 //! - `ssh`：SSH 钥匙来源（列钥匙、签名确认、启动与地址被占用）
 
 mod backup;
+mod browser;
+mod checkup;
 mod import;
 mod local;
 mod mcp_http;

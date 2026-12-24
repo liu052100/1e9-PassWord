@@ -1,15 +1,16 @@
-import { extractLoginCredentialsFromForm } from "./formLogic";
+import { watchLogins } from "./capture";
+import { createFieldMenu } from "./fieldMenu";
+import { findLoginPassword, groupOf, soleLoginPassword } from "./formLogic";
+import type { Send } from "./overlay";
+import { createSaveBanner } from "./saveBanner";
 import { claimContentScriptGuard, handleContentFillMessage } from "./tabFill";
-import { getPalette, type PaletteTheme } from "@1e9pw/ui-shared/palette";
-import {
-  buildSaveBannerCss,
-  detectBannerTheme,
-  subscribeBannerTheme
-} from "./bannerTheme";
+
+/** 分步登录：第一步填了用户名后，等密码框出现的最长时间（和后台的有效期一致）。 */
+const CONTINUE_MS = 2 * 60_000;
 
 (() => {
   // 铁律：任何子框架 / 跨域 iframe 中一律不执行自动填充也不监听表单提交；
-  // 同时用全局标记防止弹窗重注 content.js 时重复注册 submit / onMessage 监听器。
+  // 同时用全局标记防止弹窗重注 content.js 时重复注册监听器。
   let isTop = false;
   try {
     isTop = window.top === window.self;
@@ -18,152 +19,66 @@ import {
   }
   if (!claimContentScriptGuard(globalThis as unknown as Record<string, unknown>, isTop)) return;
 
-  const BANNER_HOST_ID = "__1e9pw_save_banner_host__";
-  let stopThemeWatch: (() => void) | null = null;
-
-  function removeSaveBanner() {
-    if (stopThemeWatch) {
-      stopThemeWatch();
-      stopThemeWatch = null;
-    }
-    document.getElementById(BANNER_HOST_ID)?.remove();
-  }
-
-  function renderSaveLoginBanner(info: { url: string; username: string }) {
-    removeSaveBanner();
-    const hostEl = document.createElement("div");
-    hostEl.id = BANNER_HOST_ID;
-    hostEl.setAttribute("data-testid", "pw-save-login-host");
-    // 宿主元素只负责定位；字体、行高、大小写等全部在 Shadow DOM 里重置，不继承网页的排版
-    hostEl.style.cssText =
-      "all:initial;position:fixed;top:16px;right:16px;z-index:2147483647;display:block;";
-
-    const shadow = hostEl.attachShadow({ mode: "open" });
-    let siteHost = "当前网站";
+  /** 发给后台；扩展更新后旧脚本失效，这时一律当作没有回应。 */
+  const send: Send = async <T>(msg: Record<string, unknown>) => {
     try {
-      siteHost = new URL(info.url).hostname || siteHost;
+      return ((await chrome.runtime.sendMessage(msg)) ?? null) as T | null;
     } catch {
-      // ignore
+      return null;
     }
+  };
 
-    const style = document.createElement("style");
-    const applyTheme = (theme: PaletteTheme) => {
-      hostEl.setAttribute("data-theme", theme);
-      style.textContent = buildSaveBannerCss(getPalette(theme));
-    };
-    const matchMediaFn = typeof window.matchMedia === "function" ? window.matchMedia.bind(window) : undefined;
-    applyTheme(detectBannerTheme(matchMediaFn));
-    stopThemeWatch = subscribeBannerTheme(matchMediaFn, applyTheme);
+  const banner = createSaveBanner();
+  const menu = createFieldMenu(send);
+  let continuing: ReturnType<typeof setInterval> | null = null;
+  let continueTarget: HTMLInputElement | null = null;
 
-    const card = document.createElement("div");
-    card.className = "card";
-    card.setAttribute("role", "dialog");
-    card.setAttribute("aria-label", "保存到 1e9-PassWord");
-
-    const title = document.createElement("div");
-    title.className = "title";
-    title.textContent = "保存到 1e9-PassWord？";
-
-    const sub = document.createElement("div");
-    sub.className = "sub";
-    sub.textContent = info.username
-      ? `检测到 ${siteHost} 的登录账号「${info.username}」`
-      : `检测到 ${siteHost} 的新登录密码`;
-
-    const actions = document.createElement("div");
-    actions.className = "actions";
-
-    const cancelBtn = document.createElement("button");
-    cancelBtn.type = "button";
-    cancelBtn.className = "btn-ghost";
-    cancelBtn.setAttribute("data-testid", "pw-save-dismiss-btn");
-    cancelBtn.textContent = "暂不保存";
-    cancelBtn.addEventListener("click", (ev) => {
-      // 网页脚本能拿到这个按钮并调用 .click()；只认用户真实点击
-      if (!ev.isTrusted) return;
-      void chrome.runtime.sendMessage({ type: "pw:dismiss-save-login" });
-      removeSaveBanner();
-    });
-
-    const saveBtn = document.createElement("button");
-    saveBtn.type = "button";
-    saveBtn.className = "btn-primary";
-    saveBtn.setAttribute("data-testid", "pw-save-confirm-btn");
-    saveBtn.textContent = "保存到 1e9-PassWord";
-    saveBtn.addEventListener("click", (ev) => {
-      // 只认用户真实点击：否则网页可以替用户点“保存”，悄悄往密码库里塞条目
-      if (!ev.isTrusted) return;
-      saveBtn.disabled = true;
-      saveBtn.textContent = "正在加密保存…";
-      chrome.runtime.sendMessage({ type: "pw:confirm-save-login" }, (res) => {
-        if (res?.ok) {
-          title.textContent = "已加密保存到 1e9-PassWord ✓";
-          sub.textContent = "凭据已由本机 pw agent 加密入库";
-          actions.remove();
-          setTimeout(removeSaveBanner, 1600);
-        } else {
-          saveBtn.disabled = false;
-          saveBtn.textContent = "重试保存";
-          sub.textContent = res?.error || res?.response?.message || "保存失败，请先解锁密码库";
-        }
-      });
-    });
-
-    actions.append(cancelBtn, saveBtn);
-    card.append(title, sub, actions);
-    shadow.append(style, card);
-    document.documentElement.appendChild(hostEl);
+  /** 密码框一出现就请后台接着填第一步选的账号。 */
+  function waitForPassword() {
+    if (continuing) clearInterval(continuing);
+    const until = Date.now() + CONTINUE_MS;
+    continuing = setInterval(() => {
+      // 用户没在看这一页、或分不清是哪个框时不填
+      continueTarget = document.visibilityState === "visible" ? soleLoginPassword(document) : null;
+      if (!continueTarget && Date.now() < until) return;
+      clearInterval(continuing!);
+      continuing = null;
+      if (continueTarget && !continueTarget.value) void send({ type: "pw:continue-fill" });
+    }, 250);
   }
 
-  // 监听表单提交，捕获新登录凭据交由 Service Worker 暂存并展示提示
-  document.addEventListener(
-    "submit",
-    (e) => {
-      // 网页自己 dispatchEvent 出来的假提交不算（真实提交和 requestSubmit() 都是 isTrusted）
-      if (!e.isTrusted) return;
-      const form = e.target;
-      if (!(form instanceof HTMLFormElement)) return;
-      const creds = extractLoginCredentialsFromForm(form);
-      if (!creds) return;
-      const pageUrl = window.location.href;
-      try {
-        chrome.runtime.sendMessage(
-          {
-            type: "pw:login-submitted",
-            username: creds.username,
-            password: creds.password
-          },
-          () => {
-            if (chrome.runtime.lastError) return;
-            // 若是单页应用阻止了页面跳转，立即在当前页弹出保存提示
-            renderSaveLoginBanner({ url: pageUrl, username: creds.username });
-          }
-        );
-      } catch {
-        // 扩展已重载使旧内容脚本上下文失效时静默忽略
-      }
-    },
-    true
-  );
+  async function checkPending() {
+    const res = await send<{ save?: string | null; continues?: boolean }>({ type: "pw:get-pending-login" });
+    if (res?.save) banner.show(res.save);
+    if (res?.continues) waitForPassword();
+  }
 
-  // 若是传统多页表单提交后跳转到新页面，加载完成后检查本标签页是否有刚提交的待保存登录
-  chrome.runtime.sendMessage({ type: "pw:get-pending-login" }, (res) => {
-    if (chrome.runtime.lastError) return;
-    if (res?.ok && res.pending) {
-      renderSaveLoginBanner(res.pending);
+  watchLogins(send, () => void checkPending());
+  // 传统网站提交后跳到新页面，在新页面上接着提示
+  void checkPending();
+
+  // 工具栏图标上的账号数：只在用户看着这一页时查
+  const reportVisible = () => document.visibilityState === "visible" && void send({ type: "pw:page-visible" });
+  document.addEventListener("visibilitychange", reportVisible);
+  window.addEventListener("pageshow", (e) => e.persisted && reportVisible());
+  reportVisible();
+
+  // 响应后台和弹窗的填充指令
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (!msg || typeof msg !== "object" || sender.id !== chrome.runtime.id) return undefined;
+    const m = msg as Record<string, unknown>;
+    if (m.type === "pw:open-menu") {
+      sendResponse({ ok: menu.openByShortcut() });
+      return false;
     }
-  });
-
-  // 响应来自扩展弹窗的查询与自动填充指令
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-    if (!msg || typeof msg !== "object") return undefined;
-    const result = handleContentFillMessage(
-      msg as Record<string, unknown>,
-      document,
-      window.location,
-      window.top === window.self
-    );
+    const target = m.continuing === true ? continueTarget : menu.activeField();
+    const result = handleContentFillMessage(m, document, window.location, window.top === window.self, target);
     if (result === undefined) return undefined;
+    if (m.anchored === true && m.continuing !== true && (result as { filled?: boolean }).filled) {
+      const field = menu.activeField();
+      menu.filled(field && m.type === "pw:fill-credentials" && m.password ? findLoginPassword(groupOf(field)) : null);
+      if (m.continues === true) waitForPassword();
+    }
     sendResponse(result);
     return false;
   });

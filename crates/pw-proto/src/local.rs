@@ -159,8 +159,12 @@ pub enum Request {
     ChangePassword(ChangePasswordRequest),
     /// 浏览器插件：按网址找条目 → [`Response::FillCandidates`]
     FillCandidates(FillCandidatesRequest),
+    /// 浏览器插件：刚提交的登录是不是已经保存过 → [`Response::LoginCheck`]
+    CheckLogin(CheckLoginRequest),
     /// 浏览器插件：保存新登录或改密码 → [`Response::ItemSaved`]
     SaveLogin(SaveLoginRequest),
+    /// 桌面程序：查弱密码和重复使用的密码，只返回结论 → [`Response::PasswordCheckup`]
+    PasswordCheckup(PasswordCheckupRequest),
     /// 本地 → 同步：把本地全部记录上传到一个空服务端，然后转成同步模式 → [`Response::Status`]
     ServerConnect(ServerConnectRequest),
     /// 同步 → 本地：保留本机数据，作废本设备令牌 → [`Response::Status`]
@@ -252,7 +256,9 @@ impl Request {
             Request::Export(_) => "export",
             Request::ChangePassword(_) => "change_password",
             Request::FillCandidates(_) => "fill_candidates",
+            Request::CheckLogin(_) => "check_login",
             Request::SaveLogin(_) => "save_login",
+            Request::PasswordCheckup(_) => "password_checkup",
             Request::ServerConnect(_) => "server_connect",
             Request::ServerDisconnect => "server_disconnect",
             Request::BackupNow => "backup_now",
@@ -607,6 +613,135 @@ pub struct FillCandidatesRequest {
     pub url: String,
 }
 
+/// `check_login`：拿刚提交的账号密码和密码库比对，只返回比对结论，不返回任何字段值。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckLoginRequest {
+    /// 页面网址
+    pub url: String,
+    /// 用户名（改密码页常常没有，留空）
+    #[serde(default)]
+    pub username: String,
+    /// 刚提交的密码
+    pub password: SecretString,
+    /// 改密码页里填的旧密码，用来认出是哪个账号
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_password: Option<SecretString>,
+    /// 用户刚在这个页面上选过的条目：有几个同名账号时用来认出是哪个
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<Uuid>,
+}
+
+/// `check_login` 的结论。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginCheckStatus {
+    /// 没有保存过
+    New,
+    /// 已保存，密码也相同
+    Same,
+    /// 已保存，但密码不同
+    Changed,
+    /// 已保存，但条目是高敏感，不比对密码（否则等于绕过确认框试密码）
+    Exists,
+}
+
+/// `check_login` 结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginCheck {
+    /// 结论
+    pub status: LoginCheckStatus,
+    /// 对应的条目（`new` 时没有）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<Uuid>,
+    /// 条目标题（`new` 时没有）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// `password_checkup`
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PasswordCheckupRequest {
+    /// 连高敏感条目一起查（要本机确认一次）
+    #[serde(default)]
+    pub include_high: bool,
+}
+
+/// 密码为什么容易猜。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WeakReason {
+    /// 常见密码，或只改了几个字符
+    Common,
+    /// 用了条目自己的标题、用户名或网址
+    Personal,
+    /// 键盘上相邻的键
+    Keyboard,
+    /// 重复的字符或片段
+    Repeated,
+    /// 连续的字母或数字
+    Sequence,
+    /// 日期或年份
+    Date,
+    /// 单独的单词或人名
+    Word,
+    /// 太短或太简单
+    Simple,
+}
+
+/// 体检结果里的一个密码（不含值）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckupEntry {
+    /// 条目编号
+    pub item_id: Uuid,
+    /// 字段编号
+    pub field_id: String,
+    /// 字段名
+    pub field_label: String,
+    /// 条目标题
+    pub title: String,
+    /// 模板编号
+    pub template: String,
+    /// 分组名
+    pub group_name: String,
+    /// 用户名
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// 敏感度
+    pub sensitivity: Sensitivity,
+}
+
+/// 一个弱密码。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WeakPassword {
+    /// 哪一个
+    #[serde(flatten)]
+    pub entry: CheckupEntry,
+    /// 几乎一猜就中（否则只是偏弱）
+    pub very_weak: bool,
+    /// 原因
+    pub reason: WeakReason,
+}
+
+/// 用了同一个密码的几个条目。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReusedPassword {
+    /// 至少两个，条目互不相同
+    pub entries: Vec<CheckupEntry>,
+}
+
+/// `password_checkup` 结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PasswordCheckup {
+    /// 查了几个密码
+    pub checked: u32,
+    /// 没查的高敏感条目数（`include_high` 时是 0）
+    pub high_skipped: u32,
+    /// 弱密码，最弱的在前
+    pub weak: Vec<WeakPassword>,
+    /// 重复使用的密码，条目多的在前
+    pub reused: Vec<ReusedPassword>,
+}
+
 /// `save_login`
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SaveLoginRequest {
@@ -782,6 +917,10 @@ pub enum Response {
     Exported(ExportResult),
     /// 浏览器填充候选
     FillCandidates(FillCandidateList),
+    /// 刚提交的登录是否已保存
+    LoginCheck(LoginCheck),
+    /// 密码体检结论
+    PasswordCheckup(PasswordCheckup),
     /// 备份完成
     BackupDone(BackupInfo),
     /// 备份列表
@@ -1176,6 +1315,9 @@ pub struct GroupSummary {
     pub item_count: u32,
     /// 当前版本
     pub version: u64,
+    /// 新建条目没指定分组时放进这个分组
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_default: bool,
     /// 只在别人共享给我的分组上出现。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_from: Option<SharedFrom>,
@@ -1394,11 +1536,20 @@ pub struct FillCandidate {
     pub totp_field_id: Option<String>,
     /// 匹配程度
     pub match_kind: UrlMatch,
+    /// 主机名和端口都与页面相同（没写端口按协议默认端口算，80 和 443 视为相同）
+    #[serde(default)]
+    pub same_port: bool,
+    /// 匹配上的那个网址的“主机名[:端口]”，用来区分同一主机上的不同系统
+    #[serde(default)]
+    pub site: String,
+    /// 条目里明确存了同主机的 `http://` 网址；页面是未加密的 HTTP 时，只有它为真才能填密码
+    #[serde(default)]
+    pub http_ok: bool,
     /// 敏感度（高敏感的填充会弹确认）
     pub sensitivity: Sensitivity,
 }
 
-/// `fill_candidates` 结果（先完全匹配，再注册域名匹配）。
+/// `fill_candidates` 结果（先主机名和端口都相同，再主机名相同，最后注册域名相同）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FillCandidateList {
     /// 候选

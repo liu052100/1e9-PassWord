@@ -224,6 +224,24 @@ export function matchUrlKind(pageUrl: string, itemUrl: string): UrlMatch | null 
   return null;
 }
 
+/** 登录用的用户名字段。与 pw-core 的 username_field 规则一致。 */
+export function usernameField<T extends { label: string; kind: FieldKind }>(fields: readonly T[]): T | undefined {
+  const names = ["用户名", "账号", "帐号", "username", "Username", "user", "login", "邮箱"];
+  return (
+    fields.find((f) => (f.kind === "text" || f.kind === "email") && names.includes(f.label)) ??
+    fields.find((f) => f.kind === "email")
+  );
+}
+
+/** “主机名[:端口]”；默认端口（80、443、没写）不带端口。与 pw-agent 的规则一致。 */
+export function siteOf(rawUrl: string): string | null {
+  const host = extractHostname(rawUrl);
+  if (!host) return null;
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(rawUrl);
+  const port = new URL(hasScheme ? rawUrl : `https://${rawUrl}`).port;
+  return port && port !== "80" && port !== "443" ? `${host}:${port}` : host;
+}
+
 export function evaluatePasswordStrength(pw: string): { score: number; label: string } {
   if (!pw) return { score: 0, label: "未输入" };
   let score = 0;

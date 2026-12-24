@@ -50,10 +50,11 @@
   import SetupWizardView from "./views/SetupWizardView.svelte";
   import UnlockView from "./views/UnlockView.svelte";
   import DetailEditView from "./views/DetailEditView.svelte";
+  import CheckupView from "./views/CheckupView.svelte";
   import ManagementPanel, { type AdminTab, type SettingsSection } from "./views/ManagementPanel.svelte";
 
   type ScreenMode = "offline" | "setup" | "unlock" | "vault";
-  type VaultWorkspace = "list" | "detail" | AdminTab;
+  type VaultWorkspace = "list" | "detail" | "checkup" | AdminTab;
 
   // 高敏感确认模态框（供浏览器/测试假 agent 模拟 Windows Hello 交互）
   let helloModalOpen = $state(false);
@@ -181,6 +182,10 @@
   let searchQuery = $state("");
   let selectedItemId = $state<string | null>(null);
   let detailItemId = $state<string | null>(null);
+  // 从体检结果打开的条目，返回时回到体检页接着改下一个
+  let detailBack = $state<"list" | "checkup">("list");
+  // 上次体检发现的问题数，没查过就不显示
+  let checkupCount = $state<number | null>(null);
   let newItemTemplateId = $state("login");
   let searchInputEl = $state<HTMLInputElement | null>(null);
   let listView = $state<"grid" | "list">("list");
@@ -309,10 +314,14 @@
 
   // 后台代理可能被重启、被命令行锁定或掉线，界面不能停在旧状态：
   // 定时和窗口重新获得焦点时核对一次，锁了就回解锁页并清掉已加载的列表。
-  let syncingAgent = false;
-  async function syncAgentState() {
-    if (syncingAgent || screen === "setup") return;
-    syncingAgent = true;
+  // 正在核对时再来的调用等同一次结果
+  let syncing: Promise<void> | null = null;
+  function syncAgentState(): Promise<void> {
+    if (screen === "setup") return Promise.resolve();
+    syncing ??= checkAgentState().finally(() => (syncing = null));
+    return syncing;
+  }
+  async function checkAgentState() {
     try {
       const st = await bridge.request({ type: "status" });
       if (st.type !== "status") return;
@@ -336,8 +345,6 @@
         agentOnline = false;
         screen = "offline";
       }
-    } finally {
-      syncingAgent = false;
     }
   }
 
@@ -354,6 +361,14 @@
   $effect(() => {
     void bootstrap();
   });
+
+  // 快速搜索小窗里选了“打开条目”。主窗口可能一直藏着，先核对锁定状态再跳
+  onDestroy(
+    bridge.onOpenItem(async (id) => {
+      if (screen !== "vault") await syncAgentState();
+      if (screen === "vault" && !helloModalOpen && !confirmState && !anyShareModalOpen) openItemDetail(id);
+    })
+  );
 
   // 全局快捷键：Ctrl+K 搜索、Ctrl+N 新建、Ctrl+L 锁定
   function handleGlobalKeydown(e: KeyboardEvent) {
@@ -587,6 +602,7 @@
     shareModalGroupId = null;
     memberModalGroupId = null;
     joinModalOpen = false;
+    checkupCount = null;
     ownedShares = {};
     activeJoins = [];
     draftDirty = false;
@@ -617,6 +633,9 @@
     });
   }
 
+  /** 回上一级：从体检点进来的详情回体检页，其余回列表 */
+  const goBack = () => goWorkspace(workspace === "detail" ? detailBack : "list");
+
   function openSettingsSection(section: SettingsSection) {
     guardLeave(() => {
       requestedSettingsSection = section;
@@ -627,6 +646,7 @@
   function openItemDetail(id: string) {
     if (workspace === "detail" && detailItemId === id) return;
     guardLeave(() => {
+      detailBack = workspace === "checkup" ? "checkup" : "list";
       selectedItemId = id;
       detailItemId = id;
       workspace = "detail";
@@ -644,6 +664,7 @@
     guardLeave(() => {
       newItemTemplateId = tplId;
       draftKey += 1;
+      detailBack = "list";
       detailItemId = null;
       workspace = "detail";
     }, "新建条目");
@@ -685,7 +706,8 @@
     });
   });
 
-  const ADMIN_TITLES: Record<AdminTab, string> = {
+  const ADMIN_TITLES: Record<AdminTab | "checkup", string> = {
+    checkup: "密码体检",
     trash: "回收站",
     groups: "分组管理",
     templates: "模板管理",
@@ -880,7 +902,7 @@
             title="返回列表"
             aria-label="返回列表"
             disabled={workspace === "list"}
-            onclick={() => goWorkspace("list")}
+            onclick={goBack}
           >
             <Icon name="arrow_left" size={15} />
           </button>
@@ -1156,6 +1178,11 @@
           </div>
           <div class="pw-side-footer">
             <div class="pw-side-sep"></div>
+            <button title="密码体检" type="button" class="pw-tree-item {workspace === 'checkup' ? 'is-active' : ''}" data-testid="nav-checkup" onclick={() => goWorkspace("checkup")}>
+              <Icon name="shield" size={15} />
+              <span class="pw-tree-label">密码体检</span>
+              {#if checkupCount}<span class="pw-tree-count" title="上次体检发现的问题">{checkupCount}</span>{/if}
+            </button>
             <button title="回收站" type="button" class="pw-tree-item {workspace === 'trash' ? 'is-active' : ''}" onclick={() => goWorkspace("trash")}>
               <Icon name="trash" size={15} />
               <span class="pw-tree-label">回收站</span>
@@ -1192,7 +1219,7 @@
                 title="上一级"
                 aria-label="上一级"
                 onclick={() => {
-                  if (workspace !== "list") goWorkspace("list");
+                  if (workspace !== "list") goBack();
                   else void showList("all", "all");
                 }}
               >
@@ -1200,7 +1227,13 @@
               </button>
               <div class="pw-crumb-path">
                 <span class="pw-crumb-sep"><Icon name="chevron_right" size={12} /></span>
-                {#if workspace === "list" || workspace === "detail"}
+                {#if workspace === "detail" && detailBack === "checkup"}
+                  <button type="button" class="pw-crumb" onclick={goBack}>{ADMIN_TITLES.checkup}</button>
+                  <span class="pw-crumb-sep"><Icon name="chevron_right" size={12} /></span>
+                  <span class="pw-crumb is-current">
+                    {items.find((i) => i.id === detailItemId)?.title ?? "条目详情"}
+                  </span>
+                {:else if workspace === "list" || workspace === "detail"}
                   <button
                     type="button"
                     class="pw-crumb {workspace === 'list' && activeGroupId === 'all' && !currentTemplateName ? 'is-current' : ''}"
@@ -1276,11 +1309,11 @@
                 {ownedShares}
                 sharedStatuses={sharedStatusesByGroup}
                 {templates}
-                onBack={() => goWorkspace("list")}
+                onBack={() => goWorkspace(detailBack)}
                 {askConfirm}
                 onSaved={handleItemSaved}
                 onTrashed={async () => {
-                  workspace = "list";
+                  workspace = detailBack;
                   await refreshVaultData();
                 }}
                 onToast={showToast}
@@ -1484,6 +1517,15 @@
                   {/if}
                 </aside>
               {/if}
+            </div>
+          {:else if workspace === "checkup"}
+            <div class="pw-main-scroll">
+              <CheckupView
+                {bridge}
+                refreshKey={adminRefreshKey}
+                onOpenItem={openItemDetail}
+                onCount={(n) => (checkupCount = n)}
+              />
             </div>
           {:else}
             <div class="pw-main-scroll">

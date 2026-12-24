@@ -66,7 +66,17 @@ try {
   await page.locator("#u").fill("new-user");
   await page.locator("#p").fill("fixture-new-password");
   await page.locator("button").click();
-  await page.getByTestId("pw-save-confirm-btn").click();
+  await page.getByTestId("pw-save-login-host").waitFor({state:"attached"});
+  let card;
+  for (let i = 0; i < 50 && !card; i++) {
+    card = page.frames().find((f) => f.url().endsWith("/save.html"));
+    if (!card) await page.waitForTimeout(100);
+  }
+  const button = card.getByTestId("save-confirm");
+  await button.waitFor();
+  // 提示要连续看得见一小段时间才接受点击
+  await page.waitForTimeout(800);
+  await button.click();
   await page.getByTestId("pw-save-login-host").waitFor({state:"detached"});
   await page.reload();
   await fill("new-user", "new-user", "fixture-new-password");

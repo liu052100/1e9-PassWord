@@ -18,17 +18,21 @@ chrome-extension://pdmljikbkcbfnojgfmoadbkeegnnpgjp/
 
 ## 权限最小化说明
 
-`manifest.json` 仅申请以下 4 项最小权限，**未申请 `host_permissions: ["<all_urls>"]` 也不申请 `tabs` 权限**：
+`manifest.json` 仅申请以下 6 项最小权限，**未申请 `host_permissions: ["<all_urls>"]` 也不申请 `tabs` 权限**：
 
 | 权限 | 用途 |
 |---|---|
 | `activeTab` | 用户点击工具栏图标打开 360px 弹窗时，临时授予对当前活动标签页的网址读取与填充权限 |
 | `scripting` | 当目标标签页在安装扩展前已打开时，仅向顶层主框架（`frameIds: [0]`）按需注入填充函数 |
-| `storage` | 保存弹窗外观偏好等非机密界面设置（绝不存放任何凭据或密钥） |
+| `storage` | 记住哪些网站不再提示保存、为哪个版本重新加载过（绝不存放任何凭据或密钥） |
 | `nativeMessaging` | Service Worker 连接本机原生消息主机 `uno.1e9.pw`（`pw native-host`），原样转发 `pw-proto` 本机通道的 `ClientMessage` / `AgentMessage` JSON |
+| `offscreen`、`clipboardWrite` | 复制后到时清空剪贴板 |
 
 - **跨域 `iframe` 隔离**：`content_scripts` 显式声明 `"all_frames": false`，内容脚本入口二次校验 `window.top === window.self`，Service Worker 校验 `sender.frameId === 0`，弹窗下发填充固定指定 `{ frameId: 0 }`，确保跨域或子框架 `iframe` 绝不会触发自动填充。
-- **新登录保存提示（`save_login`）**：顶层页面表单提交后，密码仅在后台 Service Worker 内存中短暂保留（120 秒过期或点击“暂不保存”立即丢弃，绝不落盘），用户点击「保存到 1e9-PassWord」后交由本机 `pw agent` 加密入库。
+- **登录框旁边的账号列表**：内容放在扩展自己的 `menu.html` 里，嵌进网页时网页读不到；被遮挡、变透明或正在移动时不接受点击。它只能凭一次性会话编号操作当前网站的账号，详见[接口说明](../../docs/接口说明.md)第 70 条。
+- **保存提示（`check_login`、`save_login`）**：先问本机有没有存过，存过且密码相同就不提示。提示放在扩展自己的 `save.html` 里，和账号列表用同样的隔离和防遮挡。待保存的密码只在后台 Service Worker 内存中：提交的登录保留 120 秒，刚生成的强密码保留 10 分钟；保存、点“暂不”或关掉标签页立即丢弃，绝不落盘。
+- **图标上的数字**：页面可见时把网址发给本机 `pw agent` 查有几个账号，不出本机。
+- **快捷键**：`Alt+P` 打开账号列表，可在浏览器的扩展快捷键页修改。
 
 ## 构建与加载
 

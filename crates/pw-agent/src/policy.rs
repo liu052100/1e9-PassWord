@@ -29,6 +29,10 @@ pub fn check_channel(channel: Channel, req: &Request) -> AgentResult<()> {
                 "本机接入开关只能在桌面程序里改",
             ))
         }
+        // 命令行是 AI 能直接用的入口，不告诉它哪些条目的密码好猜
+        Channel::Cli if matches!(req, Request::PasswordCheckup(_)) => Err(
+            AgentError::channel_not_allowed("密码体检只能在桌面程序里用"),
+        ),
         Channel::Browser => check_browser(req),
         Channel::Cli | Channel::Desktop => Ok(()),
         Channel::Ssh => Err(AgentError::channel_not_allowed(
@@ -99,6 +103,7 @@ fn check_browser(req: &Request) -> AgentResult<()> {
         | Request::Reveal(_)
         | Request::Totp(_)
         | Request::GeneratePassword(_)
+        | Request::CheckLogin(_)
         | Request::SaveLogin(_) => Ok(()),
         other => Err(AgentError::channel_not_allowed(format!(
             "浏览器插件渠道不能使用 {}",
@@ -197,6 +202,16 @@ mod tests {
             check_channel(channel, &req).unwrap();
         }
         for channel in [Channel::Mcp, Channel::Ssh, Channel::Desktop] {
+            assert!(denied(check_channel(channel, &req)));
+        }
+    }
+
+    #[test]
+    fn password_checkup_is_only_for_desktop() {
+        let req = Request::PasswordCheckup(PasswordCheckupRequest::default());
+        assert!(!req.works_while_locked());
+        check_channel(Channel::Desktop, &req).unwrap();
+        for channel in [Channel::Cli, Channel::Mcp, Channel::Browser, Channel::Ssh] {
             assert!(denied(check_channel(channel, &req)));
         }
     }
@@ -304,6 +319,13 @@ mod tests {
             Request::OpenDesktop,
             Request::FillCandidates(FillCandidatesRequest {
                 url: "https://example.test".into(),
+            }),
+            Request::CheckLogin(CheckLoginRequest {
+                url: "https://example.test".into(),
+                username: "u".into(),
+                password: "x".into(),
+                current_password: None,
+                item_id: None,
             }),
             Request::Reveal(RevealRequest {
                 item_id: id,

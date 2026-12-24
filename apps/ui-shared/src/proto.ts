@@ -139,7 +139,9 @@ export type Request =
   | { type: "export"; path: string }
   | { type: "change_password"; current_password: string; new_password: string }
   | { type: "fill_candidates"; url: string }
+  | { type: "check_login"; url: string; username: string; password: string; current_password?: string; item_id?: string }
   | { type: "save_login"; url: string; username: string; password: string; title?: string; group_id?: string; item_id?: string }
+  | { type: "password_checkup"; include_high?: boolean }
   | { type: "server_connect"; server_url: string; setup_code: string; device_name?: string }
   | { type: "server_disconnect" }
   | { type: "backup_now" }
@@ -322,6 +324,8 @@ export interface GroupSummary {
   icon: string;
   default_sensitivity: Sensitivity;
   item_count: number;
+  /** 新建条目没指定分组时放进这个分组（旧版本后台不带） */
+  is_default?: boolean;
   shared_from?: SharedFrom;
   version: number;
 }
@@ -430,7 +434,58 @@ export interface FillCandidate {
   password_field_id?: string | null;
   totp_field_id?: string | null;
   match_kind: UrlMatch;
+  /** 主机名和端口都与页面相同（80 和 443 视为相同） */
+  same_port: boolean;
+  /** 匹配上的网址的“主机名[:端口]” */
+  site: string;
+  /** 条目明确存了同主机的 http:// 网址，未加密页面上才允许填密码 */
+  http_ok: boolean;
   sensitivity: Sensitivity;
+}
+
+/** `exists` = 已有这个账号，但条目是高敏感，agent 不比对密码 */
+export type LoginCheckStatus = "new" | "same" | "changed" | "exists";
+
+export interface LoginCheck {
+  status: LoginCheckStatus;
+  item_id?: string;
+  title?: string;
+}
+
+export type WeakReason =
+  | "common"
+  | "personal"
+  | "keyboard"
+  | "repeated"
+  | "sequence"
+  | "date"
+  | "word"
+  | "simple";
+
+/** 体检结果里的一个密码（不含值） */
+export interface CheckupEntry {
+  item_id: string;
+  field_id: string;
+  field_label: string;
+  title: string;
+  template: string;
+  group_name: string;
+  username?: string;
+  sensitivity: Sensitivity;
+}
+
+export interface WeakPassword extends CheckupEntry {
+  /** 几乎一猜就中；否则只是偏弱 */
+  very_weak: boolean;
+  reason: WeakReason;
+}
+
+export interface PasswordCheckup {
+  checked: number;
+  /** 没查的高敏感条目数 */
+  high_skipped: number;
+  weak: WeakPassword[];
+  reused: { entries: CheckupEntry[] }[];
 }
 
 export interface BackupInfo {
@@ -610,6 +665,8 @@ export type Response =
   | ({ type: "import_report" } & ImportReport)
   | ({ type: "exported" } & ExportResult)
   | { type: "fill_candidates"; candidates: FillCandidate[] }
+  | ({ type: "login_check" } & LoginCheck)
+  | ({ type: "password_checkup" } & PasswordCheckup)
   | ({ type: "backup_done" } & BackupInfo)
   | { type: "backups"; settings: BackupSettings; backups: BackupInfo[] }
   | ({ type: "backup_settings" } & BackupSettings)

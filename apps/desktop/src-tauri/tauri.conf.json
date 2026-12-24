@@ -20,6 +20,8 @@
         "minHeight": 620,
         "decorations": false,
         "transparent": true,
+        "visible": false,
+        "focus": false,
         "resizable": true
       }
     ],

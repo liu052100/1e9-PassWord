@@ -475,3 +475,25 @@ describe("接口说明第 68 条：mcp_http_config 与 StatusInfo.mcp_http", () 
     }
   });
 });
+
+describe("密码体检（假 agent）", () => {
+  it("只给桌面渠道，不带密码；高敏感条目确认后才查", async () => {
+    let answer = false;
+    const agent = createMockAgent({ channel: "desktop", onConfirmHighSensitivity: async () => answer });
+    expect((await agent.request({ type: "password_checkup" }, "browser")).type).toBe("denied");
+
+    const first = await agent.request({ type: "password_checkup" }, "desktop");
+    if (first.type !== "password_checkup") throw new Error(first.type);
+    expect(first.high_skipped).toBeGreaterThan(0);
+    expect(first.weak.map((w) => w.title)).toEqual(["团队 Wiki（未配置验证码）"]);
+    expect(first.reused.map((g) => g.entries.length)).toEqual([2]);
+    expect(JSON.stringify(first)).not.toMatch(/wiki2024|FakeConn/);
+
+    expect((await agent.request({ type: "password_checkup", include_high: true }, "desktop")).type).toBe("denied");
+    answer = true;
+    const full = await agent.request({ type: "password_checkup", include_high: true }, "desktop");
+    if (full.type !== "password_checkup") throw new Error(full.type);
+    expect(full.high_skipped).toBe(0);
+    expect(full.checked).toBeGreaterThan(first.checked);
+  });
+});

@@ -2,6 +2,7 @@
 //!
 //! 每条：时间、渠道、调用方进程号与程序路径（agent 自己取的）、动作、条目、字段编号、结果、补充说明。
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use pw_core::chrono::{DateTime, Utc};
@@ -96,6 +97,34 @@ impl AccessLog {
             ],
         )?;
         Ok(())
+    }
+
+    /// 这些条目上次被填充或复制的时间（只算成功的；没用过的不在结果里）。
+    pub fn last_used(&self, items: &[Uuid]) -> AgentResult<HashMap<Uuid, DateTime<Utc>>> {
+        // 每切换一次网页就查一次，合成一条语句
+        let marks = vec!["?"; items.len()].join(",");
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT item_id, MAX(time) FROM access_log
+             WHERE action = ? AND outcome IN (?, ?) AND detail IN ('fill', 'copy')
+               AND item_id IN ({marks}) GROUP BY item_id"
+        ))?;
+        let fixed = [
+            enum_str(&LogAction::Read),
+            enum_str(&LogOutcome::Allowed),
+            enum_str(&LogOutcome::Confirmed),
+        ];
+        let args = fixed.into_iter().chain(items.iter().map(Uuid::to_string));
+        let rows = stmt.query_map(rusqlite::params_from_iter(args), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (id, time) = row?;
+            if let (Ok(id), Ok(time)) = (id.parse(), time.parse()) {
+                out.insert(id, time);
+            }
+        }
+        Ok(out)
     }
 
     /// 查询（新的在前）。

@@ -4,6 +4,7 @@
   import SettingsAboutSection from "../components/SettingsAboutSection.svelte";
   import SettingsAiSection from "../components/SettingsAiSection.svelte";
   import SettingsCliSection from "../components/SettingsCliSection.svelte";
+  import SettingsQuickSection from "../components/SettingsQuickSection.svelte";
   import Icon from "@1e9pw/ui-shared/components/Icon.svelte";
   import {
     fieldKindLabel,
@@ -36,6 +37,7 @@
   export type AdminTab = "trash" | "groups" | "templates" | "devices" | "logs" | "settings";
   export type SettingsSection =
     | "appearance"
+    | "quick"
     | "ai"
     | "cli"
     | "backup"
@@ -118,6 +120,7 @@
   const SETTINGS_SECTION_KEY = "pw.settings.section";
   const SETTINGS_SECTIONS: { id: SettingsSection; label: string; icon: string }[] = [
     { id: "appearance", label: "外观", icon: "grid_view" },
+    { id: "quick", label: "快速搜索", icon: "search" },
     { id: "ai", label: "AI 接入", icon: "ai" },
     { id: "cli", label: "命令行", icon: "ssh_key" },
     { id: "backup", label: "备份与恢复", icon: "backup" },
@@ -1066,6 +1069,9 @@
       >
         {#if settingsSection === "appearance"}
           <AppearanceCard />
+
+        {:else if settingsSection === "quick"}
+          <SettingsQuickSection {bridge} {onToast} />
 
         {:else if settingsSection === "ai"}
           <SettingsAiSection

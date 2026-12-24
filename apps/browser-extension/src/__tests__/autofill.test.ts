@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  extractLoginCredentialsFromForm,
+  extractLoginCredentials,
   fillCredentialsInDocument,
   fillTotpInDocument
 } from "../formLogic";
@@ -67,7 +67,7 @@ describe("浏览器插件表单识别、自动填充与跨域 iframe 防护", ()
       </form>
     `;
     const form = document.getElementById("f") as HTMLFormElement;
-    const extracted = extractLoginCredentialsFromForm(form);
+    const extracted = extractLoginCredentials(form);
     expect(extracted).toEqual({
       username: "new_user@example.org",
       password: "NewFakePass#2026"

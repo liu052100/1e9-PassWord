@@ -7,6 +7,7 @@ import {
 } from "@1e9pw/ui-shared";
 import { createNativeHostClient } from "./nativeHost";
 import { createRouter, type WakeResult } from "./router";
+import { sendToTopFrameWithReinject } from "./tabFill";
 import { RELOADED_FOR_KEY } from "./versionReload";
 
 declare const __PW_EXT_MOCK__: boolean;
@@ -126,6 +127,8 @@ async function wakeDesktop(): Promise<WakeResult> {
 // 4. 扩展内部消息路由（来源校验见 router.ts）
 // ---------------------------------------------------------------------------
 
+const NEVER_SAVE_KEY = "pw.neverSaveSites";
+
 const router = createRouter({
   extensionId: chrome.runtime.id,
   extensionOrigin: chrome.runtime.getURL(""),
@@ -134,6 +137,19 @@ const router = createRouter({
   sendToAgent,
   copySecret: copySecretViaOffscreen,
   wakeDesktop,
+  // 只发给顶层页面；来源由内容脚本再核对一次
+  sendToTab: (tabId, message) => chrome.tabs.sendMessage(tabId, message, { frameId: 0 }),
+  setBadge(tabId, text) {
+    // 标签页可能刚关掉，设置失败不用管
+    void chrome.action.setBadgeText({ tabId, text }).catch(() => {});
+  },
+  neverSave: {
+    async load() {
+      const sites = (await chrome.storage.local.get(NEVER_SAVE_KEY))[NEVER_SAVE_KEY];
+      return Array.isArray(sites) ? sites.filter((s): s is string => typeof s === "string") : [];
+    },
+    store: (sites) => chrome.storage.local.set({ [NEVER_SAVE_KEY]: sites })
+  },
   resetMock: __PW_EXT_MOCK__
     ? (locked, wakeSupported) => {
         mockAgent = createMockAgent({ initialized: true, locked, channel: "browser" });
@@ -142,6 +158,28 @@ const router = createRouter({
     : undefined
 });
 routerRef = router;
+
+void chrome.action.setBadgeBackgroundColor({ color: "#5f6368" });
+void chrome.action.setBadgeTextColor({ color: "#ffffff" });
+
+// 快捷键：在当前页面打开账号列表；页面上没有登录框就打开弹窗
+chrome.commands?.onCommand.addListener((command, tab) => {
+  if (command !== "open-menu") return;
+  void (async () => {
+    const reply =
+      tab?.id === undefined
+        ? null
+        : await sendToTopFrameWithReinject<{ ok?: boolean }>(
+            {
+              sendMessage: (tabId, message, options) => chrome.tabs.sendMessage(tabId, message, options),
+              executeScript: (injection) => chrome.scripting.executeScript(injection)
+            },
+            tab.id,
+            { type: "pw:open-menu" }
+          );
+    if (!reply?.ok) await chrome.action.openPopup().catch(() => {});
+  })();
+});
 
 chrome.tabs?.onRemoved?.addListener((tabId) => {
   router.onTabRemoved(tabId);
@@ -158,7 +196,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse): boole
   const result = router.handle(msg, sender);
   void result.then((value) => {
     if (value !== undefined) sendResponse(value);
-    if (m.type === "pw:confirm-save-login" || m.type === "pw:dismiss-save-login") {
+    if (["pw:confirm-save-login", "pw:dismiss-save-login", "pw:save-confirm", "pw:save-dismiss", "pw:save-never"].includes(m.type as string)) {
       nativeClient.notifyIdleCheck();
     }
   });

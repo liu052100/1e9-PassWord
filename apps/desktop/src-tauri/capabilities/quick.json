@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "quick",
+  "description": "快速搜索小窗的权限：只监听事件、跟随主题",
+  "windows": ["quick"],
+  "permissions": ["core:event:default", "core:window:allow-set-theme"]
+}

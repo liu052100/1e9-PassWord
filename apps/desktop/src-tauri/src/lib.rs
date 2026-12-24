@@ -8,6 +8,9 @@ pub mod clipboard;
 pub mod ipc;
 pub mod mcp_clients;
 pub mod mock_agent;
+pub mod quick_search;
+#[cfg(feature = "tauri-app")]
+mod quick_window;
 
 use clipboard::ClipboardGuard;
 use ipc::{resolve_endpoint, spawn_pw_agent_detached, LocalChannelClient, TransportError};
@@ -347,7 +350,10 @@ mod tauri_commands {
         #[cfg(windows)]
         app.exit(0);
         #[cfg(target_os = "linux")]
-        app.request_restart();
+        {
+            std::env::set_var(quick_window::ENV_SHOW_MAIN, "1");
+            app.request_restart();
+        }
         Ok(())
     }
 
@@ -489,9 +495,13 @@ mod tauri_commands {
     }
 
     #[cfg(target_os = "linux")]
-    fn activate_linux(window: tauri::WebviewWindow) {
+    pub fn activate_linux(window: tauri::WebviewWindow) {
         use gtk::prelude::*;
         let Ok(gtk) = window.gtk_window() else { return };
+        // 从托盘菜单来时已经在主线程上，前面的 show() 还排在队里；对没显示的窗口请求激活拿不到焦点
+        // 窗口建的时候不要焦点（免得隐藏着也抢），库要等画过一次才恢复，第一次显示就晚了
+        gtk.set_accept_focus(true);
+        gtk.show_all();
         // Cinnamon 会忽略旧时间戳的激活请求。用 X 服务器当前时间恢复最小化窗口。
         if let Some(x11) = gtk
             .window()
@@ -512,29 +522,26 @@ mod tauri_commands {
                 tauri_plugin_single_instance::Builder::new()
                     // D-Bus 名称的每段都不能以数字开头。
                     .dbus_id("uno.pw1e9.password")
-                    .callback(|app, _, _| {
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            #[cfg(target_os = "linux")]
-                            let _ = app.run_on_main_thread(move || activate_linux(window));
-                            #[cfg(not(target_os = "linux"))]
-                            let _ = window.set_focus();
-                        }
+                    .callback(|app, args, _| {
+                        quick_window::second_launch(app, quick_search::launch_action(&args));
                     })
                     .build(),
             )
             .plugin(tauri_plugin_dialog::init())
+            .plugin(tauri_plugin_global_shortcut::Builder::new().build())
             .manage(desktop_state)
-            .setup(|_app| {
+            .setup(|app| {
                 #[cfg(target_os = "windows")]
-                if let Some(window) = _app.get_webview_window("main") {
+                if let Some(window) = app.get_webview_window("main") {
                     if window_vibrancy::apply_mica(&window, None).is_ok() {
-                        _app.state::<DesktopState>().set_platform_tag("win11-mica");
+                        app.state::<DesktopState>().set_platform_tag("win11-mica");
                     }
                 }
+                // 主窗口默认不显示，由启动参数决定
+                quick_window::setup(app.handle(), quick_search::launch_action(std::env::args()))?;
                 Ok(())
             })
+            .on_window_event(quick_window::on_window_event)
             .invoke_handler(tauri::generate_handler![
                 desktop_info,
                 agent_request,
@@ -551,6 +558,13 @@ mod tauri_commands {
                 update_check,
                 update_install,
                 open_repo,
+                quick_window::quick_search_state,
+                quick_window::quick_search_set,
+                quick_window::desktop_autostart_set,
+                quick_window::quick_ready,
+                quick_window::quick_hide,
+                quick_window::quick_focus,
+                quick_window::quick_open_main,
             ])
             .build(tauri::generate_context!())
             .expect("启动 1e9-PassWord 桌面程序失败")

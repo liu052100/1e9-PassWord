@@ -1,18 +1,20 @@
 use std::{fs, io, path::Path};
 
-use crate::{agent_cmd, cli::AgentAction, error::Result};
+use crate::{
+    agent_cmd,
+    cli::AgentAction,
+    error::{CliError, Result},
+};
 
 pub(crate) fn setup(remove: bool) -> Result<()> {
-    native_hosts(
-        &pw_agent::paths::home_dir(),
-        &std::env::current_exe()?,
-        remove,
-    )?;
-    agent_cmd::autostart(if remove {
-        AgentAction::UninstallAutostart
-    } else {
-        AgentAction::InstallAutostart
-    })
+    let exe = std::env::current_exe()?;
+    native_hosts(&pw_agent::paths::home_dir(), &exe, remove)?;
+    if !remove {
+        return agent_cmd::autostart(AgentAction::InstallAutostart);
+    }
+    agent_cmd::autostart(AgentAction::UninstallAutostart)?;
+    pw_agent::autostart::remove_desktop_autostart(&exe.with_file_name("1e9-password-desktop"))
+        .map_err(|e| CliError::Other(e.to_string()))
 }
 
 fn native_hosts(home: &Path, exe: &Path, remove: bool) -> io::Result<()> {

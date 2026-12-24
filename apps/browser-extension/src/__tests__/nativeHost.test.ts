@@ -152,7 +152,8 @@ describe("原生消息通道：延迟重载与握手健壮性", () => {
       timers,
       extensionId: "ext", extensionOrigin: "chrome-extension://ext/", isMockBuild: false,
       now: () => Date.now(), sendToAgent: async () => ({ type: "ok" }),
-      copySecret: async () => 30, wakeDesktop: async () => ({ ok: true })
+      copySecret: async () => 30, wakeDesktop: async () => ({ ok: true }), sendToTab: async () => null,
+      setBadge() {}, neverSave: { load: async () => [], store: async () => {} }
     });
     const capture = (id: number) => router.handle(
       { type: "pw:login-submitted", username: "user", password: "FakePw" },

@@ -278,7 +278,7 @@ impl State {
                 Response::Error(LocalError::new(LocalErrorCode::Protocol, "重复 hello"))
             }
             Request::Status => Response::Status(self.status()),
-            Request::McpHttpConfig(_) => panic!("仅限桌面程序"),
+            Request::McpHttpConfig(_) | Request::PasswordCheckup(_) => panic!("仅限桌面程序"),
             Request::ChannelConfig(c) => {
                 if let Some(v) = c.cli {
                     self.channels.cli = v;
@@ -448,6 +448,7 @@ impl State {
                     .groups
                     .iter()
                     .map(|g| GroupSummary {
+                        is_default: g.0 == self.groups[0].0,
                         shared_from: None,
                         id: g.0,
                         name: g.1.clone(),
@@ -552,6 +553,11 @@ impl State {
             Request::FillCandidates(_) => {
                 Response::FillCandidates(FillCandidateList { candidates: vec![] })
             }
+            Request::CheckLogin(_) => Response::LoginCheck(LoginCheck {
+                status: LoginCheckStatus::New,
+                item_id: None,
+                title: None,
+            }),
             Request::SaveLogin(_) => Response::ItemSaved(ItemSaved {
                 item_id: iid(98),
                 group_id: gid(1),

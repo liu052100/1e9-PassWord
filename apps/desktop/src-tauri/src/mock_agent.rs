@@ -22,10 +22,10 @@ use pw_proto::local::{
     FillCandidateList, GeneratedPassword, GroupList, GroupSaved, GroupSummary, HelloReply,
     HistoryEntry, HistoryList, ImportReport, ImportedVault, InitResult, ItemDetail, ItemList,
     ItemSaved, ItemSummary, JoinProgress, JoinState, LocalError, LocalErrorCode, LogAction,
-    LogEntries, LogEntry, LogOutcome, Mode, PendingStatus, Request, Response, RevealedField,
-    RevealedValues, RotationAction, ShareGroup, ShareInvited, ShareJoinRequest, ShareJoinState,
-    ShareJoinStatus, ShareList, SharePending, SharedFrom, SharedGroupStatus, SyncResult,
-    TemplateList, TotpValue, UrlMatch, PROTOCOL_VERSION,
+    LogEntries, LogEntry, LogOutcome, LoginCheck, LoginCheckStatus, Mode, PasswordCheckup,
+    PendingStatus, Request, Response, RevealedField, RevealedValues, RotationAction, ShareGroup,
+    ShareInvited, ShareJoinRequest, ShareJoinState, ShareJoinStatus, ShareList, SharePending,
+    SharedFrom, SharedGroupStatus, SyncResult, TemplateList, TotpValue, UrlMatch, PROTOCOL_VERSION,
 };
 
 /// `reveal` 里代表备注的伪字段编号（与 `pw-agent` 一致，接口说明第 44 条）。
@@ -1048,7 +1048,7 @@ impl MockAgentCore {
                     outcome,
                     Some(r.item_id),
                     Some(title),
-                    format!("读取字段（用途：{:?}）", r.purpose),
+                    format!("{:?}", r.purpose).to_lowercase(),
                 );
                 Response::Revealed(RevealedValues {
                     item_id: r.item_id,
@@ -1425,6 +1425,7 @@ impl MockAgentCore {
                             })
                             .count() as u32;
                         GroupSummary {
+                            is_default: g.id == self.groups[0].id,
                             shared_from: g.shared_from.clone(),
                             id: g.id,
                             name: g.name.clone(),
@@ -1640,11 +1641,46 @@ impl MockAgentCore {
                             password_field_id: rec.item.password_field().map(|f| f.id.clone()),
                             totp_field_id: configured_totp(&rec.item).map(|f| f.id.clone()),
                             match_kind: UrlMatch::ExactHost,
+                            same_port: true,
+                            site: String::new(),
+                            http_ok: false,
                             sensitivity: rec.item.sensitivity,
                         });
                     }
                 }
                 Response::FillCandidates(FillCandidateList { candidates })
+            }
+            Request::CheckLogin(_) => Response::LoginCheck(LoginCheck {
+                status: LoginCheckStatus::New,
+                item_id: None,
+                title: None,
+            }),
+            Request::PasswordCheckup(r) => {
+                let count = |high: bool| {
+                    self.items
+                        .iter()
+                        .filter(|it| {
+                            let item = &it.latest().item;
+                            !item.trashed
+                                && item.password_field().is_some()
+                                && (item.sensitivity == Sensitivity::High) == high
+                        })
+                        .count() as u32
+                };
+                let (normal, high) = (count(false), count(true));
+                let all = r.include_high;
+                // 和其他高敏感操作一样，假 agent 当作已经在本机确认过
+                let outcome = if all && high > 0 {
+                    LogOutcome::Confirmed
+                } else {
+                    LogOutcome::Allowed
+                };
+                self.push_log(now, LogAction::Read, outcome, None, None, "密码体检");
+                Response::PasswordCheckup(PasswordCheckup {
+                    checked: if all { normal + high } else { normal },
+                    high_skipped: if all { 0 } else { high },
+                    ..Default::default()
+                })
             }
             Request::SaveLogin(sl) => {
                 let gid = sl.group_id.unwrap_or(self.groups[0].id);
@@ -2578,6 +2614,30 @@ mod tests {
             panic!("应返回明文");
         };
         assert_eq!(rev.fields[0].value.expose(), "Demo$Vpn_9842!Glass#FakeOnly");
+    }
+
+    #[test]
+    fn checkup_skips_high_items_unless_asked() {
+        let clock = ManualClock::new("2026-12-14T09:00:00Z".parse().unwrap());
+        let mut rng = DeterministicRng::from_seed_u64(7);
+        let mut core = MockAgentCore::new_seeded(true, false, &clock);
+        let mut run = |include_high| {
+            let req =
+                Request::PasswordCheckup(pw_proto::local::PasswordCheckupRequest { include_high });
+            match core.handle(req, &clock, &mut rng) {
+                Response::PasswordCheckup(c) => (c, core.logs[0].outcome),
+                other => panic!("{other:?}"),
+            }
+        };
+        let (some, first) = run(false);
+        let (all, second) = run(true);
+        assert!(some.high_skipped > 0);
+        assert_eq!(all.checked, some.checked + some.high_skipped);
+        assert_eq!(all.high_skipped, 0);
+        assert_eq!(
+            (first, second),
+            (LogOutcome::Allowed, LogOutcome::Confirmed)
+        );
     }
 
     #[test]

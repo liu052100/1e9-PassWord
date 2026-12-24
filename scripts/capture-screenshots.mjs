@@ -84,6 +84,7 @@ const settle = (page) => page.waitForTimeout(350); // 等进场动效走完
 // 桌面程序：每项 [文件名, 打开地址, 准备动作, 视口]
 const WIDE = { width: 1440, height: 900 };
 const NARROW = { width: 920, height: 700 };
+const QUICK = { width: 640, height: 420 };
 const DESKTOP_SHOTS = [
   ["desktop-unlock", "/?scene=unlock"],
   ["desktop-setup", "/?scene=setup"],
@@ -154,6 +155,31 @@ const DESKTOP_SHOTS = [
       await p.getByTestId("confirm-modal").waitFor();
     }
   ],
+  [
+    "desktop-checkup",
+    "/",
+    async (p) => {
+      await p.getByTestId("nav-checkup").click();
+      await p.getByTestId("checkup-weak").waitFor();
+    }
+  ],
+  [
+    "desktop-settings-quick",
+    "/",
+    async (p) => {
+      await p.getByTestId("nav-settings").click();
+      await p.getByTestId("settings-nav-quick").click();
+    }
+  ],
+  [
+    "quick-search",
+    "/quick.html",
+    async (p) => {
+      await p.getByTestId("quick-input").fill("github");
+      await p.getByTestId("quick-row").first().waitFor();
+    },
+    QUICK
+  ],
   ["desktop-settings", "/", async (p) => p.getByTestId("nav-settings").click()],
   ["desktop-devices", "/?mode=sync", async (p) => p.locator("nav .pw-tree-item[title='设备']").click()],
   ["desktop-logs", "/", async (p) => p.locator("nav .pw-tree-item[title='日志']").click()],
@@ -220,7 +246,7 @@ try {
         const page = await ctx.newPage();
         try {
           await page.goto(desk.base + path);
-          await page.locator("main.pw-window-shell").first().waitFor();
+          await page.locator("main.pw-app-stage, main.pw-window-shell").first().waitFor();
           await page.evaluate(() => document.fonts.ready);
           if (prepare) await prepare(page);
           await settle(page);
@@ -259,17 +285,20 @@ try {
   await browser.close();
 }
 
-// 网页上的“保存到 1e9-PassWord？”提示：要把插件真正装进浏览器，在假登录页上提交一次
-if (want("extension-banner")) {
+// 网页里的账号列表和保存提示：要把插件真正装进浏览器，在假登录页上操作
+const IN_PAGE_SHOTS = ["extension-banner", "extension-banner-update", "extension-menu", "extension-menu-signup", "extension-menu-locked"];
+if (IN_PAGE_SHOTS.some(want)) {
   const profileDir = join(tmpdir(), `pw-shots-${process.pid}`);
   mkdirSync(profileDir, { recursive: true });
   const ctx = await chromium.launchPersistentContext(profileDir, {
     headless: false,
     executablePath: CHROME_EXECUTABLE_PATH,
-    viewport: { width: 760, height: 360 },
-    deviceScaleFactor: 2,
+    // 用真实的 2 倍缩放：Playwright 模拟的缩放不作用于嵌在网页里的插件页面
+    viewport: null,
     args: [
       "--headless=new",
+      "--force-device-scale-factor=2",
+      "--window-size=776,520",
       `--disable-extensions-except=${EXT_DIST}`,
       `--load-extension=${EXT_DIST}`,
       "--no-first-run",
@@ -278,6 +307,68 @@ if (want("extension-banner")) {
   });
   try {
     if (!ctx.serviceWorkers().length) await ctx.waitForEvent("serviceworker", { timeout: 15_000 });
+    const field = "display:block;box-sizing:border-box;width:320px;height:38px;margin:6px 0 16px;padding:0 10px;border:1px solid #9aa0a6;border-radius:6px;font:14px system-ui";
+    const inPage = (body) => `<!doctype html><html><head><title>Demo Login</title><style>
+      body{margin:36px 48px;font:14px system-ui;color:#222;background:#fff}
+      input{${field}}@media (prefers-color-scheme:dark){body{color:#ddd;background:#1c1d20}input{background:#26272b;color:#eee;border-color:#55585e}}
+      </style></head><body><form onsubmit="event.preventDefault()">${body}</form></body></html>`;
+    const LOGIN = `<label>用户名<input id="u" name="username"></label><label>密码<input id="p" type="password"></label><button id="go">登录</button>`;
+    const SIGNUP = `<label>邮箱<input id="u" name="email"></label><label>密码<input id="p" type="password"></label><label>确认密码<input type="password" name="confirm"></label>`;
+    await ctx.route("https://github.com/**", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "text/html; charset=utf-8",
+        body: inPage(route.request().url().includes("signup") ? SIGNUP : LOGIN)
+      })
+    );
+    const extId = new URL(ctx.serviceWorkers()[0].url()).hostname;
+    const setLocked = async (locked) => {
+      const p = await ctx.newPage();
+      await p.goto(`chrome-extension://${extId}/popup.html`);
+      await p.evaluate((l) => chrome.runtime.sendMessage({ type: "pw:test-reset-mock", locked: l }), locked);
+      await p.close();
+    };
+    const openMenu = (path, sel) => async (page) => {
+      await page.goto(`https://github.com/${path}`);
+      await page.locator(sel).click();
+      await page.waitForTimeout(1200);
+    };
+    const shots = {
+      "extension-menu": openMenu("login", "#u"),
+      "extension-menu-signup": openMenu("signup", "#p"),
+      "extension-menu-locked": async (page) => {
+        await setLocked(true);
+        try {
+          await page.bringToFront();
+          await openMenu("login", "#u")(page);
+        } finally {
+          await setLocked(false);
+        }
+      },
+      "extension-banner-update": async (page) => {
+        await page.goto("https://github.com/login");
+        await page.locator("#u").fill("dev_lin@example.org");
+        await page.locator("#p").fill("Changed_fake_1");
+        await page.locator("#go").click();
+        await page.getByTestId("pw-save-login-host").waitFor({ state: "attached" });
+        await page.waitForTimeout(1200);
+      }
+    };
+    for (const [name, prepare] of Object.entries(shots)) {
+      if (!want(name)) continue;
+      for (const theme of THEMES) {
+        await capture(name, theme, async (out) => {
+          const page = await ctx.newPage();
+          try {
+            await page.emulateMedia({ colorScheme: theme });
+            await prepare(page);
+            await page.screenshot({ path: out, clip: { x: 0, y: 0, width: 760, height: 360 } });
+          } finally {
+            await page.close();
+          }
+        });
+      }
+    }
     await ctx.route("https://newsite.demo.test/**", (route) =>
       route.fulfill({
         status: 200,
@@ -291,7 +382,7 @@ if (want("extension-banner")) {
           </form></body></html>`
       })
     );
-    for (const theme of THEMES) {
+    for (const theme of want("extension-banner") ? THEMES : []) {
       await capture("extension-banner", theme, async (out) => {
         const page = await ctx.newPage();
         try {
@@ -301,8 +392,8 @@ if (want("extension-banner")) {
           await page.locator("#main-pass").fill("FreshFakePass_2026!");
           await page.locator("#submit-btn").click();
           await page.getByTestId("pw-save-login-host").waitFor({ state: "attached" });
-          await page.waitForTimeout(600);
-          await page.screenshot({ path: out });
+          await page.waitForTimeout(1200);
+          await page.screenshot({ path: out, clip: { x: 0, y: 0, width: 760, height: 360 } });
         } finally {
           await page.close();
         }

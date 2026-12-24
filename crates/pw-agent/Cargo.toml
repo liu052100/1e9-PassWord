@@ -28,6 +28,8 @@ tracing = "0.1"
 reqwest = { workspace = true, features = ["rustls-tls"] }
 url = "2"
 psl = "2"
+# 估算密码好不好猜（密码体检）
+zxcvbn = { version = "3", default-features = false }
 rusqlite.workspace = true
 tempfile.workspace = true
 process-wrap.workspace = true

@@ -4,6 +4,9 @@
 //!   `1e9pw-agent = "<pw.exe>" agent --detach`。
 //! - Linux：systemd 用户单元 `~/.config/systemd/user/1e9pw-agent.service`，然后
 //!   `systemctl --user daemon-reload` + `enable --now`。
+//!
+//! 桌面程序的自启另算一项（[`set_desktop_autostart`]）：Windows 同一个 Run 键下的 `1e9pw-desktop`，
+//! Linux 是 `~/.config/autostart/1e9pw-desktop.desktop`，都带 `--hidden`，只留在托盘。
 
 use std::path::{Path, PathBuf};
 
@@ -12,12 +15,71 @@ use crate::error::{AgentError, AgentResult};
 /// Windows Run 键下的值名 / Linux 单元名（不含 `.service`）。
 pub const AUTOSTART_NAME: &str = "1e9pw-agent";
 
+/// 桌面程序自启的值名 / `.desktop` 文件名（不含扩展名）。
+pub const DESKTOP_AUTOSTART_NAME: &str = "1e9pw-desktop";
+
 /// Windows Run 键路径（HKCU 下）。
 pub const WINDOWS_RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// Windows Run 键里的命令行。
 pub fn windows_run_command(exe: &Path) -> String {
     format!("\"{}\" agent --detach", exe.display())
+}
+
+/// 桌面程序在 Windows Run 键里的命令行。
+pub fn windows_desktop_command(exe: &Path) -> String {
+    format!("\"{}\" --hidden", exe.display())
+}
+
+/// 桌面程序的 XDG 自启文件内容。
+pub fn xdg_desktop_entry(exe: &Path) -> String {
+    // Exec 的双引号里，反斜杠、双引号、反引号、美元号要转义，百分号写两个
+    let mut path = String::new();
+    for c in exe.to_string_lossy().chars() {
+        match c {
+            '\\' | '"' | '`' | '$' => path.extend(['\\', c]),
+            '%' => path.push_str("%%"),
+            _ => path.push(c),
+        }
+    }
+    // 整个值还要按 .desktop 的字符串规则再转义一次反斜杠
+    let path = path.replace('\\', "\\\\");
+    format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name=1e9-PassWord\n\
+         Exec=\"{path}\" --hidden\n\
+         Terminal=false\n"
+    )
+}
+
+/// 开关桌面程序的自启（`exe` 是桌面程序自己的路径）。
+pub fn set_desktop_autostart(exe: &Path, on: bool) -> AgentResult<()> {
+    imp::set_desktop(exe, on)
+}
+
+/// 桌面程序的自启是否已开。
+pub fn desktop_autostart_enabled() -> AgentResult<bool> {
+    imp::desktop_enabled()
+}
+
+/// 卸载时删掉桌面程序的自启，只删指向 `exe` 的（开发版等自己写的不动）。
+#[cfg(not(windows))]
+pub fn remove_desktop_autostart(exe: &Path) -> AgentResult<()> {
+    remove_desktop_entry(&imp::desktop_entry(), exe)
+}
+
+#[cfg(any(not(windows), test))]
+fn remove_desktop_entry(file: &Path, exe: &Path) -> AgentResult<()> {
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    match std::fs::read(file) {
+        Ok(now) if now == xdg_desktop_entry(exe).as_bytes() => match std::fs::remove_file(file) {
+            Err(e) if !gone(&e) => Err(AgentError::io("删自启文件", e)),
+            _ => Ok(()),
+        },
+        Err(e) if !gone(&e) => Err(AgentError::io("读自启文件", e)),
+        _ => Ok(()),
+    }
 }
 
 /// systemd 用户单元内容。
@@ -74,8 +136,9 @@ mod imp {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
     use windows::Win32::System::Registry::{
-        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegQueryValueExW, RegSetValueExW, HKEY,
-        HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
+        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
+        RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE,
+        REG_SZ,
     };
 
     fn wide(s: &str) -> Vec<u16> {
@@ -106,9 +169,33 @@ mod imp {
     }
 
     pub fn install(exe: &Path) -> AgentResult<()> {
+        write_value(AUTOSTART_NAME, &windows_run_command(exe))
+    }
+
+    pub fn uninstall() -> AgentResult<()> {
+        delete_value(AUTOSTART_NAME)
+    }
+
+    pub fn installed() -> AgentResult<bool> {
+        has_value(AUTOSTART_NAME)
+    }
+
+    pub fn set_desktop(exe: &Path, on: bool) -> AgentResult<()> {
+        if on {
+            write_value(DESKTOP_AUTOSTART_NAME, &windows_desktop_command(exe))
+        } else {
+            delete_value(DESKTOP_AUTOSTART_NAME)
+        }
+    }
+
+    pub fn desktop_enabled() -> AgentResult<bool> {
+        has_value(DESKTOP_AUTOSTART_NAME)
+    }
+
+    fn write_value(name: &str, value: &str) -> AgentResult<()> {
         let key = open_run()?;
-        let name = wide(AUTOSTART_NAME);
-        let value = wide(&windows_run_command(exe));
+        let name = wide(name);
+        let value = wide(value);
         let bytes: Vec<u8> = value.iter().flat_map(|c| c.to_le_bytes()).collect();
         // SAFETY: 数据缓冲有效；key 用完关闭。
         let rc = unsafe {
@@ -122,9 +209,9 @@ mod imp {
         Ok(())
     }
 
-    pub fn uninstall() -> AgentResult<()> {
+    fn delete_value(name: &str) -> AgentResult<()> {
         let key = open_run()?;
-        let name = wide(AUTOSTART_NAME);
+        let name = wide(name);
         // SAFETY: 同上。
         let rc = unsafe {
             let rc = RegDeleteValueW(key, PCWSTR(name.as_ptr()));
@@ -137,11 +224,25 @@ mod imp {
         Ok(())
     }
 
-    pub fn installed() -> AgentResult<bool> {
-        let key = open_run()?;
-        let name = wide(AUTOSTART_NAME);
-        // SAFETY: 只查询是否存在。
+    fn has_value(name: &str) -> AgentResult<bool> {
+        let mut key = HKEY::default();
+        let path = wide(WINDOWS_RUN_KEY);
+        let name = wide(name);
+        // SAFETY: 路径和名字以 0 结尾；只读打开、只查询是否存在，key 用完关闭。
         let rc = unsafe {
+            let rc = RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(path.as_ptr()),
+                None,
+                KEY_READ,
+                &mut key,
+            );
+            if rc == ERROR_FILE_NOT_FOUND {
+                return Ok(false);
+            }
+            if rc.is_err() {
+                return Err(AgentError::internal(format!("读 Run 键失败：{rc:?}")));
+            }
             let rc = RegQueryValueExW(key, PCWSTR(name.as_ptr()), None, None, None, None);
             let _ = RegCloseKey(key);
             rc
@@ -198,6 +299,33 @@ mod imp {
     pub fn installed() -> AgentResult<bool> {
         Ok(systemd_unit_path(&config_home()).exists())
     }
+
+    pub fn desktop_entry() -> PathBuf {
+        config_home()
+            .join("autostart")
+            .join(format!("{DESKTOP_AUTOSTART_NAME}.desktop"))
+    }
+
+    pub fn set_desktop(exe: &Path, on: bool) -> AgentResult<()> {
+        let path = desktop_entry();
+        if !on {
+            return match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    Err(AgentError::io("删自启文件", e))
+                }
+                _ => Ok(()),
+            };
+        }
+        if let Some(dir) = path.parent() {
+            crate::sys::make_dirs(dir).map_err(|e| AgentError::io("建自启目录", e))?;
+        }
+        crate::sys::write_private_file(&path, xdg_desktop_entry(exe).as_bytes())
+            .map_err(|e| AgentError::io("写自启文件", e))
+    }
+
+    pub fn desktop_enabled() -> AgentResult<bool> {
+        Ok(desktop_entry().exists())
+    }
 }
 
 /// 写 systemd 单元文件（不调 systemctl，测试可直接用）。
@@ -212,6 +340,36 @@ pub fn write_unit(path: &Path, exe: &Path) -> AgentResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_autostart_text() {
+        assert_eq!(
+            windows_desktop_command(Path::new("C:/a b/pw.exe")),
+            "\"C:/a b/pw.exe\" --hidden"
+        );
+        let entry = xdg_desktop_entry(Path::new("/opt/a b/$x%/desktop"));
+        assert!(entry.starts_with("[Desktop Entry]\n"));
+        assert!(
+            entry.contains("\nExec=\"/opt/a b/\\\\$x%%/desktop\" --hidden\n"),
+            "{entry}"
+        );
+    }
+
+    #[test]
+    fn desktop_entry_is_removed_only_when_it_points_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("1e9pw-desktop.desktop");
+        let exe = Path::new("/usr/bin/1e9-password-desktop");
+        // 没开过自启
+        remove_desktop_entry(&file, exe).unwrap();
+        // 指向别的安装的不动
+        std::fs::write(&file, xdg_desktop_entry(Path::new("/home/me/dev/desktop"))).unwrap();
+        remove_desktop_entry(&file, exe).unwrap();
+        assert!(file.exists());
+        std::fs::write(&file, xdg_desktop_entry(exe)).unwrap();
+        remove_desktop_entry(&file, exe).unwrap();
+        assert!(!file.exists());
+    }
 
     #[test]
     fn command_and_unit_text() {

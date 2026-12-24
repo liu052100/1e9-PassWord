@@ -7,6 +7,8 @@
     detectDesktopOs,
     extractHostname,
     formatTimeShort,
+    usernameField,
+    type FieldMeta,
     type FillCandidate,
     type ItemSummary,
     type Request,
@@ -14,7 +16,9 @@
     type StatusInfo,
     type TotpValue
   } from "@1e9pw/ui-shared";
-  import { insecurePageAllowed } from "./formLogic";
+  import { pageAllowsPassword } from "./formLogic";
+  import type { SaveMode, SaveView } from "./router";
+  import SaveFields from "./SaveFields.svelte";
   import { sendToTopFrameWithReinject } from "./tabFill";
 
   declare const __PW_EXT_MOCK__: boolean;
@@ -62,7 +66,19 @@
   let fillingItemId = $state<string | null>(null);
 
   // 待保存登录内联提示
-  let pendingSave = $state<{ url: string; username: string } | null>(null);
+  let pendingSave = $state<SaveView | null>(null);
+  let saveTitle = $state("");
+  let saveGroupId = $state("");
+  /** 用户选过“此网站不再提示” */
+  let neverSave = $state(false);
+  /** 打开账号列表的快捷键；用户没设置就是空 */
+  let shortcut = $state("");
+  const PENDING_HEAD: Record<SaveMode, string> = {
+    new: "刚提交的新登录",
+    changed: "密码和已保存的不同",
+    exists: "已保存过这个账号",
+    locked: "刚提交的登录"
+  };
 
   // 内联密码生成器面板
   const GEN_PRESETS = [16, 24, 32] as const;
@@ -182,11 +198,17 @@
           { type: "pw:get-pending-login", tabId: targetTabId },
           (res) => {
             if (!chrome.runtime.lastError && res?.ok && res.pending) {
-              pendingSave = res.pending;
+              pendingSave = res.pending as SaveView;
+              saveGroupId = pendingSave.groupId;
             }
           }
         );
+        chrome.runtime.sendMessage({ type: "pw:site-prefs", url: activeUrl }, (res) => {
+          neverSave = !chrome.runtime.lastError && res?.never === true;
+        });
       }
+      if (!isChromeExtensionEnv()) shortcut = "Alt+P";
+      else shortcut = (await chrome.commands.getAll()).find((c) => c.name === "open-menu")?.shortcut ?? "";
 
       if (params.get("state") === "locked") {
         await callAgent({ type: "lock" });
@@ -318,25 +340,16 @@
     return false;
   }
 
-  /** 防 http 降级：http 页面上只有条目明确存了同主机 http:// 网址才填密码。 */
-  async function checkInsecurePage(itemId: string, title: string): Promise<boolean> {
-    let proto = "";
-    try {
-      proto = new URL(activeUrl).protocol;
-    } catch {
-      return false;
-    }
-    if (proto === "https:") return true;
-    let urls: string[] = [];
-    try {
-      const res = await callAgent({ type: "search", query: title, limit: 50 });
-      if (res.type === "items") urls = res.items.find((i) => i.id === itemId)?.urls ?? [];
-    } catch {
-      urls = [];
-    }
-    if (insecurePageAllowed(activeUrl, urls)) return true;
-    showToast("当前页面是未加密的 HTTP，而条目保存的是 HTTPS 网址，已拒绝填充（可能是降级攻击）");
-    return false;
+  /** 注册、改密码页：新密码和确认密码一起填，不动“当前密码”。 */
+  async function handleUseGenerated() {
+    await copyWithAutoClear(generatedPw, "随机密码");
+    const origin = expectedOrigin();
+    if (!isChromeExtensionEnv() || targetTabId === null || !origin) return;
+    await sendToTopFrameWithReinject(tabMessagingDeps(), targetTabId, {
+      type: "pw:fill-new-password",
+      expectedOrigin: origin,
+      password: generatedPw
+    });
   }
 
   async function handleFetchTotp(cand: FillCandidate) {
@@ -359,7 +372,11 @@
     try {
       let password: string | null = null;
       if (cand.password_field_id) {
-        if (!(await checkInsecurePage(cand.item_id, cand.title))) return;
+        // 防 http 降级：http 页面上只有条目明确存了同主机 http:// 网址才填密码
+        if (!pageAllowsPassword(activeUrl, cand.http_ok)) {
+          showToast("当前页面是未加密的 HTTP，而条目保存的是 HTTPS 网址，已拒绝填充（可能是降级攻击）");
+          return;
+        }
         const rev = await callAgent({
           type: "reveal",
           item_id: cand.item_id,
@@ -380,6 +397,16 @@
       }
       const ok = await sendFillToTopFrame({ username: cand.username ?? null, password });
       if (ok === "blocked") return;
+      if (ok && password && targetTabId !== null && isChromeExtensionEnv()) {
+        void chrome.runtime.sendMessage({
+          type: "pw:remember-fill",
+          tabId: targetTabId,
+          url: activeUrl,
+          itemId: cand.item_id,
+          username: cand.username ?? "",
+          password
+        });
+      }
       showToast(
         ok
           ? `已填充「${cand.title}」（跨域 iframe 已跳过）`
@@ -415,6 +442,32 @@
     } else {
       showToast(res?.error || "复制失败");
     }
+  }
+
+  /** 从条目里取一个字段复制；高敏感条目由后台弹本机确认。 */
+  async function copyField(itemId: string, fieldId: string, label: string) {
+    try {
+      const res = await callAgent({ type: "reveal", item_id: itemId, field_ids: [fieldId], purpose: "copy" });
+      if (res.type === "denied" || res.type === "error") return showToast(res.message);
+      const value = res.type === "revealed" ? res.fields[0]?.value : "";
+      if (value) await copyWithAutoClear(value, label);
+      else showToast(`这个条目的${label}是空的`);
+    } catch (e: unknown) {
+      showToast(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  const fieldIdsOf = (fields: FieldMeta[]) => ({
+    user: usernameField(fields)?.id,
+    pass: fields.find((f) => f.kind === "password")?.id
+  });
+
+  function handleAllowSave() {
+    chrome.runtime.sendMessage({ type: "pw:allow-save", url: activeUrl }, (res) => {
+      if (chrome.runtime.lastError || !res?.ok) return showToast("没有恢复成功，请重试");
+      neverSave = false;
+      showToast("已恢复，下次登录会提示保存");
+    });
   }
 
   async function handleGeneratePassword() {
@@ -474,11 +527,11 @@
   async function handleConfirmPendingSave() {
     if (!isChromeExtensionEnv() || targetTabId === null) return;
     chrome.runtime.sendMessage(
-      { type: "pw:confirm-save-login", tabId: targetTabId },
+      { type: "pw:confirm-save-login", tabId: targetTabId, title: saveTitle, groupId: saveGroupId },
       async (res) => {
         if (res?.ok) {
           pendingSave = null;
-          showToast("新登录凭据已加密保存到 1e9-PassWord");
+          showToast("已加密保存到 1e9-PassWord");
           await bootstrapPopup();
         } else {
           showToast(res?.error || "保存失败");
@@ -541,6 +594,23 @@
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
+
+{#snippet copyRow(itemId: string, user: string | null | undefined, pass: string | null | undefined)}
+  {#if user || pass}
+    <div class="pw-mv3-item-extra copy-row" data-testid="popup-copy-row">
+      {#if user}
+        <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" onclick={() => void copyField(itemId, user, "用户名")}>
+          复制用户名
+        </button>
+      {/if}
+      {#if pass}
+        <button type="button" class="pw-btn pw-btn--glass pw-btn--sm" onclick={() => void copyField(itemId, pass, "密码")}>
+          复制密码
+        </button>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
 
 <section
   class="pw-mv3-popup {isLockedOrOffline ? 'pw-mv3-popup--locked' : ''}"
@@ -661,15 +731,20 @@
       </div>
 
       {#if pendingSave}
-        <div data-testid="popup-pending-save-card" class="pw-mv3-pending">
+        <div data-testid="popup-pending-save-card" class="pw-mv3-pending" class:has-fields={pendingSave.mode === "new"}>
           <div style="min-width:0">
-            <div style="font-size:12px;font-weight:600;color:var(--pw-primary-text)">检测到刚提交的新登录</div>
+            <div style="font-size:12px;font-weight:600;color:var(--pw-primary-text)">{PENDING_HEAD[pendingSave.mode]}</div>
             <div class="pw-mv3-item-sub">
-              {pendingSave.username || currentHost}
+              {pendingSave.mode === "new" ? pendingSave.site : pendingSave.title}{pendingSave.username ? ` · ${pendingSave.username}` : ""}
             </div>
           </div>
+          {#if pendingSave.mode === "new"}
+            <div class="save-fields">
+              <SaveFields view={pendingSave} bind:title={saveTitle} bind:groupId={saveGroupId} />
+            </div>
+          {/if}
           <button type="button" class="pw-btn pw-btn--primary pw-btn--sm" onclick={handleConfirmPendingSave}>
-            保存
+            {pendingSave.mode === "changed" || pendingSave.mode === "exists" ? "更新密码" : "保存"}
           </button>
         </div>
       {/if}
@@ -692,6 +767,8 @@
             {#each searchItems as item, idx (item.id)}
               <div
                 data-testid="popup-search-item"
+                role="presentation"
+                onclick={() => (selectedIdx = idx)}
                 data-selected={selectedIdx === idx ? "true" : undefined}
                 class="pw-mv3-item {item.sensitivity === 'high' ? 'is-high' : ''} {selectedIdx === idx ? 'is-selected' : ''}"
               >
@@ -722,6 +799,10 @@
                     {fillingItemId === item.id ? "确认中…" : "填充"}
                   </button>
                 </div>
+                {#if selectedIdx === idx}
+                  {@const ids = fieldIdsOf(item.fields)}
+                  {@render copyRow(item.id, ids.user, ids.pass)}
+                {/if}
               </div>
             {/each}
           {/if}
@@ -741,6 +822,8 @@
             {#each candidates as cand, idx (cand.item_id)}
               <div
                 data-testid="popup-candidate-card"
+                role="presentation"
+                onclick={() => (selectedIdx = idx)}
                 data-match-kind={cand.match_kind}
                 data-selected={selectedIdx === idx ? "true" : undefined}
                 class="pw-mv3-item {cand.sensitivity === 'high' ? 'is-high' : ''} {selectedIdx === idx ? 'is-selected' : ''}"
@@ -756,6 +839,8 @@
                         {/if}
                         {#if cand.match_kind === "registrable_domain"}
                           <span class="pw-badge pw-badge--neutral">同注册域名</span>
+                        {:else if !cand.same_port && cand.site}
+                          <span class="pw-badge pw-badge--neutral" data-testid="popup-other-port">{cand.site}</span>
                         {/if}
                       </div>
                       <div class="pw-mv3-item-sub">
@@ -778,6 +863,9 @@
                   </button>
                 </div>
 
+                {#if selectedIdx === idx}
+                  {@render copyRow(cand.item_id, cand.username ? cand.username_field_id : null, cand.password_field_id)}
+                {/if}
                 {#if cand.totp_field_id && cand.sensitivity === "high" && !totpByItem[cand.item_id]}
                   <div class="pw-mv3-item-extra">
                     <button
@@ -917,10 +1005,7 @@
               type="button"
               class="pw-btn pw-btn--primary pw-btn--sm"
               style="flex:1"
-              onclick={async () => {
-                await copyWithAutoClear(generatedPw, "随机密码");
-                await sendFillToTopFrame({ password: generatedPw });
-              }}
+              onclick={handleUseGenerated}
             >
               复制并填入页面
             </button>
@@ -939,10 +1024,30 @@
           <Icon name="dice" size={13} />
           {generatorOpen ? "收起生成器" : "生成随机密码"}
         </button>
-        <span>跨域 iframe 不自动填充</span>
+        {#if neverSave}
+          <button type="button" class="pw-btn pw-btn--subtle" data-testid="popup-allow-save" onclick={handleAllowSave}>
+            此网站不提示保存 · 恢复
+          </button>
+        {:else if shortcut}
+          <span data-testid="popup-shortcut">登录页按 {shortcut} 选账号</span>
+        {/if}
       </div>
     {/if}
   </div>
 
   <Toast message={toastMsg} visible={toastVisible} countdownSecs={toastCountdown} />
 </section>
+
+<style>
+  .copy-row {
+    display: flex;
+    gap: 6px;
+  }
+  .has-fields {
+    flex-wrap: wrap;
+  }
+  .has-fields > .save-fields {
+    order: 1;
+    flex: 1 0 100%;
+  }
+</style>

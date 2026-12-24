@@ -1,5 +1,6 @@
 import {
   fillCredentialsInDocument,
+  fillNewPasswordInDocument,
   fillTotpInDocument,
   originAllowsFill
 } from "./formLogic";
@@ -54,8 +55,11 @@ export function handleContentFillMessage(
   msg: Record<string, unknown>,
   doc: Document,
   loc: { href: string; origin: string; protocol: string },
-  isTopFrame: boolean
+  isTopFrame: boolean,
+  /** 要填的那个输入框：打开着账号列表的，或分步登录第二步的密码框 */
+  activeField: HTMLInputElement | null = null
 ): unknown {
+  const opts = { isTopFrame, anchor: msg.anchored === true ? activeField : null, strict: msg.strict === true };
   if (msg.type === "pw:get-page-info") {
     return {
       url: loc.href,
@@ -74,15 +78,23 @@ export function handleContentFillMessage(
         username: typeof msg.username === "string" ? msg.username : null,
         password: typeof msg.password === "string" ? msg.password : null
       },
-      { isTopFrame }
+      opts
     );
+  }
+
+  if (msg.type === "pw:fill-new-password") {
+    if (!originAllowsFill(loc, typeof msg.expectedOrigin === "string" ? msg.expectedOrigin : "")) {
+      return { filled: false, filledFields: 0, reason: "origin_mismatch" };
+    }
+    if (typeof msg.password !== "string" || !msg.password) return undefined;
+    return fillNewPasswordInDocument(doc, msg.password, opts);
   }
 
   if (msg.type === "pw:fill-totp") {
     if (!originAllowsFill(loc, typeof msg.expectedOrigin === "string" ? msg.expectedOrigin : "")) {
       return { filled: false, filledFields: 0, reason: "origin_mismatch" };
     }
-    return fillTotpInDocument(doc, String(msg.code ?? ""), { isTopFrame });
+    return fillTotpInDocument(doc, String(msg.code ?? ""), opts);
   }
 
   return undefined;

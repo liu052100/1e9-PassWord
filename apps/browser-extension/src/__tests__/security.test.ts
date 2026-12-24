@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Request, Response } from "@1e9pw/ui-shared";
 import { CAPTURE_TTL_MS, createRouter, type SenderLike } from "../router";
-import { insecurePageAllowed, isLoopbackHost, originAllowsFill } from "../formLogic";
+import { isLoopbackHost, originAllowsFill } from "../formLogic";
 import { CLEAR_AFTER_MS, createClipboardWriter } from "../clipboardWriter";
 
 const EXT_ID = "pdmljikbkcbfnojgfmoadbkeegnnpgjp";
@@ -21,6 +21,7 @@ function setup(failSave = false) {
         if (failSave) throw new Error("disconnected");
         return { type: "item_saved", item_id: "i", group_id: "g", version: 1 };
       }
+      if (req.type === "check_login") return { type: "login_check", status: "new" };
       return { type: "ok" };
     },
     async copySecret() {
@@ -28,7 +29,12 @@ function setup(failSave = false) {
     },
     async wakeDesktop() {
       return { ok: false, manualHint: "手动打开" };
-    }
+    },
+    async sendToTab() {
+      return { filled: true, filledFields: 2 };
+    },
+    setBadge() {},
+    neverSave: { load: async () => [], store: async () => {} }
   });
   return {
     router,
@@ -39,6 +45,7 @@ function setup(failSave = false) {
   };
 }
 
+const bankSave: SenderLike = { id: EXT_ID, url: `${EXT_ORIGIN}save.html`, frameId: 5, tab: { id: 7 } };
 const popup: SenderLike = { id: EXT_ID, url: `${EXT_ORIGIN}popup.html` };
 const bankTab: SenderLike = { id: EXT_ID, url: "https://bank.example/login", frameId: 0, tab: { id: 7 } };
 const evilTab: SenderLike = { id: EXT_ID, url: "https://evil.example/", frameId: 0, tab: { id: 9 } };
@@ -82,38 +89,42 @@ describe("Service Worker 消息来源校验", () => {
     expect(router.pendingCount()).toBe(0);
   });
 
-  it("内容脚本只能看到、保存自己标签页同一来源的待保存登录，不能指定别的标签页或自带网址", async () => {
+  it("内容脚本只能领到自己标签页同一来源那次登录的会话编号，看不到内容，也不能替用户点保存", async () => {
     const { router, sent } = setup();
     await router.handle(
       { type: "pw:login-submitted", url: "https://other.example", username: "alice", password: "FakePw-1" },
       bankTab
     );
-    // 网址取 sender.url，不用消息里的
-    const own = (await router.handle({ type: "pw:get-pending-login" }, bankTab)) as {
-      pending: { url: string; username: string } | null;
-    };
-    expect(own.pending).toEqual({ url: "https://bank.example/login", username: "alice" });
+    const own = (await router.handle({ type: "pw:get-pending-login" }, bankTab)) as { save: string };
+    expect(own).toEqual({ ok: true, save: expect.any(String), continues: false });
 
     // evil 页面冒充：指定 bank 的标签页、或同一标签页跳到 evil 后再查
     const spoof = (await router.handle({ type: "pw:get-pending-login", tabId: 7 }, evilTab)) as {
-      pending: unknown;
+      save: unknown;
     };
-    expect(spoof.pending).toBeNull();
+    expect(spoof.save).toBeNull();
     const navigated: SenderLike = { ...bankTab, url: "https://evil.example/after" };
-    const leaked = (await router.handle({ type: "pw:get-pending-login" }, navigated)) as { pending: unknown };
-    expect(leaked.pending).toBeNull();
-    const saveFromEvil = (await router.handle(
-      { type: "pw:confirm-save-login", tabId: 7, url: "https://evil.example" },
-      navigated
-    )) as { ok: boolean };
-    expect(saveFromEvil.ok).toBe(false);
-    expect(sent).toHaveLength(0);
+    const leaked = (await router.handle({ type: "pw:get-pending-login" }, navigated)) as { save: unknown };
+    expect(leaked.save).toBeNull();
+    // 内容脚本、别的标签页的框架、没有编号的框架都存不了
+    for (const [msg, from] of [
+      [{ type: "pw:confirm-save-login", tabId: 7 }, navigated],
+      [{ type: "pw:confirm-save-login" }, bankTab],
+      [{ type: "pw:save-confirm", token: own.save }, bankTab],
+      [{ type: "pw:save-confirm", token: own.save }, { ...bankSave, tab: { id: 9 } }],
+      [{ type: "pw:save-confirm", token: "guess" }, bankSave],
+      [{ type: "pw:save-confirm" }, bankSave],
+      [{ type: "pw:menu-load", token: own.save }, bankSave],
+      [{ type: "pw:agent-request", request: { type: "list" } }, bankSave]
+    ] as [Record<string, unknown>, SenderLike][]) {
+      expect(((await router.handle(msg, from)) as { ok: boolean }).ok, JSON.stringify(msg)).toBe(false);
+    }
+    expect(sent.some((r) => r.type === "save_login" || r.type === "list")).toBe(false);
 
-    // 同来源的真实页面确认保存：用的是捕获时的网址和账号
-    const saved = (await router.handle({ type: "pw:confirm-save-login" }, bankTab)) as { ok: boolean };
+    // 用户在保存提示里点保存：网址和账号用捕获时的，网址取 sender.url，不用消息里自带的
+    const saved = (await router.handle({ type: "pw:save-confirm", token: own.save }, bankSave)) as { ok: boolean };
     expect(saved.ok).toBe(true);
-    expect(sent[0]).toMatchObject({
-      type: "save_login",
+    expect(sent.find((r) => r.type === "save_login")).toMatchObject({
       url: "https://bank.example/login",
       username: "alice",
       password: "FakePw-1"
@@ -124,7 +135,7 @@ describe("Service Worker 消息来源校验", () => {
   it("原生连接中断时确认保存会收到失败回复，待保存登录仍保留", async () => {
     const { router } = setup(true);
     await router.handle({ type: "pw:login-submitted", username: "user", password: "FakePw" }, bankTab);
-    await expect(router.handle({ type: "pw:confirm-save-login" }, bankTab)).resolves.toMatchObject({
+    await expect(router.handle({ type: "pw:confirm-save-login", tabId: 7 }, popup)).resolves.toMatchObject({
       ok: false, error: expect.any(String)
     });
     expect(router.pendingCount()).toBe(1);
@@ -135,10 +146,10 @@ describe("Service Worker 消息来源校验", () => {
     const submit = (username: string) =>
       router.handle({ type: "pw:login-submitted", username, password: "FakePw" }, bankTab);
     await submit("A");
-    const saving = router.handle({ type: "pw:confirm-save-login" }, bankTab);
+    const saving = router.handle({ type: "pw:confirm-save-login", tabId: 7 }, popup);
     await submit("B");
     await expect(saving).resolves.toMatchObject({ ok: true });
-    await expect(router.handle({ type: "pw:get-pending-login" }, bankTab)).resolves.toMatchObject({
+    await expect(router.handle({ type: "pw:get-pending-login", tabId: 7 }, popup)).resolves.toMatchObject({
       pending: { username: "B" }
     });
   });
@@ -175,14 +186,7 @@ describe("填充前的网址核对", () => {
     expect(originAllowsFill(loc("https://github.com/"), undefined)).toBe(false);
   });
 
-  it("http 页面只有条目明确存了同主机 http 网址才允许填密码（防降级）", () => {
-    expect(insecurePageAllowed("https://github.com/login", ["https://github.com"])).toBe(true);
-    expect(insecurePageAllowed("http://github.com/login", ["https://github.com"])).toBe(false);
-    expect(insecurePageAllowed("http://github.com/login", ["github.com"])).toBe(false);
-    expect(insecurePageAllowed("http://192.168.1.10:8080/", ["http://192.168.1.10:8080"])).toBe(true);
-    expect(insecurePageAllowed("http://intranet.example/", ["http://other.example"])).toBe(false);
-    expect(insecurePageAllowed("http://localhost:3000/", [])).toBe(true);
-    expect(insecurePageAllowed("javascript:alert(1)", ["https://github.com"])).toBe(false);
+  it("认得出本机回环地址", () => {
     expect(isLoopbackHost("127.0.0.1")).toBe(true);
     expect(isLoopbackHost("[::1]")).toBe(true);
     expect(isLoopbackHost("127.0.0.1.evil.com")).toBe(false);

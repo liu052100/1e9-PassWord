@@ -11,7 +11,7 @@ const defineConsts = {
   __PW_EXT_MOCK__: JSON.stringify(isMock)
 };
 
-// 1. 构建 popup.html（同时把 public/ 下的 manifest.json 与图标复制到 dist/）
+// 1. 构建 popup.html、menu.html（网页里的账号列表）、save.html（网页里的保存提示）和 offscreen.html（同时把 public/ 下的 manifest.json 与图标复制到 dist/）
 await build({
   configFile: false,
   root: __dirname,
@@ -26,6 +26,8 @@ await build({
     rollupOptions: {
       input: {
         popup: resolve(__dirname, "popup.html"),
+        menu: resolve(__dirname, "menu.html"),
+        save: resolve(__dirname, "save.html"),
         offscreen: resolve(__dirname, "offscreen.html")
       }
     }

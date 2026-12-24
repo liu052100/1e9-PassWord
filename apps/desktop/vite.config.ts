@@ -15,6 +15,8 @@ export default defineConfig(({ command, mode }) => ({
   build: {
     outDir: "dist",
     emptyOutDir: true,
-    target: "es2022"
+    target: "es2022",
+    // 主窗口和快速搜索小窗各一个页面
+    rollupOptions: { input: ["index.html", "quick.html"].map((f) => new URL(f, import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")) }
   }
 }));
